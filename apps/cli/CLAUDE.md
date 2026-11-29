@@ -75,7 +75,6 @@ Configuration is saved to `apps/cli/ma-config.toml` (gitignored), with local pat
 
 Known conflicts, checked against the union of both apps' selections because the workspace resolves dependencies once for all members:
 - `cozodb` + `sqlx`: sqlite3 native link conflict
-- `duckdb` + `llm`: CRT mismatch on Windows
 
 ## Architecture
 

@@ -27,10 +27,6 @@ modules:
       - claude
       - ollama
       - openai
-    conflicts:
-      - with: modular-agent-duckdb
-        reason: CRT mismatch on Windows
-        platform: windows
     default_for: [desktop, cli]
 
   - name: modular-agent-std
