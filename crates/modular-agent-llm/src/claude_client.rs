@@ -1,6 +1,7 @@
 use modular_agent_core::tool;
 use modular_agent_core::{
     ContentBlock, Error, Message, MessageContent, Result, ToolCall, ToolCallFunction, Usage, Value,
+    ValueMap,
 };
 
 use crate::models_config::Provider;
@@ -295,11 +296,16 @@ pub(crate) enum ClaudeThinkingConfig {
     Disabled {},
 }
 
-/// Output-level controls; `effort` steers adaptive-thinking depth
-/// (low/medium/high) on models that take `thinking: {"type": "adaptive"}`.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// Output-level controls. `effort` steers adaptive-thinking depth
+/// (low/medium/high) on models that take `thinking: {"type": "adaptive"}`;
+/// `format` is the structured-output format, passed through from the
+/// `options` config as written.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(crate) struct ClaudeOutputConfig {
-    pub effort: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<serde_json::Value>,
 }
 
 /// Anthropic's minimum accepted `thinking.budget_tokens`.
@@ -887,6 +893,31 @@ fn attach_marker_to_content(content: &mut ClaudeContent, marker: &CacheControl) 
             }
         }
     }
+}
+
+/// Merge user options JSON into a request. The merged JSON is read back into
+/// [`ClaudeRequest`], so only the keys that struct models reach the API.
+pub(crate) fn merge_options(
+    request: &mut ClaudeRequest,
+    config_options: &ValueMap<String, Value>,
+) -> Result<()> {
+    if config_options.is_empty() {
+        return Ok(());
+    }
+    let options_json = serde_json::to_value(config_options)
+        .map_err(|e| Error::InvalidValue(format!("Invalid JSON in options: {}", e)))?;
+    let mut request_json = serde_json::to_value(&*request)
+        .map_err(|e| Error::InvalidValue(format!("Serialization error: {}", e)))?;
+    if let (Some(request_obj), Some(options_obj)) =
+        (request_json.as_object_mut(), options_json.as_object())
+    {
+        for (key, value) in options_obj {
+            request_obj.insert(key.clone(), value.clone());
+        }
+    }
+    *request = serde_json::from_value(request_json)
+        .map_err(|e| Error::InvalidValue(format!("Deserialization error: {}", e)))?;
+    Ok(())
 }
 
 // ============================================================================
@@ -1575,6 +1606,42 @@ mod tests {
         assert_eq!(parsed.model, "claude-sonnet-4-5-20250514");
         assert_eq!(parsed.max_tokens, 1024);
         assert!(matches!(&parsed.system, Some(ClaudeContent::Text(text)) if text == "Be helpful."));
+    }
+
+    #[test]
+    fn test_merge_options_passes_structured_output_format() {
+        let mut request = ClaudeRequest {
+            model: "claude-sonnet-4-5-20250514".to_string(),
+            max_tokens: 1024,
+            messages: vec![],
+            system: None,
+            stream: None,
+            tools: None,
+            thinking: None,
+            output_config: None,
+            temperature: None,
+            top_p: None,
+        };
+        let output_config = serde_json::json!({
+            "format": {
+                "type": "json_schema",
+                "schema": {
+                    "type": "object",
+                    "properties": { "answer": { "type": "string" } },
+                    "required": ["answer"],
+                    "additionalProperties": false
+                }
+            }
+        });
+        let mut options: ValueMap<String, Value> = ValueMap::new();
+        options.insert(
+            "output_config".into(),
+            Value::from_json(output_config.clone()).unwrap(),
+        );
+        merge_options(&mut request, &options).unwrap();
+
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["output_config"], output_config);
     }
 
     #[test]

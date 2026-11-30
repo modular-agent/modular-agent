@@ -49,7 +49,8 @@ const DEFAULT_MODEL: &str = "openai/gpt-5-mini";
 ///   model's known limit (unknown models are left unclamped).
 /// - `temperature`: Sampling temperature (-1: use API default)
 /// - `top_p`: Nucleus sampling parameter (-1: use API default)
-/// - `options`: Additional request options as JSON
+/// - `options`: Additional request options as JSON. Structured output (a
+///   JSON Schema the reply must follow) is requested here with `text.format`
 /// - `max_retries`: Maximum automatic retries for retryable errors such as
 ///   rate limits, server overload, and timeouts (default: 2)
 /// - `retry_base_delay_ms`: Base delay for exponential backoff between
