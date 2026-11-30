@@ -10,20 +10,33 @@ mod modular_agent_desktop;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Before the builder: a launch on a workspace that is already open ends
-    // here, without creating a window of its own.
-    let workspace_dir = modular_agent_desktop::app::init_workspace_dir().unwrap_or_else(|e| {
-        eprintln!("{e:#}");
-        std::process::exit(1);
-    });
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let context = tauri::generate_context!();
+    if let Some(missing) = modular_agent_desktop::picker::requested(&args) {
+        modular_agent_desktop::picker::run(context, missing);
+        return;
+    }
+
+    // Before the builder, and before the workspace is decided: a launch while
+    // the app is running ends here, without a window or a question of its own.
+    let config_dir = modular_agent_core::user_config_dir().unwrap_or_else(std::env::temp_dir);
     let instance =
-        tauri::async_runtime::block_on(modular_agent_desktop::instance::acquire(&workspace_dir))
+        tauri::async_runtime::block_on(modular_agent_desktop::instance::acquire(&config_dir))
             .unwrap_or_else(|e| {
                 eprintln!("{e:#}");
                 std::process::exit(1);
             });
     let Some(instance) = instance else {
         return;
+    };
+    let workspace_dir = match modular_agent_desktop::app::init_workspace_dir(&args) {
+        Ok(Some(dir)) => dir,
+        // Asked which folder to open, and the dialog was cancelled.
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
     };
 
     tauri::Builder::default()
@@ -127,6 +140,9 @@ pub fn run() {
             modular_agent_desktop::app::get_dir_entries_cmd,
             modular_agent_desktop::app::open_patch_cmd,
             modular_agent_desktop::app::get_workspace_cmd,
+            modular_agent_desktop::app::switch_workspace_cmd,
+            modular_agent_desktop::autostart::get_autostart_cmd,
+            modular_agent_desktop::autostart::set_autostart_cmd,
             modular_agent_desktop::app::get_auto_start_patches_cmd,
             modular_agent_desktop::app::set_patch_auto_start_cmd,
             modular_agent_desktop::settings::get_core_settings_cmd,
@@ -164,7 +180,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| match event {
             tauri::RunEvent::Ready => {
@@ -190,6 +206,7 @@ pub fn run() {
                         });
                     modular_agent_desktop::app::quit(app);
                     modular_agent_desktop::settings::quit(app);
+                    modular_agent_desktop::app::reopen_on_switch().await;
                 });
             }
             _ => {}

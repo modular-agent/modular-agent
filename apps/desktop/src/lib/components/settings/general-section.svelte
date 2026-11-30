@@ -1,8 +1,12 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+
   import { resetMode, setMode } from "mode-watcher";
+  import { toast } from "svelte-sonner";
 
   import * as Select from "$lib/components/ui/select/index.js";
   import { Switch } from "$lib/components/ui/switch/index.js";
+  import { getAutostart, setAutostart, type AutostartInfo } from "$lib/modular_agent";
   import { getCoreSettings } from "$lib/module";
 
   import { saveCoreSettings } from "./helpers";
@@ -11,7 +15,36 @@
 
   const settings = getCoreSettings();
 
-  let autostart = $state(settings.autostart ?? false);
+  // Not a stored setting: the OS's login entry, which opens one workspace.
+  let autostart = $state<AutostartInfo>({ enabled: false, other_workspace: null });
+  const autostartNote = $derived(
+    autostart.enabled
+      ? "Opens this workspace when you log in."
+      : autostart.other_workspace
+        ? `Now opens ${autostart.other_workspace}. Turn on to open this workspace instead.`
+        : null,
+  );
+
+  async function refreshAutostart() {
+    try {
+      autostart = await getAutostart();
+    } catch (e) {
+      console.error("Failed to read the autostart setting:", e);
+    }
+  }
+
+  onMount(refreshAutostart);
+
+  async function toggleAutostart(enabled: boolean) {
+    try {
+      await setAutostart(enabled);
+    } catch (e) {
+      toast.error("Failed to apply settings", { description: String(e) });
+      console.error("Failed to apply settings:", e);
+    }
+    await refreshAutostart();
+  }
+
   let color_mode = $state(settings.color_mode ?? "");
   let run_in_background = $state(settings.run_in_background ?? false);
 
@@ -41,12 +74,12 @@
         />
       {/snippet}
     </SettingsRow>
-    <SettingsRow label="Auto Start on System Boot">
+    <SettingsRow label="Auto Start on System Boot" description={autostartNote}>
       {#snippet children(labelId)}
         <Switch
           aria-labelledby={labelId}
-          bind:checked={autostart}
-          onCheckedChange={(v) => saveCoreSettings({ autostart: v })}
+          checked={autostart.enabled}
+          onCheckedChange={toggleAutostart}
         />
       {/snippet}
     </SettingsRow>
