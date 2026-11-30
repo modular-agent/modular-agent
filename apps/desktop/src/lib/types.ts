@@ -93,11 +93,6 @@ export type CoreSettings = {
   grid_gap?: number;
   max_history_length?: number;
   connection_opacity?: number;
-  mcp_server_enabled?: boolean;
-  mcp_server_port?: number;
-  // Read-only on the frontend: the backend generates and persists the token
-  // and ignores any token echoed back through set_core_settings.
-  mcp_server_token?: string | null;
 };
 
 export type PatchInfoExt = PatchInfo & {

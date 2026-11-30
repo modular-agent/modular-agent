@@ -8,72 +8,77 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Switch } from "$lib/components/ui/switch/index.js";
-  import { CORE_DEFAULTS } from "$lib/core-settings-store.svelte";
+  import { effectiveValue } from "$lib/layered-settings";
   import {
-    getCoreSettings as fetchCoreSettings,
+    getMcpServerSettings,
     regenerateMcpServerToken,
+    setMcpServerSetting,
+    type McpServerSettings,
   } from "$lib/modular_agent";
-  import { getCoreSettings } from "$lib/module";
 
-  import { blurOnEnter, saveCoreSettings } from "./helpers";
+  import { blurOnEnter } from "./helpers";
+  import LayeredRow from "./layered-row.svelte";
   import SettingsGroup from "./settings-group.svelte";
   import SettingsRow from "./settings-row.svelte";
+  import { settingsDialog } from "./state.svelte";
 
-  const settings = getCoreSettings();
+  let mcp = $state<McpServerSettings | null>(null);
 
-  let mcp_server_enabled = $state(settings.mcp_server_enabled ?? CORE_DEFAULTS.mcpServerEnabled);
-  let mcp_server_port = $state<number>(settings.mcp_server_port ?? CORE_DEFAULTS.mcpServerPort);
-  let mcp_server_token = $state(settings.mcp_server_token ?? "");
-
+  const token = $derived(mcp?.token ?? "");
   const mcpConnectCommand = $derived(
-    `claude mcp add --transport http modular-agent http://127.0.0.1:${mcp_server_port}/mcp` +
-      (mcp_server_token ? ` --header "Authorization: Bearer ${mcp_server_token}"` : ""),
+    mcp
+      ? `claude mcp add --transport http modular-agent http://127.0.0.1:${effectiveValue(mcp.port)}/mcp` +
+          (token ? ` --header "Authorization: Bearer ${token}"` : "")
+      : "",
   );
 
-  // The token is written only by the backend (generated on first enable,
-  // replaced on regenerate), so the cached settings never see it change.
-  async function refreshMcpToken() {
+  async function refresh() {
     try {
-      const fresh = await fetchCoreSettings();
-      mcp_server_token = fresh.mcp_server_token ?? "";
+      mcp = await getMcpServerSettings();
     } catch (e) {
-      console.error("Failed to refresh MCP server token:", e);
+      console.error("Failed to load MCP server settings:", e);
     }
   }
 
-  onMount(refreshMcpToken);
+  onMount(refresh);
 
-  async function toggleMcpServer(v: boolean) {
-    await saveCoreSettings({ mcp_server_enabled: v });
-    await refreshMcpToken();
+  // Saves one setting to the source being edited; null removes it there.
+  // Silent on success, toast on error. The backend error is shown as the
+  // description: it distinguishes an actual save failure from "saved, but
+  // applying failed" (e.g. the port is already in use).
+  async function save(key: "enabled" | "port", value: boolean | number | null) {
+    try {
+      await setMcpServerSetting(settingsDialog.target, key, value);
+    } catch (e) {
+      toast.error("Failed to apply settings", { description: String(e) });
+      console.error("Failed to apply settings:", e);
+    }
+    // After a failure too: the value may have been saved all the same. And
+    // the backend generates the token on the first enable.
+    await refresh();
   }
 
-  // Guard against invalid port values: a cleared number input binds null,
-  // which the backend would silently turn into the default port (restarting
-  // the server on it). Restore the last saved value instead of saving.
-  async function saveMcpPort() {
-    if (
-      typeof mcp_server_port !== "number" ||
-      !Number.isInteger(mcp_server_port) ||
-      mcp_server_port < 1 ||
-      mcp_server_port > 65535
-    ) {
+  // A cleared number input is not a port; put the shown value back instead of
+  // saving.
+  function savePort(input: HTMLInputElement, shown: number) {
+    const port = input.valueAsNumber;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
       toast.error("MCP server port must be an integer between 1 and 65535");
-      mcp_server_port = getCoreSettings().mcp_server_port ?? CORE_DEFAULTS.mcpServerPort;
+      input.value = String(shown);
       return;
     }
-    await saveCoreSettings({ mcp_server_port });
+    void save("port", port);
   }
 
   async function regenerateToken() {
     try {
-      const token = await regenerateMcpServerToken();
-      mcp_server_token = token;
-      toast.success("MCP server token regenerated", { description: token });
+      const fresh = await regenerateMcpServerToken();
+      toast.success("MCP server token regenerated", { description: fresh });
     } catch (e) {
       toast.error("Failed to regenerate token", { description: String(e) });
       console.error("Failed to regenerate token:", e);
     }
+    await refresh();
   }
 
   async function copyToClipboard(text: string) {
@@ -96,76 +101,89 @@
   </code>
 {/snippet}
 
-<div class="space-y-8">
-  <SettingsGroup title="Server">
-    <SettingsRow label="Enable MCP Server">
-      {#snippet children(labelId)}
-        <Switch
-          aria-labelledby={labelId}
-          bind:checked={mcp_server_enabled}
-          onCheckedChange={toggleMcpServer}
-        />
-      {/snippet}
-    </SettingsRow>
-    <SettingsRow label="Port" description="1–65535">
-      {#snippet children(labelId)}
-        <Input
-          aria-labelledby={labelId}
-          type="number"
-          min={1}
-          max={65535}
-          bind:value={mcp_server_port}
-          onchange={saveMcpPort}
-          onkeydown={blurOnEnter}
-          class="w-24"
-        />
-      {/snippet}
-    </SettingsRow>
-  </SettingsGroup>
+{#if mcp}
+  <div class="space-y-8">
+    <SettingsGroup title="Server">
+      <LayeredRow
+        label="Enable MCP Server"
+        value={mcp.enabled}
+        onreset={() => save("enabled", null)}
+      >
+        {#snippet children(labelId, shown, locked)}
+          <Switch
+            aria-labelledby={labelId}
+            checked={shown}
+            onCheckedChange={(checked) => save("enabled", checked)}
+            disabled={locked}
+          />
+        {/snippet}
+      </LayeredRow>
+      <LayeredRow
+        label="Port"
+        description="1–65535"
+        value={mcp.port}
+        onreset={() => save("port", null)}
+      >
+        {#snippet children(labelId, shown, locked)}
+          <Input
+            aria-labelledby={labelId}
+            type="number"
+            min={1}
+            max={65535}
+            value={shown}
+            onchange={(e) => savePort(e.currentTarget, shown)}
+            onkeydown={blurOnEnter}
+            disabled={locked}
+            class="w-24"
+          />
+        {/snippet}
+      </LayeredRow>
+    </SettingsGroup>
 
-  <SettingsGroup title="Connection">
-    <SettingsRow
-      label="Access Token"
-      description={mcp_server_token ? null : "Generated when the server is enabled."}
-    >
-      {#snippet children(labelId)}
-        {#if mcp_server_token}
-          {@render codeValue(labelId, mcp_server_token, "w-64")}
-        {/if}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="h-8 px-2 text-xs"
-          disabled={!mcp_server_token}
-          onclick={() => copyToClipboard(mcp_server_token)}
-        >
-          Copy
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="h-8 px-2 text-xs"
-          onclick={regenerateToken}
-        >
-          Regenerate
-        </Button>
-      {/snippet}
-    </SettingsRow>
-    <SettingsRow label="Connect from Claude Code">
-      {#snippet children(labelId)}
-        {@render codeValue(labelId, mcpConnectCommand, "w-80")}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="h-8 px-2 text-xs"
-          onclick={() => copyToClipboard(mcpConnectCommand)}
-        >
-          Copy
-        </Button>
-      {/snippet}
-    </SettingsRow>
-  </SettingsGroup>
-</div>
+    <SettingsGroup title="Connection">
+      <SettingsRow
+        label="Access Token"
+        description={token ? null : "Generated when the server is enabled."}
+      >
+        {#snippet children(labelId)}
+          {#if token}
+            {@render codeValue(labelId, token, "w-64")}
+          {/if}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="h-8 px-2 text-xs"
+            disabled={!token}
+            onclick={() => copyToClipboard(token)}
+          >
+            Copy
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="h-8 px-2 text-xs"
+            onclick={regenerateToken}
+          >
+            Regenerate
+          </Button>
+        {/snippet}
+      </SettingsRow>
+      <SettingsRow label="Connect from Claude Code">
+        {#snippet children(labelId)}
+          {@render codeValue(labelId, mcpConnectCommand, "w-80")}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="h-8 px-2 text-xs"
+            onclick={() => copyToClipboard(mcpConnectCommand)}
+          >
+            Copy
+          </Button>
+        {/snippet}
+      </SettingsRow>
+    </SettingsGroup>
+  </div>
+{/if}

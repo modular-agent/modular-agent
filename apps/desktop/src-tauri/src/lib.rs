@@ -131,9 +131,12 @@ pub fn run() {
             modular_agent_desktop::app::set_patch_auto_start_cmd,
             modular_agent_desktop::settings::get_core_settings_cmd,
             modular_agent_desktop::settings::set_core_settings_cmd,
+            modular_agent_desktop::settings::get_settings_sources_cmd,
+            modular_agent_desktop::settings::get_mcp_server_settings_cmd,
+            modular_agent_desktop::settings::set_mcp_server_setting_cmd,
             modular_agent_desktop::settings::regenerate_mcp_server_token_cmd,
             modular_agent_desktop::settings::get_global_configs_cmd,
-            modular_agent_desktop::settings::set_global_configs_cmd,
+            modular_agent_desktop::settings::set_global_config_cmd,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

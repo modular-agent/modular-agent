@@ -1,29 +1,32 @@
 <script lang="ts">
   import { toast } from "svelte-sonner";
-  import type { ModuleConfigs, ModuleDefinition } from "tauri-plugin-modular-agent-api";
+  import type { ModuleDefinition } from "tauri-plugin-modular-agent-api";
 
   import { Input } from "$lib/components/ui/input/index.js";
   import { Switch } from "$lib/components/ui/switch/index.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
   import { parseConfigInput } from "$lib/config-input";
-  import { setGlobalConfigs } from "$lib/modular_agent";
+  import { withSource } from "$lib/layered-settings";
+  import { setGlobalConfig, type GlobalConfigs } from "$lib/modular_agent";
   import { renderMarkdown } from "$lib/sanitize";
 
   import { blurOnEnter } from "./helpers";
+  import LayeredRow from "./layered-row.svelte";
   import SettingsGroup from "./settings-group.svelte";
   import SettingsNote from "./settings-note.svelte";
-  import SettingsRow from "./settings-row.svelte";
+  import { settingsDialog } from "./state.svelte";
 
   interface Props {
     moduleName: string;
-    moduleConfigs: ModuleConfigs;
+    moduleConfigs: GlobalConfigs[string];
     moduleDef: ModuleDefinition | undefined;
   }
 
   const { moduleName, moduleConfigs, moduleDef }: Props = $props();
 
-  // Keep configs state-backed so bind targets are reactive and auto-save reads current values.
-  let configs = $state<ModuleConfigs>({});
+  // State-backed copy: a save updates the one source it wrote, without
+  // loading everything again.
+  let configs = $state<GlobalConfigs[string]>({});
   $effect(() => {
     configs = moduleConfigs;
   });
@@ -33,20 +36,34 @@
   // Keys whose JSON field holds text that was rejected and so is not saved.
   let invalid = $state<Record<string, boolean>>({});
 
-  function updateConfig(key: string, value: unknown) {
-    configs[key] = value;
-    autoSaveConfig();
+  // Writes one config to the source being edited; null removes it there, so
+  // the value falls back to a lower source or the default.
+  async function updateConfig(key: string, value: unknown) {
+    const source = settingsDialog.target;
+    try {
+      await setGlobalConfig(source, moduleName, key, value);
+      configs[key] = withSource(configs[key], source, value);
+      configsModified = true;
+    } catch (e) {
+      toast.error("Failed to save module settings", { description: String(e) });
+      console.error("Failed to save module settings:", e);
+    }
   }
 
-  // A rejected number is dropped: the field goes back to the saved value.
-  function commitNumber(key: string, type: "integer" | "number", input: HTMLInputElement) {
+  // A rejected number is dropped: the field goes back to the shown value.
+  function commitNumber(
+    key: string,
+    type: "integer" | "number",
+    input: HTMLInputElement,
+    shown: unknown,
+  ) {
     const parsed = parseConfigInput(type, input.value);
     if (parsed.ok) {
       input.value = String(parsed.value);
       updateConfig(key, parsed.value);
     } else {
       toast.error(parsed.message);
-      input.value = String(configs[key] ?? "");
+      input.value = String(shown ?? "");
     }
   }
 
@@ -59,16 +76,6 @@
       updateConfig(key, parsed.value);
     } else {
       toast.error(parsed.message);
-    }
-  }
-
-  async function autoSaveConfig() {
-    try {
-      await setGlobalConfigs(moduleName, configs);
-      configsModified = true;
-    } catch (e) {
-      toast.error("Failed to save module settings");
-      console.error("Failed to save module settings:", e);
     }
   }
 </script>
@@ -93,15 +100,20 @@
     <div>
       <SettingsGroup>
         {#each Object.entries(moduleDef.global_configs) as [key, globalConfig] (key)}
-          {#if globalConfig.hidden !== true}
-            <SettingsRow label={globalConfig.title || key} description={globalConfig.description}>
-              {#snippet children(labelId)}
+          {#if globalConfig.hidden !== true && configs[key]}
+            <LayeredRow
+              label={globalConfig.title || key}
+              description={globalConfig.description}
+              value={configs[key]}
+              onreset={() => updateConfig(key, null)}
+            >
+              {#snippet children(labelId, shown, locked)}
                 {@const ty = globalConfig.type}
-                {@const disabled = globalConfig.readonly === true}
+                {@const disabled = globalConfig.readonly === true || locked}
                 {#if ty === "boolean"}
                   <Switch
                     aria-labelledby={labelId}
-                    checked={configs[key] === true}
+                    checked={shown === true}
                     onCheckedChange={(checked) => updateConfig(key, checked)}
                     {disabled}
                   />
@@ -110,8 +122,8 @@
                     aria-labelledby={labelId}
                     type="number"
                     step={ty === "integer" ? 1 : "any"}
-                    value={configs[key]}
-                    onchange={(e) => commitNumber(key, ty, e.currentTarget)}
+                    value={shown}
+                    onchange={(e) => commitNumber(key, ty, e.currentTarget, shown)}
                     onkeydown={blurOnEnter}
                     {disabled}
                     class="w-64"
@@ -120,7 +132,7 @@
                   <Input
                     aria-labelledby={labelId}
                     type={ty === "password" ? "password" : "text"}
-                    value={configs[key]}
+                    value={shown}
                     onchange={(e) => updateConfig(key, e.currentTarget.value)}
                     onkeydown={blurOnEnter}
                     {disabled}
@@ -130,7 +142,7 @@
                   <Textarea
                     aria-labelledby={labelId}
                     spellcheck="false"
-                    value={configs[key]}
+                    value={shown}
                     onchange={(e) => updateConfig(key, e.currentTarget.value)}
                     {disabled}
                     class="max-h-60 w-80"
@@ -140,7 +152,7 @@
                     aria-labelledby={labelId}
                     aria-invalid={invalid[key] === true}
                     spellcheck="false"
-                    value={JSON.stringify(configs[key], null, 2)}
+                    value={JSON.stringify(shown, null, 2)}
                     onchange={(e) => commitJson(key, ty, e.currentTarget.value)}
                     {disabled}
                     class="max-h-60 w-80 font-mono text-xs md:text-xs"
@@ -149,13 +161,13 @@
                   <Input
                     aria-labelledby={labelId}
                     type="text"
-                    value={JSON.stringify(configs[key], null, 2)}
+                    value={JSON.stringify(shown, null, 2)}
                     disabled
                     class="w-64"
                   />
                 {/if}
               {/snippet}
-            </SettingsRow>
+            </LayeredRow>
           {/if}
         {/each}
       </SettingsGroup>

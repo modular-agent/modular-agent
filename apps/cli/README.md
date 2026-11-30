@@ -32,19 +32,26 @@ cargo run --manifest-path tools/ma-config/Cargo.toml -- cli --apply --config app
 
 ## Workspaces
 
-A workspace is a directory that `ma serve` runs from and the desktop app edits (`~/.modular_agent` there):
+A workspace is any directory with a `.modular_agent/` in it: `ma serve` runs from one and the desktop app edits one (the home directory, unless it is started with `--workspace`). The user's settings in `~/.modular_agent/` are the base for every workspace:
 
 ```text
-settings.json   # global configs and the patches to start automatically
-models.json     # LLM providers: endpoints, API keys, model limits (optional)
-mcp.json        # MCP servers whose tools LLM modules can call (optional)
-patches/        # patch JSON files; a "/" in a patch name is a subfolder
-data/           # conventional place for files patches write
+~/.modular_agent/     # the user's config directory (the MA_CONFIG_DIR environment variable replaces it)
+  settings.json       # user settings: the base for every workspace
+  models.json         # the user's LLM providers (optional)
+
+<workspace>/
+  .modular_agent/
+    settings.json     # workspace settings: override the user's key by key
+    patches/          # patch JSON files; a "/" in a patch name is a subfolder
+    mcp.json          # MCP servers whose tools LLM modules can call (optional)
+    models.json       # LLM providers: endpoints, API keys, model limits (optional)
+  data/               # conventional place for files patches write
 ```
 
 ```json
 {
-  "modules": {},
+  "modules": { "<def_name>": { "<key>": "<value or ${VAR}>" } },
+  "mcp_server": { "enabled": true, "port": 8765, "token": "..." },
   "auto_start_patches": ["bugs/triage", "digest"]
 }
 ```
@@ -58,7 +65,10 @@ data/           # conventional place for files patches write
 }
 ```
 
-- `modules` maps a module's definition name to its global configs. `${VAR}` in a value is replaced from the environment, so secrets stay out of the file. An unset variable or an unknown key stops `ma` from starting. Settings for a module this build does not include (a desktop-only one, say) are skipped with a warning, since builds select different modules.
+- Settings come from three sources, lowest precedence first: the user's `settings.json`, the workspace's, and the `--settings` option. All three have the format above, and an unknown top-level key is an error. The home directory is a workspace like any other: its `.modular_agent/` is the user's config directory, so there the user settings and the workspace settings are one file.
+- `modules` maps a module's definition name to its global configs. A higher source overrides a lower one per module and key (the value itself is replaced whole), and a key no source sets has the module's default. `${VAR}` in a value is replaced from the environment, so secrets stay out of the file; only the value that wins is expanded, so a variable referenced by an overridden value does not have to be set. An unset variable or an unknown key stops `ma` from starting, whichever source it is in, and the error names the file (or `--settings`). Settings for a module this build does not include (a desktop-only one, say) are skipped, since builds select different modules: with a warning for workspace settings and `--settings`, at debug level for user settings, which serve every build on the machine.
+- `mcp_server` configures the built-in MCP server of the desktop app, overridden field by field; `token` may contain `${VAR}`. `ma` reads these keys but does not act on them: it listens only with `--listen` and takes its token from `MA_TOKEN`.
+- `auto_start_patches` is read only from the workspace's own `settings.json`, because the names refer to the `patches/` next to that file. The user's list is used only when the home directory is the workspace, and `--settings` cannot set it.
 - `models.json` configures the LLM modules ([format](../../crates/modular-agent-llm/README.md#modelsjson)). `~/.modular_agent/models.json` is read as well; a provider defined in the workspace's file replaces the one with the same ID there. `${VAR}` in `apiKey` is the only way the environment reaches it — `OPENAI_API_KEY` and the like are not read on their own.
 - `mcp.json` lists MCP servers in the Claude Desktop format (`mcpServers`, each with `command` / `args` / `env` or `url` / `headers`). `ma` starts them before any patch and registers their tools as `<server>__<tool>`, with characters the LLM APIs reject replaced by `_` (a server `files` with a tool `read_file` gives `files__read_file`, which an LLM module's `tools` pattern such as `files__.*` selects). A server that fails to start stops `ma` from starting; the servers stop when `ma` exits.
 - Relative paths in patches (for example `data/journal.jsonl`) resolve against the workspace.
@@ -68,13 +78,27 @@ data/           # conventional place for files patches write
 ## Usage
 
 ```bash
-ma [--log-format text|json] serve --workspace <dir> [server options]
-ma [--log-format text|json] run <patch> [--workspace <dir>] [-i <input>] [-o <output>] [--json] [--drain <duration>] [server options]
+ma [--log-format text|json] [--settings <file-or-json>] serve --workspace <dir> [server options]
+ma [--log-format text|json] [--settings <file-or-json>] run <patch> [--workspace <dir>] [-i <input>] [-o <output>] [--json] [--drain <duration>] [server options]
+```
+
+### Global options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--log-format` | `text` | Log format on stderr: `text` or `json` (see [Logs](#logs)) |
+| `--settings` | none | Settings that override every `settings.json`: a JSON object, or the path of a file holding one. They are never written to a file |
+
+```bash
+ma --settings ./staging.json serve --workspace ./my-workspace
+ma --settings '{"modules":{"<def_name>":{"<key>":"<value>"}}}' run --workspace ./my-workspace digest
 ```
 
 ### ma serve
 
-Applies the workspace's global configs, starts its `auto_start_patches`, and runs until SIGTERM or SIGINT, then stops the patches gracefully. It exits with an error if a setting cannot be applied or a patch fails to start, leaving restarts to the orchestrator.
+Applies the settings in effect for the workspace, starts its `auto_start_patches`, and runs until SIGTERM or SIGINT, then stops the patches gracefully. It exits with an error if a setting cannot be applied or a patch fails to start, leaving restarts to the orchestrator.
+
+`--workspace` must name a directory that already contains `.modular_agent/`; otherwise `ma` exits with an "is not a workspace" error.
 
 ### ma run
 
@@ -82,8 +106,8 @@ Runs one patch with stdin/stdout wired to its external channels, until stdin end
 
 | Argument | Default | Description |
 | --- | --- | --- |
-| `patch` | (required) | Patch name in the workspace with `--workspace`, otherwise a patch file path |
-| `--workspace` | none | Apply this workspace's global configs and resolve relative paths against it (its auto-start list is not used) |
+| `patch` | (required) | Patch name in `<dir>/.modular_agent/patches/` with `--workspace`, otherwise a patch file path |
+| `--workspace` | none | Run in this workspace, which must already contain `.modular_agent/`: apply its settings and resolve relative paths against it (its auto-start list is not used). Without it, the current directory is the workspace for settings: the user's `settings.json`, `./.modular_agent/settings.json` and `./.modular_agent/mcp.json` apply if present, and the working directory stays where it is |
 | `-i, --input` | `input` | External input channel fed one value per stdin line |
 | `-o, --output` | `output` | External output channel written to stdout |
 | `--json` | off | Read and write one JSON value per line, so values keep their types; otherwise lines are strings and non-string outputs print as JSON |
@@ -125,7 +149,9 @@ docker build -f apps/cli/Dockerfile -t modular-agent .
 docker run -e MA_TOKEN=... -e OPENAI_API_KEY=... -p 8080:8080 -v ./my-workspace:/workspace modular-agent
 ```
 
-`OPENAI_API_KEY` reaches the LLM modules only through a `"apiKey": "${OPENAI_API_KEY}"` in the workspace's `models.json`.
+The directory mounted on `/workspace` must be a workspace: `.modular_agent/` (`settings.json`, `patches/`) inside it, and `data/` at its root.
+
+`OPENAI_API_KEY` reaches the LLM modules only through a `"apiKey": "${OPENAI_API_KEY}"` in the workspace's `.modular_agent/models.json`.
 
 `docker stop` sends SIGTERM, which stops the patches gracefully.
 

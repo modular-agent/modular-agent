@@ -1,6 +1,26 @@
-//! `${VAR}` expansion shared by every config file a host reads (workspace
-//! `settings.json`, the llm crate's `models.json`), so they accept the same
+//! What every config file a host reads has in common (`settings.json`, the
+//! llm crate's `models.json`): where the user's copy lives, and the `${VAR}`
 //! syntax.
+
+use std::path::PathBuf;
+
+/// Name of the directory that holds settings and patches: in the home
+/// directory for the user's, in a workspace for that workspace's.
+pub const CONFIG_DIR_NAME: &str = ".modular_agent";
+
+/// Environment variable that replaces `~/.modular_agent` as the user's config
+/// directory.
+pub const CONFIG_DIR_ENV: &str = "MA_CONFIG_DIR";
+
+/// The user's config directory: `$MA_CONFIG_DIR`, or `.modular_agent` in the
+/// home directory. `None` when neither can be determined.
+pub fn user_config_dir() -> Option<PathBuf> {
+    match std::env::var_os(CONFIG_DIR_ENV) {
+        // Absolute, because hosts change into the workspace after startup.
+        Some(dir) if !dir.is_empty() => std::path::absolute(dir).ok(),
+        _ => std::env::home_dir().map(|home| home.join(CONFIG_DIR_NAME)),
+    }
+}
 
 /// Replaces `${NAME}` (NAME = `[A-Za-z_][A-Za-z0-9_]*`) with `lookup(NAME)`;
 /// `$${` yields a literal `${`. Anything else, such as `${}` or an unclosed

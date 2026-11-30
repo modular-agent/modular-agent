@@ -241,12 +241,22 @@ ma serve --workspace ./my-workspace --listen 127.0.0.1:8080
 
 ## Workspaces
 
-With the `workspace` feature, a host runs patches from a directory holding `settings.json` (global configs and the patches to start automatically) and `patches/`. The desktop app and `ma serve` both use it, so a workspace built in the editor runs unchanged as a server.
+With the `workspace` feature, a host runs patches from a workspace: any directory with a `.modular_agent/` holding `settings.json` (global configs, the built-in MCP server's settings, and the patches to start automatically) and `patches/`. Settings are layered: the user's `~/.modular_agent/settings.json` is the base for every workspace, the workspace's own `settings.json` overrides it key by key, and settings a host takes from its command line override both. The desktop app and `ma serve` both use it, so a workspace built in the editor runs unchanged as a server.
 
 ```rust
-use modular_agent_core::workspace::Workspace;
+use modular_agent_core::user_config_dir;
+use modular_agent_core::workspace::{OpenOptions, Workspace};
 
-let ws = Workspace::open("./my-workspace")?;
+let ws = Workspace::open(
+    "./my-workspace",
+    OpenOptions {
+        // The user's config directory: `$MA_CONFIG_DIR`, else `~/.modular_agent`.
+        // `None` opens the workspace without user settings.
+        config_dir: user_config_dir(),
+        // Settings from the command line (`Settings::from_arg`), if any.
+        overrides: None,
+    },
+)?;
 // `${VAR}` in global config values expands from the environment here; entries
 // that cannot be applied (unknown module or key, unset variable) come back as
 // warnings for the host to judge.
@@ -269,7 +279,7 @@ for (name, err) in ws.auto_start(&ma).await {
 | `mcp`             | Yes     | Model Context Protocol integration                       |
 | `mcp-http-client` | No      | Streamable HTTP client transport for remote MCP servers  |
 | `mcp-server`      | No      | Built-in MCP server (implies `file`)                     |
-| `workspace`       | No      | Workspace directory: settings.json and patches/ (implies `file`) |
+| `workspace`       | No      | Workspace directory: layered settings.json and patches/ in `.modular_agent/` (implies `file`) |
 | `test-utils`      | No      | Testing utilities                                        |
 
 ## External Agent Editing (MCP Server)

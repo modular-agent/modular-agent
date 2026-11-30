@@ -4,11 +4,13 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 
+use modular_agent_core::workspace::Settings;
+
 use crate::host::{Host, ServerArgs, shutdown_signal};
 
 #[derive(clap::Args)]
 pub(crate) struct ServeArgs {
-    /// Workspace directory (settings.json and patches/)
+    /// Workspace directory (the one holding .modular_agent/)
     #[arg(long, value_name = "DIR")]
     workspace: PathBuf,
 
@@ -16,13 +18,10 @@ pub(crate) struct ServeArgs {
     server: ServerArgs,
 }
 
-pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
-    let host = Host::start(Some(args.workspace), &args.server, None).await?;
+pub(crate) async fn serve(args: ServeArgs, overrides: Option<Settings>) -> Result<()> {
+    let host = Host::start(Some(args.workspace), overrides, &args.server, None).await?;
 
-    let failures = match &host.workspace {
-        Some(workspace) => workspace.auto_start(&host.ma).await,
-        None => Vec::new(),
-    };
+    let failures = host.workspace.auto_start(&host.ma).await;
     if !failures.is_empty() {
         for (name, e) in &failures {
             log::error!(target: "modular_agent::events", patch = name.as_str(); "failed to auto-start: {e}");

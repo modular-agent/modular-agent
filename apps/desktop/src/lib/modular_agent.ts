@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-import type { ModuleConfigs } from "tauri-plugin-modular-agent-api";
-
+import type { LayeredValue, SettingsSource, SettingsSourceInfo } from "./layered-settings";
 import type { CoreSettings } from "./types";
 
 // Tauri
@@ -24,16 +23,47 @@ export async function setCoreSettings(newSettings: Partial<CoreSettings>): Promi
   await invoke("set_core_settings_cmd", { newSettings });
 }
 
-/**
- * Global configs as written in the workspace's settings.json (`${VAR}` references unexpanded),
- * over each module definition's defaults.
- */
-export async function getGlobalConfigs(): Promise<Record<string, ModuleConfigs>> {
+/** The settings sources in effect, lowest precedence first. */
+export async function getSettingsSources(): Promise<SettingsSourceInfo[]> {
+  return await invoke("get_settings_sources_cmd");
+}
+
+/** Per module definition and config key: the default and the value each source writes. */
+export type GlobalConfigs = Record<string, Record<string, LayeredValue<any>>>;
+
+/** Global configs as written in each settings.json (`${VAR}` references unexpanded). */
+export async function getGlobalConfigs(): Promise<GlobalConfigs> {
   return await invoke("get_global_configs_cmd");
 }
 
-export async function setGlobalConfigs(defName: string, configs: ModuleConfigs): Promise<void> {
-  await invoke("set_global_configs_cmd", { defName, configs });
+/** Writes one global config to `source`; `null` removes it from that source. */
+export async function setGlobalConfig(
+  source: SettingsSource,
+  defName: string,
+  key: string,
+  value: unknown,
+): Promise<void> {
+  await invoke("set_global_config_cmd", { source, defName, key, value });
+}
+
+export type McpServerSettings = {
+  enabled: LayeredValue<boolean>;
+  port: LayeredValue<number>;
+  /** The token in effect. The backend generates it; the frontend only reads it. */
+  token: string | null;
+};
+
+export async function getMcpServerSettings(): Promise<McpServerSettings> {
+  return await invoke("get_mcp_server_settings_cmd");
+}
+
+/** Writes `enabled` or `port` to `source` (`null` removes it there) and restarts the server. */
+export async function setMcpServerSetting(
+  source: SettingsSource,
+  key: "enabled" | "port",
+  value: boolean | number | null,
+): Promise<void> {
+  await invoke("set_mcp_server_setting_cmd", { source, key, value });
 }
 
 // workspace

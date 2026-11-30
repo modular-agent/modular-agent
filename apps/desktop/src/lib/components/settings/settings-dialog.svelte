@@ -8,10 +8,10 @@
   import Settings2Icon from "@lucide/svelte/icons/settings-2";
   import XIcon from "@lucide/svelte/icons/x";
   import { Tabs } from "bits-ui";
-  import type { ModuleConfigs } from "tauri-plugin-modular-agent-api";
 
   import * as Dialog from "$lib/components/ui/dialog/index.js";
-  import { getGlobalConfigs } from "$lib/modular_agent";
+  import { SOURCE_LABELS } from "$lib/layered-settings";
+  import { getGlobalConfigs, type GlobalConfigs } from "$lib/modular_agent";
   import { getModuleDefinitions } from "$lib/module";
 
   import CanvasSection from "./canvas-section.svelte";
@@ -42,7 +42,7 @@
   const moduleDefs = getModuleDefinitions();
 
   let section = $state("general");
-  let globalConfigs = $state<Record<string, ModuleConfigs>>({});
+  let globalConfigs = $state<GlobalConfigs>({});
 
   const moduleValue = (moduleName: string) => `module:${moduleName}`;
 
@@ -68,9 +68,17 @@
     nav.flatMap((g) => g.items).find((item) => item.value === section)?.label,
   );
 
+  // The sections whose settings come from the settings.json files rather
+  // than the app's own store, and so have a source to save to.
+  const layeredSection = $derived(section === "mcp" || section.startsWith("module:"));
+
+  const sourceClass =
+    "cursor-pointer rounded-md px-2.5 py-1 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-checked:bg-background aria-checked:font-medium aria-checked:text-foreground aria-checked:shadow-sm dark:aria-checked:bg-accent";
+
   $effect(() => {
     if (!settingsDialog.open) return;
     section = "general";
+    settingsDialog.loadSources().catch((e) => console.error("Failed to load settings sources:", e));
     getGlobalConfigs()
       .then((configs) => (globalConfigs = configs))
       .catch((e) => console.error("Failed to load module settings:", e));
@@ -110,12 +118,39 @@
       <div class="flex min-w-0 flex-1 flex-col">
         <div class="flex h-14 shrink-0 items-center justify-between border-b px-8">
           <div class="text-base font-semibold">{sectionLabel}</div>
-          <Dialog.Close
-            class="flex size-8 items-center justify-center rounded-full bg-muted text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <XIcon class="size-4" />
-            <span class="sr-only">Close</span>
-          </Dialog.Close>
+          <div class="flex items-center gap-4">
+            <!-- One source means nothing to choose: in the home directory the
+                 user's settings are the workspace's. -->
+            {#if layeredSection && settingsDialog.writable.length > 1}
+              <div class="flex items-center gap-2 text-xs">
+                <span id="settings-save-to" class="text-muted-foreground">Save to</span>
+                <div
+                  role="radiogroup"
+                  aria-labelledby="settings-save-to"
+                  class="flex rounded-lg bg-muted p-0.5"
+                >
+                  {#each settingsDialog.writable as { source, path } (source)}
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={settingsDialog.target === source}
+                      title={path}
+                      class={sourceClass}
+                      onclick={() => (settingsDialog.target = source)}
+                    >
+                      {SOURCE_LABELS[source]}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+            <Dialog.Close
+              class="flex size-8 items-center justify-center rounded-full bg-muted text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <XIcon class="size-4" />
+              <span class="sr-only">Close</span>
+            </Dialog.Close>
+          </div>
         </div>
         <!-- Tabs.Content hides inactive panels with the `hidden` attribute, so
              the panels themselves must not carry a display class. -->

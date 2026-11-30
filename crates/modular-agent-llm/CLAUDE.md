@@ -59,10 +59,12 @@ README.md). There are no global configs and no implicit environment
 variables: the environment is read only where `apiKey` says `${VAR}`
 (expanded by core's `expand_vars`, the same syntax as workspace settings).
 
-- **Loading** (`models_config.rs`): `~/.modular_agent/models.json`, then
-  `models.json` in the working directory (hosts make the workspace their cwd;
-  llm is ma-config-selectable, so app code cannot call into it). Provider-level
-  replacement, local wins. JSONC: `strip_jsonc` blanks comments and trailing
+- **Loading** (`models_config.rs`): `models.json` in the user's config
+  directory (core's `user_config_dir()`: `~/.modular_agent`, or `MA_CONFIG_DIR`),
+  then `.modular_agent/models.json` in the working directory (hosts make the
+  workspace their cwd; llm is ma-config-selectable, so app code cannot call
+  into it) unless that is the same file, as it is in the home directory.
+  Provider-level replacement, local wins. JSONC: `strip_jsonc` blanks comments and trailing
   commas in place (byte positions kept, so serde_json errors point into the
   file); `models.json.sample` is the commented template, and a test loads it
   both as shipped and uncommented. Read once on first use (`LazyLock`) and kept for
