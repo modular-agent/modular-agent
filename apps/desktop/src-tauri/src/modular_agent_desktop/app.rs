@@ -499,10 +499,9 @@ struct WorkspaceDir {
 
 static WORKSPACE_DIR: OnceLock<WorkspaceDir> = OnceLock::new();
 
-/// Decides this process's workspace, creates the directory and records it as
-/// the last one opened. Called once at startup, before anything reads the
-/// workspace. `None` means the user was asked for a folder and gave none:
-/// there is nothing to open.
+/// Decides this process's workspace and records it as the last one opened.
+/// Called once at startup, before anything reads the workspace. `None` means
+/// the user was asked for a folder and gave none: there is nothing to open.
 pub(crate) fn init_workspace_dir(args: &[OsString]) -> Result<Option<PathBuf>> {
     let overrides = match option_value(args, "--settings")? {
         Some(value) => {
@@ -525,7 +524,6 @@ pub(crate) fn init_workspace_dir(args: &[OsString]) -> Result<Option<PathBuf>> {
             None => return Ok(None),
         },
     };
-    std::fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
 
     state.opened(&dir);
     if let Some(config_dir) = &config_dir
@@ -566,6 +564,11 @@ fn choose_workspace(arg: Option<PathBuf>, last: Option<&Path>) -> Result<Workspa
         // app was launched.
         let dir = std::path::absolute(&dir)
             .with_context(|| format!("Invalid --workspace {}", dir.display()))?;
+        // Not created: the login entry passes --workspace too, and a
+        // workspace that was deleted must not come back empty at every login.
+        if !dir.is_dir() {
+            bail!("--workspace {} is not a directory", dir.display());
+        }
         return Ok(WorkspaceChoice::Open(dir));
     }
     Ok(match last {
@@ -1146,9 +1149,16 @@ mod tests {
     fn workspace_option_wins_and_is_made_absolute() {
         let last = std::env::temp_dir();
         assert_eq!(
-            choose_workspace(Some("ws".into()), Some(&last)).unwrap(),
-            WorkspaceChoice::Open(std::env::current_dir().unwrap().join("ws"))
+            choose_workspace(Some("src".into()), Some(&last)).unwrap(),
+            WorkspaceChoice::Open(std::env::current_dir().unwrap().join("src"))
         );
+    }
+
+    #[test]
+    fn missing_workspace_option_is_an_error_and_is_not_created() {
+        let gone = std::env::temp_dir().join(format!("ma-no-such-option-{}", std::process::id()));
+        assert!(choose_workspace(Some(gone.clone()), None).is_err());
+        assert!(!gone.exists());
     }
 
     #[test]

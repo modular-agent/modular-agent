@@ -126,10 +126,10 @@ fn init_core_settings(app: &AppHandle) -> Result<()> {
 
 // Workspace
 
-/// Opens the workspace directory (`app::init_workspace_dir` has created it)
-/// with the user's settings under it and `--settings` over it. A settings.json
-/// that cannot be read is an error rather than a reset to defaults: the next
-/// save would overwrite the hand-written file.
+/// Opens the workspace directory with the user's settings under it and
+/// `--settings` over it. A settings.json that cannot be read is an error
+/// rather than a reset to defaults: the next save would overwrite the
+/// hand-written file.
 fn init_workspace(app: &AppHandle) -> Result<()> {
     let dir = crate::modular_agent_desktop::app::workspace_dir()?;
     // Relative paths in patches (e.g. data/...) resolve against the workspace,
