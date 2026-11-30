@@ -66,6 +66,14 @@ default_for: [desktop]
 - `default_for` — apps (`desktop`, `cli`) that pre-select the crate.
 - `conflicts` — crates that cannot be linked together, as
   `- with: <crate>` plus a `reason` and an optional `platform`.
+- `native_libs` — shared libraries the crate links dynamically and the apps
+  have to ship, as `- name: <lib>` (`duckdb` for `duckdb.dll` /
+  `libduckdb.so` / `libduckdb.dylib`) plus optional `unless_features`, the
+  features that make it unnecessary (a static build). The crate's build script
+  copies the library next to the executables (`target/<profile>/`) and to
+  `target/native-libs/`; from this entry ma-config writes the desktop app's
+  `tauri.<platform>.conf.json`, which puts it in the installers. The CLI's
+  Dockerfile installs whatever `target/native-libs/` holds.
 
 Every field except `name` and `description` is optional. A clone without an
 `ma-registry.yaml` still shows up: the wizard falls back to `name` and

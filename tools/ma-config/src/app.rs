@@ -72,6 +72,11 @@ impl AppKind {
         root.join(self.crate_dir()).join("src/modules.rs")
     }
 
+    /// Directory holding `tauri.conf.json`; only the desktop app is a Tauri app.
+    pub fn tauri_dir(self, root: &Path) -> Option<PathBuf> {
+        matches!(self, AppKind::Desktop).then(|| root.join(self.crate_dir()))
+    }
+
     pub fn main_rs_path(self, root: &Path) -> PathBuf {
         root.join(self.crate_dir()).join("src/main.rs")
     }

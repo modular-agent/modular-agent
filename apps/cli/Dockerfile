@@ -27,10 +27,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo run --manifest-path tools/ma-config/Cargo.toml -- \
         cli --apply --config apps/cli/ma-config.cloud.toml
 
+# target/ is a cache mount, so everything the image needs from it is copied out
+# in this step: the binary, and the shared libraries module crates link
+# (`native_libs` in their ma-registry.yaml), which their build scripts collect
+# in target/native-libs/.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release -p modular-agent-cli \
-    && cp target/release/ma /usr/local/bin/ma
+    && cp target/release/ma /usr/local/bin/ma \
+    && mkdir -p /usr/local/lib/modular-agent \
+    && if [ -d target/native-libs ]; then \
+        cp -r target/native-libs/. /usr/local/lib/modular-agent/; \
+    fi
 
 FROM debian:bookworm-slim
 # TLS is rustls throughout, reading the system trust store.
@@ -41,6 +49,8 @@ RUN useradd --system --uid 10001 --create-home ma \
     && mkdir /workspace \
     && chown ma:ma /workspace
 COPY --from=build /usr/local/bin/ma /usr/local/bin/ma
+COPY --from=build /usr/local/lib/modular-agent/ /usr/local/lib/modular-agent/
+RUN echo /usr/local/lib/modular-agent > /etc/ld.so.conf.d/modular-agent.conf && ldconfig
 
 USER ma
 VOLUME /workspace

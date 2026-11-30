@@ -38,6 +38,23 @@ pub struct KnownModule {
     /// Apps that pre-select this module on a fresh configuration.
     #[serde(default)]
     pub default_for: Vec<String>,
+    #[serde(default)]
+    pub native_libs: Vec<NativeLib>,
+}
+
+/// A shared library the crate links dynamically and the app has to ship.
+///
+/// The crate's build script copies it to `target/native-libs/`; ma-config only
+/// tells the desktop installers to pick it up from there.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeLib {
+    /// Platform-neutral name: `duckdb` is `duckdb.dll`, `libduckdb.so` and
+    /// `libduckdb.dylib`.
+    pub name: String,
+    /// Crate features that make the library unnecessary, such as a static build.
+    #[serde(default)]
+    pub unless_features: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +82,8 @@ struct RepoEntry {
     conflicts: Vec<Conflict>,
     #[serde(default)]
     default_for: Vec<String>,
+    #[serde(default)]
+    native_libs: Vec<NativeLib>,
 }
 
 impl RepoEntry {
@@ -77,6 +96,7 @@ impl RepoEntry {
             default_features: self.default_features,
             conflicts: self.conflicts,
             default_for: self.default_for,
+            native_libs: self.native_libs,
         }
     }
 }
@@ -182,6 +202,7 @@ fn from_manifest(manifest_path: &Path, dir_name: &str) -> Result<KnownModule, St
         default_features: Vec::new(),
         conflicts: Vec::new(),
         default_for: Vec::new(),
+        native_libs: Vec::new(),
     })
 }
 
@@ -277,7 +298,8 @@ mod tests {
                  available_features:\n  - basic\n  - extra\n\
                  default_features:\n  - extra\n\
                  conflicts:\n  - with: modular-agent-sqlx\n    reason: made up\n    platform: windows\n\
-                 default_for: [desktop]\n",
+                 default_for: [desktop]\n\
+                 native_libs:\n  - name: example\n    unless_features: [basic]\n",
             ),
         )
         .unwrap();
@@ -293,6 +315,8 @@ mod tests {
         assert_eq!(example.conflicts[0].platform.as_deref(), Some("windows"));
         assert!(example.is_default_for(AppKind::Desktop));
         assert!(!example.is_default_for(AppKind::Cli));
+        assert_eq!(example.native_libs[0].name, "example");
+        assert_eq!(example.native_libs[0].unless_features, ["basic"]);
     }
 
     #[test]
@@ -331,6 +355,7 @@ mod tests {
         assert!(!custom.has_selectable_features());
         assert!(custom.conflicts.is_empty());
         assert!(custom.default_for.is_empty());
+        assert!(custom.native_libs.is_empty());
     }
 
     #[test]
