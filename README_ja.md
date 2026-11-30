@@ -84,7 +84,7 @@ irm https://raw.githubusercontent.com/modular-agent/modular-agent/main/scripts/i
 | [`crates/modular-agent-core`](crates/modular-agent-core) | `modular-agent-core` | オーケストレーションエンジン、モジュールランタイム、パッチローダ |
 | [`crates/modular-agent-macros`](crates/modular-agent-macros) | `modular-agent-macros` | `#[modular_agent]` 手続きマクロ |
 | [`crates/modular-agent-std`](crates/modular-agent-std) | `modular-agent-std` | 標準ユーティリティモジュール |
-| [`crates/modular-agent-llm`](crates/modular-agent-llm) | `modular-agent-llm` | OpenAI / Claude / Ollama モジュール |
+| [`crates/modular-agent-llm`](crates/modular-agent-llm) | `modular-agent-llm` | OpenAI / Claude モジュール |
 | [`crates/tauri-plugin-modular-agent`](crates/tauri-plugin-modular-agent) | `tauri-plugin-modular-agent` | Tauri プラグインブリッジ（Rust + guest-js） |
 | [`tools/ma-config`](tools/ma-config) | `ma-config` | モジュール選択 / ビルド設定 TUI |
 
@@ -95,7 +95,7 @@ irm https://raw.githubusercontent.com/modular-agent/modular-agent/main/scripts/i
 | カテゴリ | パッケージ | モジュール |
 |---|---|---|
 | In-tree | [modular-agent-std](crates/modular-agent-std) | 標準ユーティリティ: 配列、文字列、テンプレート、ファイル、タイマー、フィルタ（50+） |
-| In-tree | [modular-agent-llm](crates/modular-agent-llm) | LLM 連携: OpenAI、Claude、Ollama |
+| In-tree | [modular-agent-llm](crates/modular-agent-llm) | LLM 連携: OpenAI、Claude |
 | 汎用 | [modular-agent-web](https://github.com/modular-agent/modular-agent-web) | Web/HTTP、スクレイピング、検索、YouTube |
 | 汎用 | [modular-agent-monty](https://github.com/modular-agent/modular-agent-monty) | Monty スクリプトモジュール |
 | 汎用 | [modular-agent-zapcode](https://github.com/modular-agent/modular-agent-zapcode) | ZapCode TypeScript スクリプトモジュール |

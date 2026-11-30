@@ -9,19 +9,17 @@ use crate::models_config::{ModelsConfig, Provider};
 // Default endpoints of the built-in providers
 pub(crate) const DEFAULT_CLAUDE_API_BASE: &str = "https://api.anthropic.com";
 pub(crate) const DEFAULT_OPENAI_API_BASE: &str = "https://api.openai.com/v1";
-pub(crate) const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 
 /// The API a provider speaks; custom providers pick one with `api` in
 /// `models.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
     OpenAI,
-    Ollama,
     Claude,
 }
 
 /// Prompt cache retention shared across providers (Claude cache_control,
-/// OpenAI prompt_cache_key; no-op for Ollama).
+/// OpenAI prompt_cache_key).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CacheRetention {
     None,
@@ -51,15 +49,14 @@ pub struct ModelIdentifier {
 }
 
 impl ModelIdentifier {
-    /// Parse a `provider/model` string. The provider is `openai`, `ollama`,
-    /// `claude`, or one defined in `models.json`; only the first `/`
-    /// separates it, so the model name may contain more.
+    /// Parse a `provider/model` string. The provider is `openai`, `claude`,
+    /// or one defined in `models.json`; only the first `/` separates it, so
+    /// the model name may contain more.
     ///
     /// Fails for every provider while `models.json` is invalid, so a broken
     /// file never silently routes requests to the default endpoints.
     ///
     /// # Examples
-    /// - `"ollama/llama3.2:1b"` → (Ollama, "llama3.2:1b")
     /// - `"openai/gpt-5"` → (OpenAI, "gpt-5")
     /// - `"openai/qwen/qwen3-vl-8b"` → (OpenAI, "qwen/qwen3-vl-8b")
     pub fn parse(model_str: &str) -> Result<Self> {
@@ -75,16 +72,16 @@ impl ModelIdentifier {
 
         let Some((provider_id, model_name)) = model_str.split_once('/') else {
             return Err(Error::InvalidConfig(format!(
-                "Model '{model_str}' requires a provider prefix: 'openai/', 'ollama/', \
-                 'claude/', or a provider defined in models.json."
+                "Model '{model_str}' requires a provider prefix: 'openai/', 'claude/', \
+                 or a provider defined in models.json."
             )));
         };
 
         let config = config?;
         let Some(provider) = config.provider(provider_id) else {
             return Err(Error::InvalidConfig(format!(
-                "Unknown provider '{provider_id}'. Use 'openai/', 'ollama/', 'claude/', \
-                 or define '{provider_id}' in models.json."
+                "Unknown provider '{provider_id}'. Use 'openai/', 'claude/', or define \
+                 '{provider_id}' in models.json."
             )));
         };
 
@@ -96,7 +93,6 @@ impl ModelIdentifier {
 
         let (enabled, feature) = match provider.kind {
             ProviderKind::OpenAI => (cfg!(feature = "openai"), "openai"),
-            ProviderKind::Ollama => (cfg!(feature = "ollama"), "ollama"),
             ProviderKind::Claude => (cfg!(feature = "claude"), "claude"),
         };
         if !enabled {
@@ -116,18 +112,12 @@ impl ModelIdentifier {
 
 /// Per-module cache of provider clients, one per provider ID, since a
 /// module's `model` config can move between providers while it runs.
-#[cfg_attr(
-    not(any(feature = "openai", feature = "claude", feature = "ollama")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
 pub(crate) struct ClientCache<C> {
     clients: Mutex<HashMap<String, C>>,
 }
 
-#[cfg_attr(
-    not(any(feature = "openai", feature = "claude", feature = "ollama")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
 impl<C: Clone> ClientCache<C> {
     pub(crate) fn new() -> Self {
         Self {
@@ -181,22 +171,6 @@ mod tests {
     fn test_parse_whitespace_only() {
         let result = ModelIdentifier::parse("   ");
         assert!(result.is_err());
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn test_parse_ollama_prefix() {
-        let result = ModelIdentifier::parse("ollama/llama3.2:1b").unwrap();
-        assert_eq!(result.provider, ProviderKind::Ollama);
-        assert_eq!(result.model_name, "llama3.2:1b");
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn test_parse_ollama_empty_model() {
-        let result = ModelIdentifier::parse("ollama/");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("cannot be empty"));
     }
 
     #[cfg(feature = "openai")]

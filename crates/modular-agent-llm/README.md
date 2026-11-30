@@ -1,13 +1,13 @@
 # LLM Modules for Modular Agent
 
-LLM integration library providing chat, completion, embeddings, and responses modules for OpenAI, Ollama, and Claude (Anthropic).
+LLM integration library providing chat, completion, embeddings, and responses modules for OpenAI and Claude (Anthropic).
 
 ## Features
 
-- **ChatModule** - Multi-provider chat with streaming and tool support (OpenAI/Ollama/Claude)
+- **ChatModule** - Multi-provider chat with streaming and tool support (OpenAI/Claude)
 - **ResponsesModule** - OpenAI Responses API with server-side conversation state
-- **CompletionModule** - Text completion (OpenAI/Ollama)
-- **EmbeddingsModule** - Vector embeddings (OpenAI/Ollama)
+- **CompletionModule** - Text completion (OpenAI)
+- **EmbeddingsModule** - Vector embeddings (OpenAI)
 - **Message Modules** - Message accumulation and formatting utilities
 - **Doc Modules** - Text processing (NFKC normalization, chunking)
 
@@ -23,7 +23,6 @@ modular-agent-llm = "0.34"
 Use `provider/model-name` format to select the provider:
 
 - `openai/gpt-5-mini` - OpenAI
-- `ollama/llama3.2:1b` - Ollama
 - `claude/claude-sonnet-4-5-20250514` - Claude (Anthropic)
 - `lmstudio/qwen3-30b-a3b` - a provider defined in `models.json`
 
@@ -47,9 +46,9 @@ the app (or `ma`) after editing them. If either file is invalid, every model
 fails with the file's error; nothing falls back to the default endpoints.
 
 Comments (`//`, `/* */`) and trailing commas are allowed.
-[models.json.sample](models.json.sample) is a template with OpenAI, Claude,
-Ollama and LM Studio commented out: copy it, uncomment what you use and fill
-in the values.
+[models.json.sample](models.json.sample) is a template with OpenAI, Claude
+and LM Studio commented out: copy it, uncomment what you use and fill in the
+values.
 
 ```json
 {
@@ -76,19 +75,40 @@ in the values.
 
 ### Providers
 
-`openai`, `claude` and `ollama` are built in and work without an entry. Any
-other ID defines a custom provider, used as `<id>/<model>`.
+`openai` and `claude` are built in and work without an entry. Any other ID
+defines a custom provider, used as `<id>/<model>`.
 
 | Field | Description |
 | ----- | ----------- |
-| `baseUrl` | Endpoint. Required for custom providers; built-ins default to `https://api.openai.com/v1`, `https://api.anthropic.com` and `http://localhost:11434`. OpenAI-style URLs include `/v1`, Anthropic and Ollama ones do not |
-| `api` | Custom providers only (required): `openai-completions`, `anthropic-messages`, or `ollama` (Ollama's native API) |
+| `baseUrl` | Endpoint. Required for custom providers; built-ins default to `https://api.openai.com/v1` and `https://api.anthropic.com`. OpenAI-style URLs include `/v1`, Anthropic ones do not |
+| `api` | Custom providers only (required): `openai-completions` or `anthropic-messages` |
 | `apiKey` | A literal key or `${VAR}`. Omitted: requests are sent without authentication |
 | `name` | Display name (informational) |
 | `models` | Model entries, below |
 
 Environment variables are read only through `${VAR}`: `OPENAI_API_KEY`,
 `ANTHROPIC_API_KEY` and the like are not picked up on their own.
+
+### Ollama
+
+Ollama's native API is not supported. Use its OpenAI-compatible endpoint as a
+custom provider; named `ollama`, it keeps `ollama/<model>` strings working:
+
+```json
+{
+  "providers": {
+    "ollama": {
+      "baseUrl": "http://localhost:11434/v1",
+      "api": "openai-completions",
+      "models": [{ "id": "qwen3:8b", "contextWindow": 32768, "input": ["text", "image"] }]
+    }
+  }
+}
+```
+
+Nothing is read from the server, so list the models whose limits, image
+input or thinking support matter. An `ollama` entry without `api`, or with
+`"api": "ollama"`, is an error.
 
 ### Models
 
@@ -100,7 +120,7 @@ built-in providers), only the fields you set are overridden.
 | ----- | ----------- |
 | `id` | Model name sent to the API (required) |
 | `name` | Display name (informational) |
-| `contextWindow` | Context window in tokens. Metadata only: it is not sent to the server and does not change the context length a local server (LM Studio, Ollama) loads the model with |
+| `contextWindow` | Context window in tokens. Metadata only: it is not sent to the server and does not change the context length a local server (e.g. LM Studio) loads the model with |
 | `maxTokens` | Output token limit; the `max_tokens` config is clamped to it, and Claude uses it as the default. Not a server setting either |
 | `input` | `["text"]` or `["text", "image"]`; images are dropped for text-only models |
 | `reasoning` | `true` enables the `thinking_level` config with the API's default levels (minimal–high); `false` disables it |
@@ -114,7 +134,6 @@ and an entry for a built-in model overrides it field by field.
 ## Feature Flags
 
 - `openai` (default) - OpenAI API support
-- `ollama` (default) - Ollama local LLM support
 - `claude` (default) - Claude (Anthropic) API support
 - `image` (default) - Image support in messages
 

@@ -8,9 +8,6 @@ use crate::provider::{ModelIdentifier, ProviderKind};
 #[cfg(feature = "openai")]
 use crate::openai_client;
 
-#[cfg(feature = "ollama")]
-use crate::ollama_client;
-
 use im::{Vector, vector};
 
 const CATEGORY: &str = "LLM";
@@ -30,8 +27,7 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/text-embedding-3-small";
 ///
 /// # Model Format
 /// - `openai/text-embedding-3-small` - Uses OpenAI API
-/// - `ollama/nomic-embed-text` - Uses Ollama
-/// - `openai/text-embedding-3-small` - Uses OpenAI
+/// - `lmstudio/text-embedding-nomic-embed-text-v1.5` - Uses a provider defined in `models.json`
 ///
 /// # Input Ports
 /// - `string`: Single text input, outputs single embedding
@@ -50,8 +46,6 @@ pub struct EmbeddingsModule {
     data: ModuleData,
     #[cfg(feature = "openai")]
     openai_manager: openai_client::OpenAIManager,
-    #[cfg(feature = "ollama")]
-    ollama_manager: ollama_client::OllamaManager,
 }
 
 #[async_trait]
@@ -61,8 +55,6 @@ impl AsModule for EmbeddingsModule {
             data: ModuleData::new(ma, id, spec),
             #[cfg(feature = "openai")]
             openai_manager: openai_client::OpenAIManager::new(),
-            #[cfg(feature = "ollama")]
-            ollama_manager: ollama_client::OllamaManager::new(),
         })
     }
 
@@ -82,16 +74,12 @@ impl AsModule for EmbeddingsModule {
         match model_id.provider {
             #[cfg(feature = "claude")]
             ProviderKind::Claude => Err(Error::InvalidConfig(
-                "Claude does not support embeddings. Use OpenAI or Ollama instead.".into(),
+                "Claude does not support embeddings. Use an OpenAI-compatible provider instead."
+                    .into(),
             )),
             #[cfg(feature = "openai")]
             ProviderKind::OpenAI => {
                 self.process_openai(ctx, port, value, &model_id, config_options)
-                    .await
-            }
-            #[cfg(feature = "ollama")]
-            ProviderKind::Ollama => {
-                self.process_ollama(ctx, port, value, &model_id, config_options)
                     .await
             }
             #[allow(unreachable_patterns)]
@@ -181,95 +169,6 @@ impl EmbeddingsModule {
             let embeddings =
                 openai_client::generate_embeddings(&client, texts, model_name, &config_options)
                     .await?;
-
-            return self
-                .output_doc_embeddings(ctx, value, embeddings, indices, is_single)
-                .await;
-        }
-
-        Err(Error::InvalidPin(port))
-    }
-
-    #[cfg(feature = "ollama")]
-    async fn process_ollama(
-        &mut self,
-        ctx: ModuleContext,
-        port: String,
-        value: Value,
-        model_id: &ModelIdentifier,
-        config_options: ValueMap<String, Value>,
-    ) -> Result<()> {
-        let client = self.ollama_manager.get_client(&model_id.config)?;
-        let model_name = model_id.model_name.as_str();
-
-        let options_json = if config_options.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::to_value(&config_options)
-                .map_err(|e| Error::InvalidConfig(format!("Invalid JSON in options: {}", e)))?
-        };
-
-        if port == PORT_STRING {
-            let text = value.as_str().unwrap_or_default();
-            if text.is_empty() {
-                return Err(Error::InvalidValue(
-                    "Input text is an empty string".to_string(),
-                ));
-            }
-            let embeddings = client
-                .generate_embeddings(vec![text.to_string()], model_name, &options_json)
-                .await?;
-            if embeddings.len() != 1 {
-                return Err(Error::Other(
-                    "Expected exactly one embedding for single string input".to_string(),
-                ));
-            }
-            return self
-                .output(
-                    ctx,
-                    PORT_EMBEDDING,
-                    Value::tensor(embeddings.into_iter().next().unwrap()),
-                )
-                .await;
-        }
-
-        if port == PORT_CHUNKS {
-            let (offsets, texts) = Self::parse_chunks(&value)?;
-            if texts.is_empty() {
-                return self
-                    .output(ctx.clone(), PORT_EMBEDDINGS, Value::array_default())
-                    .await;
-            }
-            let embeddings = client
-                .generate_embeddings(texts, model_name, &options_json)
-                .await?;
-            let embedding_values_with_offsets =
-                Self::zip_embeddings_with_offsets(offsets, embeddings);
-            return self
-                .output(
-                    ctx,
-                    PORT_EMBEDDINGS,
-                    Value::array(embedding_values_with_offsets),
-                )
-                .await;
-        }
-
-        if port == PORT_DOC {
-            let (texts, indices, is_single) = Self::extract_texts_from_doc(&value)?;
-            if texts.is_empty() {
-                if is_single {
-                    return Err(Error::InvalidValue(
-                        "No text found in the document".to_string(),
-                    ));
-                }
-                return self
-                    .output(ctx.clone(), PORT_DOC, Value::array_default())
-                    .await;
-            }
-
-            let embeddings = client
-                .generate_embeddings(texts, model_name, &options_json)
-                .await?;
 
             return self
                 .output_doc_embeddings(ctx, value, embeddings, indices, is_single)

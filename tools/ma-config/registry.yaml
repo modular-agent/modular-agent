@@ -20,12 +20,10 @@ modules:
     available_features:
       - image
       - claude
-      - ollama
       - openai
     default_features:
       - image
       - claude
-      - ollama
       - openai
     default_for: [desktop, cli]
 

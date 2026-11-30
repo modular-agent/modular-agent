@@ -162,7 +162,7 @@ The default build includes the module crates that live in this repository:
 | Crate | Description |
 | --- | --- |
 | [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) | Standard (timer, template, file, etc.) |
-| [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) | LLM (OpenAI, Claude, Ollama) |
+| [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) | LLM (OpenAI, Claude) |
 
 More module packages — web scraping, Slack and Mattermost messaging, SQL databases, screen capture, script modules, and others — live in their own repositories. Clone the ones you want into `custom_modules/` at the repository root and select them with the `ma-config` wizard (see above); [custom_modules/README.md](../../custom_modules/README.md) lists the repositories.
 

@@ -355,7 +355,7 @@ A typical session: `list_module_definitions` to discover the catalog, then `crea
 ### In-tree Module Libraries
 
 - [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) - Standard utility modules (50+)
-- [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) - LLM integrations (OpenAI, Claude, Ollama)
+- [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) - LLM integrations (OpenAI, Claude)
 
 Many more module libraries — web, messaging, media, databases — live in their own repositories; see the [full list](https://github.com/modular-agent/modular-agent#module-libraries).
 

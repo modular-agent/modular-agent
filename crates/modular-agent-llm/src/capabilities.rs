@@ -1,24 +1,19 @@
 //! Model capability registry.
 //!
 //! Resolves per-model metadata (context window, max output tokens, thinking
-//! levels, cost rates, image input) from four layers, highest priority first:
+//! levels, cost rates, image input) from three layers, highest priority first:
 //!
 //! 1. The model's entry in `models.json` (see `models_config.rs`),
 //!    matched by exact ID within the provider the model string names
 //! 2. Built-in static table (major official Claude / OpenAI models), for the
 //!    built-in `claude` / `openai` providers only
-//! 3. Probed Ollama metadata (`/api/show`: context length, vision and
-//!    thinking capability, cached per process), for providers using the
-//!    Ollama API
-//! 4. Conservative defaults (8192 tokens)
+//! 3. Conservative defaults (8192 tokens)
 //!
 //! The built-in table matches by longest prefix, so snapshot suffixes
 //! (`claude-sonnet-4-6-20260115`) and `-latest` aliases resolve to their base
 //! entry. A `models.json` entry overrides only the fields it sets.
 
 use std::sync::LazyLock;
-#[cfg(feature = "ollama")]
-use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +125,7 @@ pub struct ModelCapabilities {
     /// parameter value for that level (OpenAI `reasoning_effort`, Claude
     /// adaptive `effort`); `None` means there is no per-level parameter and
     /// the caller maps the level to the provider mechanism itself (Claude
-    /// `budget_tokens` amounts, Ollama's boolean `think` flag).
+    /// `budget_tokens` amounts).
     /// Empty means thinking is unsupported.
     pub thinking_levels: Vec<(ThinkingLevel, Option<String>)>,
     /// Cost rates in USD per Mtok; `None` when unknown.
@@ -237,8 +232,7 @@ pub(crate) const DEFAULT_CONTEXT_WINDOW: u32 = 8192;
 /// Levels a model gets from `reasoning: true` when no other layer lists any:
 /// minimal through high, as in Pi (xhigh and max only when mapped
 /// explicitly). OpenAI takes the level name as `reasoning_effort`; Claude
-/// (budget_tokens amounts) and Ollama (boolean `think`) have no per-level
-/// parameter.
+/// (budget_tokens amounts) has no per-level parameter.
 fn default_thinking_levels(kind: ProviderKind) -> Vec<(ThinkingLevel, Option<String>)> {
     use ThinkingLevel::*;
     [Minimal, Low, Medium, High]
@@ -248,39 +242,6 @@ fn default_thinking_levels(kind: ProviderKind) -> Vec<(ThinkingLevel, Option<Str
             (level, param)
         })
         .collect()
-}
-
-// ============================================================================
-// Global state
-// ============================================================================
-
-/// Metadata probed from one Ollama `/api/show` call. A `None` field means
-/// the response didn't expose it (older servers).
-#[cfg(feature = "ollama")]
-#[derive(Debug, Clone, Copy)]
-struct OllamaProbe {
-    context_length: Option<u32>,
-    image_input: Option<bool>,
-    thinking: Option<bool>,
-}
-
-/// Probed Ollama metadata, keyed by the full `provider/model` string so two
-/// providers pointing at different servers do not share entries. An entry
-/// means /api/show succeeded (cached to avoid re-querying every turn, even
-/// when all fields came back empty). Network errors are NOT cached so a
-/// transient failure retries next turn.
-#[cfg(feature = "ollama")]
-static OLLAMA_PROBES: OnceLock<Mutex<std::collections::HashMap<String, OllamaProbe>>> =
-    OnceLock::new();
-
-#[cfg(feature = "ollama")]
-fn get_ollama_probe_map() -> &'static Mutex<std::collections::HashMap<String, OllamaProbe>> {
-    OLLAMA_PROBES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-#[cfg(feature = "ollama")]
-fn probe_key(id: &ModelIdentifier) -> String {
-    format!("{}/{}", id.config.id, id.model_name)
 }
 
 // ============================================================================
@@ -395,8 +356,7 @@ fn openai_effort_levels(minimal_param: &str) -> Vec<(ThinkingLevel, Option<Strin
 // Prefixes must be unique within a provider; longest prefix wins, so e.g.
 // `gpt-5-mini` shadows `gpt-5` for `gpt-5-mini-*` names. `gpt-5` also
 // matches `gpt-5-chat-latest` (non-reasoning); accepted as an overridable
-// default. No Ollama entries: model names are arbitrary strings there, so
-// the /api/show layer and models.json cover them instead.
+// default.
 static BUILTIN_MODELS: LazyLock<Vec<BuiltinModel>> = LazyLock::new(|| {
     use ProviderKind::{Claude, OpenAI};
     vec![
@@ -560,37 +520,11 @@ fn longest_prefix_match<'a, T>(
     best.map(|(_, v)| v)
 }
 
-/// Merged (models.json > static > ollama) entry with `None` for unknown
-/// fields. Request-building code uses this to distinguish "known limit" from
+/// Merged (models.json > static) entry with `None` for unknown fields.
+/// Request-building code uses this to distinguish "known limit" from
 /// "unknown model" (only known models get clamped).
-///
-/// Locks are never held across await points, so `std::sync::Mutex` suffices.
-/// `.unwrap()` on the locks: poisoning requires a prior panic while holding
-/// the lock, in which case propagating the panic is the right outcome.
 pub(crate) fn resolve_entry(id: &ModelIdentifier) -> ModelCapabilitiesEntry {
     let mut merged = ModelCapabilitiesEntry::default();
-
-    // Layer 3: probed Ollama metadata (lowest of the known layers).
-    // Exact key, no prefix match: the cache key is the very model that was
-    // queried.
-    #[cfg(feature = "ollama")]
-    if id.provider == ProviderKind::Ollama
-        && let Some(probe) = get_ollama_probe_map().lock().unwrap().get(&probe_key(id))
-    {
-        merged.context_window = probe.context_length;
-        merged.image_input = probe.image_input;
-        // Ollama's request-side `think` flag is boolean, so a probed
-        // "thinking" capability maps to every default level with no
-        // per-level parameter; "capabilities present but no thinking" is a
-        // positive "unsupported" signal (empty list).
-        merged.thinking_levels = probe.thinking.map(|t| {
-            if t {
-                default_thinking_levels(ProviderKind::Ollama)
-            } else {
-                vec![]
-            }
-        });
-    }
 
     // Layer 2: built-in static table — official endpoints only, longest
     // prefix wins.
@@ -638,76 +572,6 @@ pub(crate) fn clamp_max_tokens(configured: i64, limit: Option<u32>) -> Option<u3
 }
 
 // ============================================================================
-// Ollama /api/show probing
-// ============================================================================
-
-/// Best-effort: query Ollama `/api/show` once per model and cache the
-/// context length plus vision/thinking capabilities for later
-/// [`lookup_capabilities`] / [`resolve_entry`] calls. Failures are logged at
-/// warn level and never fail the caller.
-///
-/// Called from the Ollama chat/completion paths right after client
-/// acquisition, which is *after* the per-turn `resolve_entry` call: probed
-/// fields only take effect from a model's second turn onward. For the image
-/// demotion in `prepare_messages` this means the very first turn with an
-/// unprobed non-vision model is sent as-is (best-effort, same as before the
-/// probe existed); once the request path reads `context_window`, callers
-/// must warm before resolving.
-#[cfg(feature = "ollama")]
-pub(crate) async fn warm_ollama_context(
-    client: &crate::ollama_client::OllamaClient,
-    id: &ModelIdentifier,
-) {
-    let key = probe_key(id);
-    // Fast path: already queried (hit or confirmed-absent).
-    if get_ollama_probe_map().lock().unwrap().contains_key(&key) {
-        return;
-    }
-    match client.show_model_info(&id.model_name).await {
-        Ok(info) => {
-            let probe = OllamaProbe {
-                context_length: extract_context_length(&info),
-                image_input: extract_capability(&info, "vision"),
-                thinking: extract_capability(&info, "thinking"),
-            };
-            get_ollama_probe_map().lock().unwrap().insert(key, probe);
-        }
-        // Transient failures are not cached; next turn retries.
-        Err(e) => log::warn!(
-            "Failed to probe Ollama model info for '{}': {e}",
-            id.model_name
-        ),
-    }
-}
-
-/// `/api/show` returns `model_info` keyed by architecture, e.g.
-/// `{"general.architecture": "llama", "llama.context_length": 131072}`.
-#[cfg(feature = "ollama")]
-fn extract_context_length(info: &serde_json::Value) -> Option<u32> {
-    let mi = info.get("model_info")?.as_object()?;
-    // Prefer the architecture-qualified key; fall back to any *.context_length.
-    let arch = mi.get("general.architecture").and_then(|v| v.as_str());
-    let by_arch = arch.and_then(|a| mi.get(&format!("{a}.context_length")));
-    let v = by_arch.or_else(|| {
-        mi.iter()
-            .find(|(k, _)| k.ends_with(".context_length"))
-            .map(|(_, v)| v)
-    })?;
-    u32::try_from(v.as_u64()?).ok()
-}
-
-/// `/api/show` lists model capabilities as strings, e.g.
-/// `{"capabilities": ["completion", "vision", "thinking"]}`. Older Ollama
-/// servers omit the field, in which case support stays unknown (`None`)
-/// rather than assumed absent — image demotion must only fire on a positive
-/// "no vision" signal.
-#[cfg(feature = "ollama")]
-fn extract_capability(info: &serde_json::Value, name: &str) -> Option<bool> {
-    let caps = info.get("capabilities")?.as_array()?;
-    Some(caps.iter().any(|v| v.as_str() == Some(name)))
-}
-
-// ============================================================================
 // Tests
 // ============================================================================
 
@@ -721,7 +585,6 @@ mod tests {
         let prefix = match provider {
             ProviderKind::OpenAI => "openai",
             ProviderKind::Claude => "claude",
-            ProviderKind::Ollama => "ollama",
         };
         with_json("{}", &format!("{prefix}/{name}"))
     }
@@ -841,7 +704,7 @@ mod tests {
 
     #[test]
     fn prefix_match_provider_scoped() {
-        let caps = lookup_capabilities(&id(ProviderKind::Ollama, "gpt-5"));
+        let caps = lookup_capabilities(&id(ProviderKind::Claude, "gpt-5"));
         assert_eq!(caps.context_window, DEFAULT_CONTEXT_WINDOW);
         assert_eq!(caps.max_tokens, DEFAULT_MAX_TOKENS);
         assert!(!caps.reasoning);
@@ -934,6 +797,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn user_entry_text_only_input_enables_image_demotion() {
+        let model = with_json(
+            r#"{ "providers": { "lm": {
+                "baseUrl": "http://h", "api": "openai-completions",
+                "models": [{ "id": "text-only", "input": ["text"] }]
+            } } }"#,
+            "lm/text-only",
+        );
+        // resolve_entry must yield the positive "no vision" signal that
+        // gates image demotion in prepare_messages.
+        assert_eq!(resolve_entry(&model).image_input, Some(false));
+    }
+
     fn levels_for(api: &str, model: &str) -> Vec<(ThinkingLevel, Option<String>)> {
         let json = format!(
             r#"{{ "providers": {{ "p": {{ "baseUrl": "http://h", "api": "{api}",
@@ -954,13 +831,10 @@ mod tests {
                 (High, Some("high".to_string())),
             ]
         );
-        for api in ["anthropic-messages", "ollama"] {
-            assert_eq!(
-                levels_for(api, r#"{ "id": "m", "reasoning": true }"#),
-                vec![(Minimal, None), (Low, None), (Medium, None), (High, None)],
-                "{api}"
-            );
-        }
+        assert_eq!(
+            levels_for("anthropic-messages", r#"{ "id": "m", "reasoning": true }"#),
+            vec![(Minimal, None), (Low, None), (Medium, None), (High, None)]
+        );
     }
 
     #[test]
@@ -1023,210 +897,6 @@ mod tests {
             clamp_thinking_level(Some(Max), &mapped),
             Some((Max, Some("max".to_string())))
         );
-    }
-
-    // -- Ollama probed metadata --
-
-    #[cfg(feature = "ollama")]
-    fn set_probe(id: &ModelIdentifier, probe: OllamaProbe) {
-        get_ollama_probe_map()
-            .lock()
-            .unwrap()
-            .insert(probe_key(id), probe);
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_measured_context_used() {
-        let model = id(ProviderKind::Ollama, "testonly-ollama-model");
-        set_probe(
-            &model,
-            OllamaProbe {
-                context_length: Some(131_072),
-                image_input: None,
-                thinking: None,
-            },
-        );
-        let caps = lookup_capabilities(&model);
-        assert_eq!(caps.context_window, 131_072);
-        // Only context_window is probed here; the rest stays at defaults.
-        assert_eq!(caps.max_tokens, DEFAULT_MAX_TOKENS);
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_probes_are_per_provider() {
-        let json =
-            r#"{ "providers": { "gpu": { "baseUrl": "http://gpu:11434", "api": "ollama" } } }"#;
-        let local = id(ProviderKind::Ollama, "testonly-per-provider");
-        let remote = with_json(json, "gpu/testonly-per-provider");
-        set_probe(
-            &remote,
-            OllamaProbe {
-                context_length: Some(65_536),
-                image_input: None,
-                thinking: None,
-            },
-        );
-        assert_eq!(lookup_capabilities(&remote).context_window, 65_536);
-        assert_eq!(
-            lookup_capabilities(&local).context_window,
-            DEFAULT_CONTEXT_WINDOW
-        );
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_user_json_beats_measured() {
-        let model = with_json(
-            r#"{ "providers": { "ollama": { "models": [
-                { "id": "testonly-ollama-model2", "contextWindow": 8000 }
-            ] } } }"#,
-            "ollama/testonly-ollama-model2",
-        );
-        set_probe(
-            &model,
-            OllamaProbe {
-                context_length: Some(131_072),
-                image_input: None,
-                thinking: None,
-            },
-        );
-        assert_eq!(lookup_capabilities(&model).context_window, 8000);
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_probed_no_vision_enables_image_demotion() {
-        let model = id(ProviderKind::Ollama, "testonly-textonly-model");
-        set_probe(
-            &model,
-            OllamaProbe {
-                context_length: None,
-                image_input: Some(false),
-                thinking: None,
-            },
-        );
-        // resolve_entry must yield the positive "no vision" signal that
-        // gates image demotion in prepare_messages.
-        assert_eq!(resolve_entry(&model).image_input, Some(false));
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_user_json_beats_probed_vision() {
-        let model = with_json(
-            r#"{ "providers": { "ollama": { "models": [
-                { "id": "testonly-vision-override", "input": ["text", "image"] }
-            ] } } }"#,
-            "ollama/testonly-vision-override",
-        );
-        set_probe(
-            &model,
-            OllamaProbe {
-                context_length: None,
-                image_input: Some(false),
-                thinking: None,
-            },
-        );
-        assert_eq!(resolve_entry(&model).image_input, Some(true));
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_probed_thinking_enables_levels() {
-        let model = id(ProviderKind::Ollama, "testonly-thinking-model");
-        set_probe(
-            &model,
-            OllamaProbe {
-                context_length: None,
-                image_input: None,
-                thinking: Some(true),
-            },
-        );
-        // The probed capability must reach the per-turn clamp so that
-        // thinking_level actually produces `think: true` on Ollama.
-        let entry = resolve_entry(&model);
-        assert_eq!(
-            clamp_thinking_level(
-                Some(ThinkingLevel::High),
-                entry.thinking_levels.as_deref().unwrap_or(&[]),
-            ),
-            Some((ThinkingLevel::High, None))
-        );
-        assert!(lookup_capabilities(&model).reasoning);
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_probed_no_thinking_stays_off() {
-        let model = id(ProviderKind::Ollama, "testonly-nothinking-model");
-        set_probe(
-            &model,
-            OllamaProbe {
-                context_length: None,
-                image_input: None,
-                thinking: Some(false),
-            },
-        );
-        let entry = resolve_entry(&model);
-        assert_eq!(entry.thinking_levels, Some(vec![]));
-        assert_eq!(
-            clamp_thinking_level(
-                Some(ThinkingLevel::High),
-                entry.thinking_levels.as_deref().unwrap_or(&[]),
-            ),
-            None
-        );
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn extract_capability_variants() {
-        // Listed capabilities are positive signals.
-        let info = serde_json::json!({ "capabilities": ["completion", "vision", "thinking"] });
-        assert_eq!(extract_capability(&info, "vision"), Some(true));
-        assert_eq!(extract_capability(&info, "thinking"), Some(true));
-
-        // Capabilities present but missing: a positive "unsupported" signal.
-        let info = serde_json::json!({ "capabilities": ["completion", "tools"] });
-        assert_eq!(extract_capability(&info, "vision"), Some(false));
-        assert_eq!(extract_capability(&info, "thinking"), Some(false));
-
-        // Older servers omit the field entirely: unknown.
-        let info = serde_json::json!({ "model_info": {} });
-        assert_eq!(extract_capability(&info, "vision"), None);
-        assert_eq!(extract_capability(&info, "thinking"), None);
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn extract_context_length_variants() {
-        // Architecture-qualified key preferred.
-        let info = serde_json::json!({
-            "model_info": {
-                "general.architecture": "llama",
-                "llama.context_length": 131072,
-                "other.context_length": 999
-            }
-        });
-        assert_eq!(extract_context_length(&info), Some(131_072));
-
-        // Fallback scan when the architecture key is absent.
-        let info = serde_json::json!({
-            "model_info": { "qwen2.context_length": 32768 }
-        });
-        assert_eq!(extract_context_length(&info), Some(32_768));
-
-        // No model_info at all.
-        let info = serde_json::json!({ "details": {} });
-        assert_eq!(extract_context_length(&info), None);
-
-        // model_info present but no context_length key.
-        let info = serde_json::json!({
-            "model_info": { "general.architecture": "llama" }
-        });
-        assert_eq!(extract_context_length(&info), None);
     }
 
     // -- clamping --

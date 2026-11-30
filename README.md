@@ -91,7 +91,7 @@ For manual build steps and changing the module selection, see the
 | [`crates/modular-agent-core`](crates/modular-agent-core) | `modular-agent-core` | Orchestration engine, module runtime, patch loader |
 | [`crates/modular-agent-macros`](crates/modular-agent-macros) | `modular-agent-macros` | `#[modular_agent]` procedural macro |
 | [`crates/modular-agent-std`](crates/modular-agent-std) | `modular-agent-std` | Standard utility modules |
-| [`crates/modular-agent-llm`](crates/modular-agent-llm) | `modular-agent-llm` | OpenAI / Claude / Ollama modules |
+| [`crates/modular-agent-llm`](crates/modular-agent-llm) | `modular-agent-llm` | OpenAI / Claude modules |
 | [`crates/tauri-plugin-modular-agent`](crates/tauri-plugin-modular-agent) | `tauri-plugin-modular-agent` | Tauri plugin bridge (Rust + guest-js) |
 | [`tools/ma-config`](tools/ma-config) | `ma-config` | Module selection / build configuration TUI |
 
@@ -102,7 +102,7 @@ Modules come in packages. `std` and `llm` live in this repository and are part o
 | Category | Package | Modules |
 |---|---|---|
 | In-tree | [modular-agent-std](crates/modular-agent-std) | Standard utilities: arrays, strings, templates, files, timers, filters (50+) |
-| In-tree | [modular-agent-llm](crates/modular-agent-llm) | LLM integrations: OpenAI, Claude, Ollama |
+| In-tree | [modular-agent-llm](crates/modular-agent-llm) | LLM integrations: OpenAI, Claude |
 | General | [modular-agent-web](https://github.com/modular-agent/modular-agent-web) | Web/HTTP, scraping, search, YouTube modules |
 | General | [modular-agent-monty](https://github.com/modular-agent/modular-agent-monty) | Monty script modules |
 | General | [modular-agent-zapcode](https://github.com/modular-agent/modular-agent-zapcode) | ZapCode TypeScript script modules |

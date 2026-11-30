@@ -26,7 +26,7 @@ pub(crate) fn content_from_blocks(blocks: &[ContentBlock]) -> MessageContent {
 }
 
 /// Flattened text form of message content for string-only sinks: providers
-/// whose tool role only accepts a string (OpenAI, Ollama), orphan tool-result
+/// whose tool role only accepts a string (OpenAI), orphan tool-result
 /// demotion, and the summarization transcript. Text blocks pass through and each
 /// image block becomes an `[image: <mime_type>]` placeholder line, so the
 /// model at least learns an image was returned instead of it being silently
@@ -47,10 +47,10 @@ pub(crate) fn tool_result_fallback_text(content: &MessageContent) -> String {
 }
 
 /// Text content preceded by an unsigned thinking block; used by providers
-/// that report thinking as a separate plain string (Ollama, OpenAI refusal).
+/// that report thinking as a separate plain string (OpenAI refusal).
 /// Plain text when there is no thinking, so the common case keeps the legacy
 /// string form.
-#[cfg(any(feature = "openai", feature = "ollama"))]
+#[cfg(feature = "openai")]
 pub(crate) fn content_with_thinking(thinking: &str, text: &str) -> MessageContent {
     if thinking.is_empty() {
         return MessageContent::Text(text.to_string());
