@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
 
   import CopyIcon from "@lucide/svelte/icons/copy";
+  import FolderIcon from "@lucide/svelte/icons/folder";
   import MinusIcon from "@lucide/svelte/icons/minus";
   import SquareIcon from "@lucide/svelte/icons/square";
   import XIcon from "@lucide/svelte/icons/x";
@@ -12,12 +13,17 @@
   import Menubar from "$lib/components/patch-editor/menubar.svelte";
   import PatchName from "$lib/components/patch-editor/patch-name.svelte";
   import RunSwitch from "$lib/components/run-switch.svelte";
+  import { getWorkspace } from "$lib/modular_agent";
   import { titlebarState } from "$lib/titlebar-state.svelte";
 
   const isMacos = navigator.userAgent.includes("Mac");
 
   let isMaximized = $state(false);
   let isFullscreen = $state(false);
+
+  // Set only when the app was started with --workspace.
+  let workspace = $state<string | null>(null);
+  const workspaceName = $derived(workspace?.split(/[\\/]/).findLast(Boolean) ?? "");
 
   $effect(() => {
     document.documentElement.style.setProperty("--titlebar-height", isFullscreen ? "0px" : "32px");
@@ -29,6 +35,7 @@
     // Initialize state
     currentWindow.isMaximized().then((v) => (isMaximized = v));
     currentWindow.isFullscreen().then((v) => (isFullscreen = v));
+    getWorkspace().then((v) => (workspace = v));
 
     // Listen for resize events to track maximized/fullscreen
     const unlistenResize = currentWindow.onResized(async () => {
@@ -87,6 +94,16 @@
             onImportPatch={titlebarState.onImportPatch ?? (() => {})}
             onExportPatch={titlebarState.onExportPatch ?? (() => {})}
           />
+        </div>
+      {/if}
+
+      {#if workspace}
+        <div
+          class="flex items-center gap-1 px-2 max-w-48 text-xs text-muted-foreground"
+          title={workspace}
+        >
+          <FolderIcon class="size-3.5 shrink-0" />
+          <span class="truncate">{workspaceName}</span>
         </div>
       {/if}
     </div>

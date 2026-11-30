@@ -10,6 +10,22 @@ mod modular_agent_desktop;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before the builder: a launch on a workspace that is already open ends
+    // here, without creating a window of its own.
+    let workspace_dir = modular_agent_desktop::app::init_workspace_dir().unwrap_or_else(|e| {
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    });
+    let instance =
+        tauri::async_runtime::block_on(modular_agent_desktop::instance::acquire(&workspace_dir))
+            .unwrap_or_else(|e| {
+                eprintln!("{e:#}");
+                std::process::exit(1);
+            });
+    let Some(instance) = instance else {
+        return;
+    };
+
     tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
@@ -44,18 +60,19 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_modular_agent::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            log::info!("show main window");
-            modular_agent_desktop::window::show_main(app).unwrap_or_else(|e| {
-                log::error!("Failed to show main window: {}", e);
-            });
-        }))
-        .setup(|app| {
-            #[cfg(not(target_os = "macos"))]
-            {
-                if let Some(window) = app.get_webview_window("main") {
-                    window.set_decorations(false).unwrap_or_else(|e| {
-                        log::error!("Failed to set decorations: {}", e);
+        .setup(move |app| {
+            log::info!("Workspace: {}", workspace_dir.display());
+            instance.serve(app.handle().clone());
+
+            if let Some(window) = app.get_webview_window("main") {
+                #[cfg(not(target_os = "macos"))]
+                window.set_decorations(false).unwrap_or_else(|e| {
+                    log::error!("Failed to set decorations: {}", e);
+                });
+                if let Ok(title) = window.title() {
+                    let title = modular_agent_desktop::app::title_with_workspace(&title);
+                    window.set_title(&title).unwrap_or_else(|e| {
+                        log::error!("Failed to set window title: {}", e);
                     });
                 }
             }
@@ -109,6 +126,7 @@ pub fn run() {
             modular_agent_desktop::app::stop_patch_cmd,
             modular_agent_desktop::app::get_dir_entries_cmd,
             modular_agent_desktop::app::open_patch_cmd,
+            modular_agent_desktop::app::get_workspace_cmd,
             modular_agent_desktop::app::get_auto_start_patches_cmd,
             modular_agent_desktop::app::set_patch_auto_start_cmd,
             modular_agent_desktop::settings::get_core_settings_cmd,

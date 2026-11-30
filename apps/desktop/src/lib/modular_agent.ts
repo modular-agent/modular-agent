@@ -38,6 +38,11 @@ export async function setGlobalConfigs(defName: string, configs: ModuleConfigs):
 
 // workspace
 
+/** The workspace directory when the app was started with `--workspace`, otherwise null. */
+export async function getWorkspace(): Promise<string | null> {
+  return await invoke("get_workspace_cmd");
+}
+
 export async function getAutoStartPatches(): Promise<string[]> {
   return await invoke("get_auto_start_patches_cmd");
 }
