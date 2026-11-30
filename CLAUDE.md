@@ -14,8 +14,8 @@ need live in their own repositories under `github.com/modular-agent` and are clo
 
 ## Repository Structure
 
-Out-of-tree module packages (separate repositories): sqlx, duckdb, mongodb, lancedb,
-slack, mattermost, lifelog, monty. Also separate:
+Out-of-tree module packages (separate repositories): sqlx, duckdb, mongodb, slack,
+mattermost, lifelog, monty. Also separate:
 `modular-agent-com` (homepage), `modular-agent-chatvrm` (avatar chat),
 `modular-agent-doc` (documentation site), `browsing-recorder` (browser extension).
 
