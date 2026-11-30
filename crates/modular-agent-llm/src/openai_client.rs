@@ -1906,4 +1906,38 @@ mod tests {
         assert!(request.get("stream_options").is_none());
         assert_eq!(request["seed"], 42);
     }
+
+    #[test]
+    fn test_merge_options_passes_structured_output_format() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": { "answer": { "type": "string" } },
+            "required": ["answer"],
+            "additionalProperties": false
+        });
+
+        // Chat Completions
+        let response_format = serde_json::json!({
+            "type": "json_schema",
+            "json_schema": { "name": "answer", "strict": true, "schema": schema }
+        });
+        let mut request = serde_json::json!({ "model": "gpt-5-nano", "messages": [] });
+        let mut options: ValueMap<String, Value> = ValueMap::new();
+        options.insert(
+            "response_format".into(),
+            Value::from_json(response_format.clone()).unwrap(),
+        );
+        merge_options(&mut request, &options).unwrap();
+        assert_eq!(request["response_format"], response_format);
+
+        // Responses
+        let text = serde_json::json!({
+            "format": { "type": "json_schema", "name": "answer", "strict": true, "schema": schema }
+        });
+        let mut request = serde_json::json!({ "model": "gpt-5-nano", "input": [] });
+        let mut options: ValueMap<String, Value> = ValueMap::new();
+        options.insert("text".into(), Value::from_json(text.clone()).unwrap());
+        merge_options(&mut request, &options).unwrap();
+        assert_eq!(request["text"], text);
+    }
 }

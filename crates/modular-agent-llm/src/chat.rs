@@ -99,7 +99,10 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
 ///   configured, a warning is logged
 /// - `options`: Additional request options as JSON. For OpenAI, a `null`
 ///   value removes the key from the request (e.g. `{"stream_options": null}`
-///   for OpenAI-compatible servers that reject the parameter)
+///   for OpenAI-compatible servers that reject the parameter). Structured
+///   output (a JSON Schema the reply must follow) is requested here with the
+///   provider's own key: `response_format` for OpenAI, `output_config.format`
+///   for Claude
 /// - `max_retries`: Maximum automatic retries for retryable errors such as
 ///   rate limits, server overload, and timeouts (default: 2)
 /// - `retry_base_delay_ms`: Base delay for exponential backoff between
@@ -753,24 +756,7 @@ impl ChatModule {
             top_p: None,
         };
 
-        // Merge options
-        if !config_options.is_empty() {
-            let options_json = serde_json::to_value(&config_options)
-                .map_err(|e| Error::InvalidValue(format!("Invalid JSON in options: {}", e)))?;
-
-            let mut request_json = serde_json::to_value(&request)
-                .map_err(|e| Error::InvalidValue(format!("Serialization error: {}", e)))?;
-
-            if let (Some(request_obj), Some(options_obj)) =
-                (request_json.as_object_mut(), options_json.as_object())
-            {
-                for (key, value) in options_obj {
-                    request_obj.insert(key.clone(), value.clone());
-                }
-            }
-            request = serde_json::from_value::<claude_client::ClaudeRequest>(request_json)
-                .map_err(|e| Error::InvalidValue(format!("Deserialization error: {}", e)))?;
-        }
+        claude_client::merge_options(&mut request, &config_options)?;
 
         // First-class configs override options
         if let Some(v) = crate::capabilities::clamp_max_tokens(max_tokens, model_max_tokens) {
@@ -1166,7 +1152,9 @@ fn apply_claude_thinking(
     match param {
         Some(effort) => {
             request.thinking = Some(claude_client::ClaudeThinkingConfig::Adaptive {});
-            request.output_config = Some(claude_client::ClaudeOutputConfig { effort });
+            // Only effort: a structured-output format set through options
+            // lives in the same object.
+            request.output_config.get_or_insert_default().effort = Some(effort);
         }
         None => {
             let mut budget = claude_client::thinking_budget_tokens(level);
@@ -2029,6 +2017,28 @@ mod tests {
         assert_eq!(
             json["output_config"],
             serde_json::json!({ "effort": "high" })
+        );
+    }
+
+    #[cfg(feature = "claude")]
+    #[test]
+    fn claude_adaptive_thinking_keeps_structured_output_format() {
+        let format = serde_json::json!({ "type": "json_schema", "schema": { "type": "object" } });
+        let mut request = base_claude_request();
+        request.output_config = Some(claude_client::ClaudeOutputConfig {
+            effort: None,
+            format: Some(format.clone()),
+        });
+        apply_claude_thinking(
+            &mut request,
+            Some((ThinkingLevel::High, Some("high".to_string()))),
+            Some(64_000),
+        );
+
+        let json = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(
+            json["output_config"],
+            serde_json::json!({ "effort": "high", "format": format })
         );
     }
 

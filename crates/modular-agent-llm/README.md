@@ -137,6 +137,26 @@ and an entry for a built-in model overrides it field by field.
 - `claude` (default) - Claude (Anthropic) API support
 - `image` (default) - Image support in messages
 
+## Structured Output
+
+To make a reply follow a JSON Schema, set the provider's own request key in
+the module's `options` config. The reply's content is then the JSON text.
+
+| Module | Provider | `options` |
+| ------ | -------- | --------- |
+| Chat | OpenAI | `{"response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": true, "schema": {...}}}}` |
+| Responses | OpenAI | `{"text": {"format": {"type": "json_schema", "name": "answer", "strict": true, "schema": {...}}}}` |
+| Chat | Claude | `{"output_config": {"format": {"type": "json_schema", "schema": {...}}}}` |
+
+Both providers require `"additionalProperties": false` on every object of the
+schema, and OpenAI's strict mode also requires every property to be listed in
+`required`.
+
+The keys are provider-specific, so change `options` together with `model`
+when it moves to another provider. Chat drops the option keys it does not
+know for Claude (such as `response_format`), which leaves the reply
+unconstrained without an error.
+
 ## ResponsesModule (Responses API)
 
 The ResponsesModule uses OpenAI's new Responses API, which provides:

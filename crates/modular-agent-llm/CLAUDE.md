@@ -189,6 +189,8 @@ ChatModule supports Claude (Anthropic) Messages API via the `claude` feature fla
 - Supports streaming and non-streaming modes
 - Supports tool use (function calling)
 - Supports extended thinking via options: `{"thinking": {"type": "enabled", "budget_tokens": 10000}}`
+- Supports structured output via options: `{"output_config": {"format": {"type": "json_schema", "schema": {...}}}}`; the `effort` that `thinking_level` sets is written into the same `output_config`
+- `claude_client::merge_options` reads the merged request back into `ClaudeRequest`, so option keys the struct does not model are dropped
 - Default `max_tokens`: registry-resolved model cap for streaming requests; 8192 for non-streaming requests and registry-unknown models (overridable via `max_tokens` config — clamped to the known model limit — or options)
 - CompletionModule and EmbeddingsModule return errors for Claude (unsupported by Anthropic API)
 
