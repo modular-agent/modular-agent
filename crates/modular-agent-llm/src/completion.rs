@@ -9,14 +9,10 @@ use crate::retry::RetryPolicy;
 #[cfg(feature = "openai")]
 use crate::openai_client;
 
-#[cfg(feature = "ollama")]
-use crate::ollama_client;
-
 const CATEGORY: &str = "LLM";
 
 const PORT_MESSAGE: &str = "message";
 const PORT_PROMPT: &str = "prompt";
-const PORT_RESET: &str = "reset";
 const PORT_RESPONSE: &str = "response";
 
 const CONFIG_MAX_RETRIES: &str = "max_retries";
@@ -28,7 +24,6 @@ const CONFIG_SYSTEM: &str = "system";
 const CONFIG_TEMPERATURE: &str = "temperature";
 const CONFIG_TIMEOUT_SECS: &str = "timeout_secs";
 const CONFIG_TOP_P: &str = "top_p";
-const CONFIG_USE_CONTEXT: &str = "use_context";
 
 const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 
@@ -36,16 +31,11 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 ///
 /// # Model Format
 /// - `openai/gpt-3.5-turbo-instruct` - Uses OpenAI API
-/// - `ollama/codellama` - Uses Ollama
-/// - `openai/gpt-3.5-turbo-instruct` - Uses OpenAI
-///
-/// # Ollama-specific Features
-/// - `use_context`: When enabled, maintains conversation context across requests
+/// - `lmstudio/qwen3-30b-a3b` - Uses a provider defined in `models.json`
 ///
 /// # Configuration
 /// - `model`: Provider-prefixed model name (default: "openai/gpt-3.5-turbo-instruct")
 /// - `system`: System prompt prepended to the request
-/// - `use_context`: Maintain conversation context across requests (Ollama only)
 /// - `max_tokens`: Maximum output tokens. `0` uses the API default; a positive
 ///   value is clamped to the model's known limit (unknown models, including
 ///   most local ones, are left unclamped).
@@ -60,11 +50,10 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 #[modular_agent(
     title = "Completion",
     category = CATEGORY,
-    inputs = [PORT_PROMPT, PORT_RESET],
+    inputs = [PORT_PROMPT],
     outputs = [PORT_MESSAGE, PORT_RESPONSE],
     string_config(name = CONFIG_MODEL, default = DEFAULT_CONFIG_MODEL),
     text_config(name = CONFIG_SYSTEM, default = ""),
-    boolean_config(name = CONFIG_USE_CONTEXT, title = "Use Context (Ollama only)"),
     integer_config(name = CONFIG_MAX_TOKENS, title = "Max Tokens", default = 0, description = "0: use API default", detail),
     number_config(name = CONFIG_TEMPERATURE, title = "Temperature", default = -1.0, description = "-1: use API default (0.0-2.0)", detail),
     number_config(name = CONFIG_TOP_P, title = "Top P", default = -1.0, description = "-1: use API default (0.0-1.0)", detail),
@@ -78,10 +67,6 @@ pub struct CompletionModule {
     data: ModuleData,
     #[cfg(feature = "openai")]
     openai_manager: openai_client::OpenAIManager,
-    #[cfg(feature = "ollama")]
-    ollama_manager: ollama_client::OllamaManager,
-    #[cfg(feature = "ollama")]
-    context: Option<ollama_client::GenerationContext>,
 }
 
 #[async_trait]
@@ -91,38 +76,14 @@ impl AsModule for CompletionModule {
             data: ModuleData::new(ma, id, spec),
             #[cfg(feature = "openai")]
             openai_manager: openai_client::OpenAIManager::new(),
-            #[cfg(feature = "ollama")]
-            ollama_manager: ollama_client::OllamaManager::new(),
-            #[cfg(feature = "ollama")]
-            context: None,
         })
     }
 
-    async fn stop(&mut self) -> Result<()> {
-        #[cfg(feature = "ollama")]
-        {
-            self.context = None;
-        }
-        Ok(())
-    }
-
     // Unlike ChatModule, the Claude arm is a plain Err that consumes none of the
-    // per-turn config snapshot, so the snapshot goes unused unless openai or
-    // ollama is enabled (claude-only builds included).
-    #[cfg_attr(
-        not(any(feature = "openai", feature = "ollama")),
-        allow(unused_variables)
-    )]
-    async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
-        // Handle reset port
-        if port == PORT_RESET {
-            #[cfg(feature = "ollama")]
-            {
-                self.context = None;
-            }
-            return Ok(());
-        }
-
+    // per-turn config snapshot, so the snapshot goes unused unless openai is
+    // enabled (claude-only builds included).
+    #[cfg_attr(not(feature = "openai"), allow(unused_variables))]
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
         let config_model = self.configs()?.get_string_or_default(CONFIG_MODEL);
         if config_model.is_empty() {
             return Ok(());
@@ -166,22 +127,6 @@ impl AsModule for CompletionModule {
             #[cfg(feature = "openai")]
             ProviderKind::OpenAI => {
                 self.process_openai(
-                    ctx,
-                    prompt,
-                    &model_id,
-                    config_options,
-                    config_system,
-                    max_tokens,
-                    model_max_tokens,
-                    temperature,
-                    top_p,
-                    retry,
-                )
-                .await
-            }
-            #[cfg(feature = "ollama")]
-            ProviderKind::Ollama => {
-                self.process_ollama(
                     ctx,
                     prompt,
                     &model_id,
@@ -251,81 +196,6 @@ impl CompletionModule {
             retry.run(|| client.post_json(&url, &request)).await?;
 
         let message = Message::assistant(res.choices[0].text.clone());
-        self.output(ctx.clone(), PORT_MESSAGE.to_string(), message.into())
-            .await?;
-
-        let out_response = Value::from_serialize(&res)?;
-        self.output(ctx, PORT_RESPONSE.to_string(), out_response)
-            .await?;
-
-        Ok(())
-    }
-
-    #[cfg(feature = "ollama")]
-    #[allow(clippy::too_many_arguments)]
-    async fn process_ollama(
-        &mut self,
-        ctx: ModuleContext,
-        prompt: &str,
-        model_id: &ModelIdentifier,
-        config_options: ValueMap<String, Value>,
-        config_system: String,
-        max_tokens: i64,
-        model_max_tokens: Option<u32>,
-        temperature: f64,
-        top_p: f64,
-        retry: RetryPolicy,
-    ) -> Result<()> {
-        let client = self.ollama_manager.get_client(&model_id.config)?;
-        let model_name = model_id.model_name.as_str();
-
-        // Best-effort: probe /api/show once per model to cache its context
-        // length for later capability lookups. Never fails the request.
-        crate::capabilities::warm_ollama_context(&client, model_id).await;
-
-        let use_context = self.configs()?.get_bool_or_default(CONFIG_USE_CONTEXT);
-
-        let mut request = serde_json::json!({
-            "model": model_name,
-            "prompt": prompt,
-            "stream": false,
-        });
-
-        if !config_system.is_empty() {
-            request["system"] = serde_json::Value::String(config_system);
-        }
-
-        ollama_client::merge_options(&mut request, &config_options)?;
-        let num_predict = crate::capabilities::clamp_max_tokens(max_tokens, model_max_tokens);
-        if num_predict.is_some() || temperature >= 0.0 || top_p >= 0.0 {
-            if !request.get("options").is_some_and(|v| v.is_object()) {
-                request["options"] = serde_json::json!({});
-            }
-            let opts = request["options"].as_object_mut().unwrap();
-            if let Some(v) = num_predict {
-                opts.insert("num_predict".into(), v.into());
-            }
-            if temperature >= 0.0 {
-                opts.insert("temperature".into(), temperature.into());
-            }
-            if top_p >= 0.0 {
-                opts.insert("top_p".into(), top_p.into());
-            }
-        }
-
-        if use_context && let Some(context) = &self.context {
-            request["context"] = serde_json::to_value(context).unwrap_or(serde_json::Value::Null);
-        }
-
-        let url = client.generate_url();
-        let res: ollama_client::GenerateResponse =
-            retry.run(|| client.post_json(&url, &request)).await?;
-
-        if use_context {
-            self.context = res.context.clone().or(self.context.clone());
-        }
-
-        let message = Message::assistant(res.response.clone());
         self.output(ctx.clone(), PORT_MESSAGE.to_string(), message.into())
             .await?;
 

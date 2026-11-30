@@ -354,7 +354,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 ### In-tree モジュールライブラリ
 
 - [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) - 標準ユーティリティモジュール (50+)
-- [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) - LLM 連携（OpenAI、Claude、Ollama）
+- [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) - LLM 連携（OpenAI、Claude）
 
 さらに多くのモジュールライブラリ — Web、メッセージング、メディア、データベース — が各自のリポジトリにあります。[全一覧](https://github.com/modular-agent/modular-agent/blob/main/README_ja.md#モジュールライブラリ)を参照してください。
 

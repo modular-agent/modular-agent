@@ -25,17 +25,6 @@
     //   // "baseUrl": "https://api.anthropic.com",
     // },
 
-    // Ollama. Built in, on the local server by default. Vision and thinking
-    // support are read from the server, so model entries are only needed to
-    // override them.
-    // "ollama": {
-    //   // "baseUrl": "http://localhost:11434",
-    //   // "apiKey": "${OLLAMA_API_KEY}",
-    //   "models": [
-    //     // { "id": "<model name, e.g. qwen3:8b>", "reasoning": false },
-    //   ],
-    // },
-
     // LM Studio, as a custom provider on its OpenAI-compatible endpoint.
     // Nothing is read from the server, so list the models you load.
     // "lmstudio": {

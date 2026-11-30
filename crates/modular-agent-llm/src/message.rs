@@ -2482,12 +2482,12 @@ mod tests {
         }
     }
 
-    /// Serves canned Ollama /api/chat responses over a raw TCP socket, one
-    /// connection per response (`connection: close` defeats reqwest's
-    /// keep-alive pooling). Request bodies are forwarded on the returned
-    /// channel; `Err` entries answer with HTTP 500.
-    #[cfg(feature = "ollama")]
-    async fn spawn_mock_ollama(
+    /// Serves canned OpenAI /chat/completions responses over a raw TCP
+    /// socket, one connection per response (`connection: close` defeats
+    /// reqwest's keep-alive pooling). Request bodies are forwarded on the
+    /// returned channel; `Err` entries answer with HTTP 500.
+    #[cfg(feature = "openai")]
+    async fn spawn_mock_openai(
         responses: Vec<Result<&'static str, ()>>,
     ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2532,10 +2532,11 @@ mod tests {
                 let payload = match response {
                     Ok(content) => {
                         let json = serde_json::json!({
-                            "model": "test",
-                            "created_at": "now",
-                            "message": {"role": "assistant", "content": content},
-                            "done": true,
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": content},
+                                "finish_reason": "stop",
+                            }],
                         })
                         .to_string();
                         format!(
@@ -2559,19 +2560,19 @@ mod tests {
     /// Registers a provider for the mock server and returns a model string
     /// routed to it. The ID carries the port, so concurrent tests do not
     /// share a provider.
-    #[cfg(feature = "ollama")]
-    fn mock_ollama_model(url: &str) -> String {
+    #[cfg(feature = "openai")]
+    fn mock_openai_model(url: &str) -> String {
         let port = url.rsplit(':').next().unwrap();
-        let id = format!("mock-ollama-{port}");
+        let id = format!("mock-openai-{port}");
         crate::models_config::test_support::register_test_provider(
             &id,
-            &format!(r#"{{ "baseUrl": "{url}", "api": "ollama" }}"#),
+            &format!(r#"{{ "baseUrl": "{url}", "api": "openai-completions" }}"#),
         );
         format!("{id}/test")
     }
 
     /// The summarization prompt sent in a mock request body.
-    #[cfg(feature = "ollama")]
+    #[cfg(feature = "openai")]
     fn request_prompt(body: &str) -> String {
         let v: serde_json::Value = serde_json::from_str(body).unwrap();
         v["messages"][0]["content"].as_str().unwrap().to_string()
@@ -2598,15 +2599,15 @@ mod tests {
         (messages, markers, summary)
     }
 
-    #[cfg(feature = "ollama")]
+    #[cfg(feature = "openai")]
     #[tokio::test]
     async fn messages_module_summarizes_evicted_history_incrementally() {
-        let (url, mut request_rx) = spawn_mock_ollama(vec![Ok("SUM"), Ok("SUM2")]).await;
+        let (url, mut request_rx) = spawn_mock_openai(vec![Ok("SUM"), Ok("SUM2")]).await;
         let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
             (CONFIG_MAX_CONTEXT_TOKENS, Value::integer(15)),
             (
                 CONFIG_SUMMARIZE_MODEL,
-                Value::string(mock_ollama_model(&url)),
+                Value::string(mock_openai_model(&url)),
             ),
             (CONFIG_SUMMARY_MAX_TOKENS, Value::integer(5)),
         ])
@@ -2647,7 +2648,7 @@ mod tests {
         assert!(!prompt.contains("Current summary:"));
         assert!(prompt.contains("Keep the summary under approximately 5 tokens."));
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["options"]["num_predict"], 5);
+        assert_eq!(v["max_tokens"], 5);
 
         // The evicted pair was folded into one marker.
         assert_eq!(
@@ -2694,15 +2695,15 @@ mod tests {
         assert_eq!(messages[1].text(), "uu");
     }
 
-    #[cfg(feature = "ollama")]
+    #[cfg(feature = "openai")]
     #[tokio::test]
     async fn messages_module_keeps_history_when_summarize_fails() {
-        let (url, _request_rx) = spawn_mock_ollama(vec![Err(()), Ok("SUM")]).await;
+        let (url, _request_rx) = spawn_mock_openai(vec![Err(()), Ok("SUM")]).await;
         let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
             (CONFIG_MAX_CONTEXT_TOKENS, Value::integer(15)),
             (
                 CONFIG_SUMMARIZE_MODEL,
-                Value::string(mock_ollama_model(&url)),
+                Value::string(mock_openai_model(&url)),
             ),
         ])
         .await;
@@ -2796,10 +2797,10 @@ mod tests {
         assert_eq!(entry_stats(&ma, &module_id).await, (1, 0, None));
     }
 
-    #[cfg(feature = "ollama")]
+    #[cfg(feature = "openai")]
     #[tokio::test]
     async fn messages_module_file_summarizes_without_pruning_file() {
-        let (url, _request_rx) = spawn_mock_ollama(vec![Ok("SUM")]).await;
+        let (url, _request_rx) = spawn_mock_openai(vec![Ok("SUM")]).await;
         let dir = tempfile::tempdir().unwrap();
         let (ma, patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
             (
@@ -2809,7 +2810,7 @@ mod tests {
             (CONFIG_MAX_CONTEXT_TOKENS, Value::integer(15)),
             (
                 CONFIG_SUMMARIZE_MODEL,
-                Value::string(mock_ollama_model(&url)),
+                Value::string(mock_openai_model(&url)),
             ),
             (CONFIG_PRUNE_FILE, Value::boolean(false)),
         ])

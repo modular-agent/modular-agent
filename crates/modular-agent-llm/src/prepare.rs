@@ -5,8 +5,9 @@
 //! that provider APIs enforce but the dataflow graph cannot guarantee —
 //! most importantly tool_use/tool_result pairing, which breaks when a
 //! persisted history produced by one provider is replayed against another
-//! (e.g. Ollama's historically id-less tool calls sent to Claude), or when
-//! history trimming cuts between an assistant call turn and its results.
+//! (e.g. the id-less tool calls of the former Ollama provider sent to
+//! Claude), or when history trimming cuts between an assistant call turn and
+//! its results.
 //!
 //! The function is pure over the history; the graph model is unchanged.
 
@@ -26,9 +27,7 @@ const IMAGE_PLACEHOLDER: &str = "[Image omitted: model does not support image in
 /// Roles the target's converter handles natively. "developer" survives only
 /// for the OpenAI target, where the Responses API maps it to its native
 /// developer role (and the chat converter degrades it to user itself);
-/// Claude would degrade it anyway, and Ollama forwards role strings verbatim
-/// to chat templates that only know system/user/assistant/tool, so both get
-/// the uniform user fallback here.
+/// Claude would degrade it anyway, so it gets the uniform user fallback here.
 fn is_known_role(target: ProviderKind, role: &str) -> bool {
     match role {
         "user" | "assistant" | "system" | "tool" => true,
@@ -50,8 +49,6 @@ fn id_valid_for_target(target: ProviderKind, id: &str) -> bool {
         // ("string too long"); the cap is enforced server-side though absent
         // from the API reference.
         ProviderKind::OpenAI => (1..=40).contains(&id.len()),
-        // Ollama's converter drops ids entirely, so any non-empty id works.
-        ProviderKind::Ollama => !id.is_empty(),
     }
 }
 
@@ -114,8 +111,6 @@ fn sanitize_id(target: ProviderKind, id: &str, used: &HashSet<String>) -> String
             }
             s
         }
-        // Only an empty id is invalid for Ollama; nothing to repair.
-        ProviderKind::Ollama => String::new(),
     };
     if !repaired.is_empty() && !used.contains(&repaired) {
         return repaired;
@@ -905,7 +900,7 @@ mod tests {
             "function".to_string(),
             "legacy".to_string(),
         ))];
-        let out = prepare_messages(&history, ProviderKind::Ollama, false);
+        let out = prepare_messages(&history, ProviderKind::Claude, false);
         assert_eq!(get(&out, 0).role, "user");
         assert_eq!(get(&out, 0).text(), "legacy");
     }
@@ -923,17 +918,13 @@ mod tests {
 
     #[test]
     fn developer_role_demoted_for_non_openai_targets() {
-        // Ollama forwards role strings verbatim to chat templates that don't
-        // know "developer"; Claude's converter would degrade it anyway.
-        for target in [ProviderKind::Ollama, ProviderKind::Claude] {
-            let history = vector![Value::from(Message::new(
-                "developer".to_string(),
-                "policy".to_string(),
-            ))];
-            let out = prepare_messages(&history, target, false);
-            assert_eq!(get(&out, 0).role, "user");
-            assert_eq!(get(&out, 0).text(), "policy");
-        }
+        let history = vector![Value::from(Message::new(
+            "developer".to_string(),
+            "policy".to_string(),
+        ))];
+        let out = prepare_messages(&history, ProviderKind::Claude, false);
+        assert_eq!(get(&out, 0).role, "user");
+        assert_eq!(get(&out, 0).text(), "policy");
     }
 
     // -- image demotion --

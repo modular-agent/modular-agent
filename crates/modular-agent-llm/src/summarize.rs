@@ -7,13 +7,11 @@ use modular_agent_core::{Error, Message, ModuleContext, Result};
 use crate::provider::ModelIdentifier;
 use crate::retry::RetryPolicy;
 
-#[cfg(any(feature = "openai", feature = "claude", feature = "ollama"))]
+#[cfg(any(feature = "openai", feature = "claude"))]
 use crate::chat::request_or_cancelled;
 
 #[cfg(feature = "claude")]
 use crate::claude_client;
-#[cfg(feature = "ollama")]
-use crate::ollama_client;
 #[cfg(feature = "openai")]
 use crate::openai_client;
 
@@ -32,8 +30,6 @@ pub(crate) struct ProviderManagers {
     claude: claude_client::ClaudeManager,
     #[cfg(feature = "openai")]
     openai: openai_client::OpenAIManager,
-    #[cfg(feature = "ollama")]
-    ollama: ollama_client::OllamaManager,
 }
 
 impl ProviderManagers {
@@ -43,8 +39,6 @@ impl ProviderManagers {
             claude: claude_client::ClaudeManager::new(),
             #[cfg(feature = "openai")]
             openai: openai_client::OpenAIManager::new(),
-            #[cfg(feature = "ollama")]
-            ollama: ollama_client::OllamaManager::new(),
         }
     }
 
@@ -54,7 +48,7 @@ impl ProviderManagers {
     /// caps the response length when set; `None` keeps each provider's
     /// default behavior.
     #[cfg_attr(
-        not(any(feature = "openai", feature = "claude", feature = "ollama")),
+        not(any(feature = "openai", feature = "claude")),
         allow(unused_variables)
     )]
     pub(crate) async fn summarize(
@@ -124,30 +118,6 @@ impl ProviderManagers {
                 )
                 .await?;
                 claude_client::message_from_claude_response(&response)
-            }
-            #[cfg(feature = "ollama")]
-            crate::provider::ProviderKind::Ollama => {
-                let client = self.ollama.get_client(&model_id.config)?;
-                let mut request = serde_json::json!({
-                    "model": model_id.model_name,
-                    "messages": [
-                        serde_json::to_value(ollama_client::message_to_ollama(&Message::user(
-                            prompt,
-                        )))
-                        .unwrap_or(serde_json::json!({}))
-                    ],
-                    "stream": false,
-                });
-                if let Some(n) = max_output_tokens {
-                    request["options"] = serde_json::json!({ "num_predict": n });
-                }
-                let url = client.chat_url();
-                let res: ollama_client::ChatResponse = request_or_cancelled(
-                    ctx.cancel_token(),
-                    retry.run(|| client.post_json(&url, &request)),
-                )
-                .await?;
-                ollama_client::message_from_ollama(&res.message)
             }
             #[allow(unreachable_patterns)]
             _ => {

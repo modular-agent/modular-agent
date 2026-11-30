@@ -4,7 +4,7 @@ See root CLAUDE.md for common module development patterns.
 
 ## Overview
 
-LLM integration library providing completion, chat, and embeddings modules for OpenAI, Ollama, and Claude (Anthropic).
+LLM integration library providing completion, chat, and embeddings modules for OpenAI and Claude (Anthropic).
 
 ## Modules
 
@@ -12,22 +12,19 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | ------ | ------- |
 | doc.rs | Text processing (NFKC normalization, chunking by chars/tokens) |
 | message.rs | Message accumulation and formatting |
-| capabilities.rs | Model capability registry (context window / max tokens / thinking levels / cost; models.json > built-in table > Ollama probe > defaults) |
+| capabilities.rs | Model capability registry (context window / max tokens / thinking levels / cost; models.json > built-in table > defaults) |
 | models_config.rs | `models.json` (Pi format): providers, endpoints, API keys, per-model entries; two files, read once per process |
-| chat.rs | Chat modules (OpenAI, Ollama, Claude) |
+| chat.rs | Chat modules (OpenAI, Claude) |
 | claude_client.rs | Claude (Anthropic) Messages API client |
 | completion.rs | Text completion modules |
 | embeddings.rs | Embeddings modules |
 | responses.rs | OpenAI Responses API integration |
-| provider.rs | Model prefix routing (`openai/`, `ollama/`, `claude/`, custom providers), per-module client cache |
+| provider.rs | Model prefix routing (`openai/`, `claude/`, custom providers), per-module client cache |
 | openai_client.rs | OpenAI API client wrapper |
-| ollama_client.rs | Ollama API client (direct HTTP/NDJSON) |
-| ollama.rs | Ollama-specific modules (list models, show info) |
 
 ## Features
 
 - `image` (default) - Image support in messages
-- `ollama` (default) - Ollama modules
 - `openai` (default) - OpenAI modules
 - `claude` (default) - Claude (Anthropic) modules
 
@@ -35,12 +32,10 @@ LLM integration library providing completion, chat, and embeddings modules for O
 
 | Module | Category | Purpose |
 | ----- | -------- | ------- |
-| ChatModule | LLM | Chat with streaming, tools (OpenAI/Ollama/Claude) |
+| ChatModule | LLM | Chat with streaming, tools (OpenAI/Claude) |
 | ResponsesModule | LLM | OpenAI Responses API with conversation state |
-| CompletionModule | LLM | Text completion (OpenAI/Ollama) |
-| EmbeddingsModule | LLM | Vector embeddings (OpenAI/Ollama) |
-| OllamaListLocalModelsModule | LLM/Ollama | List available models |
-| OllamaShowModelInfoModule | LLM/Ollama | Show model details |
+| CompletionModule | LLM | Text completion (OpenAI) |
+| EmbeddingsModule | LLM | Vector embeddings (OpenAI) |
 | NFKCModule | LLM/Doc | Unicode normalization |
 | SplitTextModule | LLM/Doc | Character-based chunking |
 | SplitTextByTokensModule | LLM/Doc | Token-based chunking |
@@ -72,7 +67,7 @@ variables: the environment is read only where `apiKey` says `${VAR}`
   default endpoints, a broken edit would silently reroute requests.
 - **Routing**: `ModelIdentifier { provider: ProviderKind, model_name, config:
   Arc<Provider> }`. `ProviderKind` is the API spoken; custom providers pick it
-  with `api` (`openai-completions` / `anthropic-messages` / `ollama`).
+  with `api` (`openai-completions` / `anthropic-messages`).
 - **Clients**: managers take `&Provider` and cache one client per provider ID
   in `ClientCache` (a module's `model` can move between providers). An absent
   key sends no auth header. ResponsesModule drops `previous_response_id` when
@@ -86,24 +81,22 @@ variables: the environment is read only where `apiKey` says `${VAR}`
 
 ## Model Capabilities
 
-`capabilities.rs` resolves per-model metadata from four layers: the model's
+`capabilities.rs` resolves per-model metadata from three layers: the model's
 `models.json` entry (exact ID, within its provider) > built-in static table
-(prefix match; built-in providers only) > measured Ollama `/api/show` (keyed by
-`provider/model`) > conservative defaults (8192). The chat / responses /
-completion modules use it to pick each model's `max_tokens` default and to
-clamp user-configured values to the model limit.
+(prefix match; built-in providers only) > conservative defaults (8192). The
+chat / responses / completion modules use it to pick each model's `max_tokens`
+default and to clamp user-configured values to the model limit.
 
 Thinking levels follow Pi's vocabulary minus "off" (`minimal` … `max`).
 `reasoning: true` adds the API's defaults (minimal–high; OpenAI with the level
-name as `reasoning_effort`, Claude/Ollama with no parameter), then
+name as `reasoning_effort`, Claude with no parameter), then
 `thinkingLevelMap` sets (string) or removes (`null`) individual levels.
 
 ## Build Commands
 
 ```bash
-cargo build                        # Default features (openai, ollama, claude, image)
+cargo build                        # Default features (openai, claude, image)
 cargo build --all-features         # All features
-cargo build --features="ollama"    # Ollama only
 cargo build --features="openai"    # OpenAI only
 cargo build --features="claude"    # Claude only
 cargo test --all-features          # Run tests
@@ -171,7 +164,6 @@ All LLM modules use a `provider/model-name` prefix to route to the correct provi
 | Prefix | Provider | Example |
 | ------ | -------- | ------- |
 | `openai/` | OpenAI | `openai/gpt-5-mini` |
-| `ollama/` | Ollama | `ollama/llama3.2:1b` |
 | `claude/` | Claude (Anthropic) | `claude/claude-sonnet-4-5-20250514` |
 | `<id>/` | Custom provider from `models.json` | `lmstudio/qwen3-30b-a3b` |
 
@@ -183,7 +175,7 @@ ChatModule, CompletionModule, ResponsesModule share these configs (`detail = tru
 
 | Config | Type | Default | Description |
 | ------ | ---- | ------- | ----------- |
-| max_tokens | integer | 0 | Max output tokens. 0 = use API default. Provider mapping: `max_tokens` (OpenAI Chat, Claude), `max_output_tokens` (OpenAI Responses), `num_predict` (Ollama) |
+| max_tokens | integer | 0 | Max output tokens. 0 = use API default. Provider mapping: `max_tokens` (OpenAI Chat, Claude), `max_output_tokens` (OpenAI Responses) |
 | temperature | number | -1 | Sampling temperature. -1 = use API default. Valid range: 0.0-2.0 |
 | top_p | number | -1 | Nucleus sampling. -1 = use API default. Valid range: 0.0-1.0 |
 
@@ -200,18 +192,10 @@ ChatModule supports Claude (Anthropic) Messages API via the `claude` feature fla
 - Default `max_tokens`: registry-resolved model cap for streaming requests; 8192 for non-streaming requests and registry-unknown models (overridable via `max_tokens` config — clamped to the known model limit — or options)
 - CompletionModule and EmbeddingsModule return errors for Claude (unsupported by Anthropic API)
 
-## Ollama Integration
-
-All three providers (OpenAI, Ollama, Claude) now use direct `reqwest` HTTP calls — no provider-specific SDK crates.
-
-- Ollama uses NDJSON streaming (not SSE); `ollama_client::post_ndjson_stream` handles line-buffered parsing via `futures::stream::unfold`
-- Ollama `options` (temperature, top_p, etc.) must be nested under the `"options"` key in requests, unlike OpenAI's flat merge — use `ollama_client::merge_options`
-- `GenerationContext` is `Vec<i64>` (not `i32`) to support large-vocabulary models
-
 ## Key Dependencies
 
-- `reqwest` (0.13) - HTTP client for all three providers (OpenAI, Ollama, Claude)
+- `reqwest` (0.13) - HTTP client for both providers (OpenAI, Claude); no provider SDK crates
 - `eventsource-stream` (0.2) - SSE streaming (openai, claude features)
-- `futures` - Stream combinators, NDJSON streaming (ollama, openai, claude features)
+- `futures` - Stream combinators (openai, claude features)
 - `tokenizers` (0.23) - Hugging Face tokenizers
 - `text-splitter` (0.33) - Text chunking

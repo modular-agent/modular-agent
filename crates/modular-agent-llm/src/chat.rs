@@ -13,9 +13,6 @@ use crate::openai_client;
 #[cfg(feature = "claude")]
 use crate::claude_client;
 
-#[cfg(feature = "ollama")]
-use crate::ollama_client;
-
 use im::vector;
 
 const CATEGORY: &str = "LLM";
@@ -44,7 +41,6 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
 ///
 /// # Model Format
 /// - `openai/gpt-5-mini` - Uses OpenAI API
-/// - `ollama/llama3.2:1b` - Uses Ollama
 /// - `claude/claude-sonnet-4-5-20250514` - Uses Claude API
 /// - `lmstudio/qwen3-30b-a3b` - Uses a provider defined in `models.json`
 /// - `openai/qwen/qwen3-vl-8b` - Slashes after the prefix are preserved in model name
@@ -82,9 +78,9 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
 ///   registry limit when streaming (8192 for unknown models, since Claude
 ///   requires the field), but caps the default at 8192 when not streaming so
 ///   a long generation cannot run past the per-attempt `timeout_secs`;
-///   OpenAI and Ollama omit the field and use the API default. A positive
-///   value is clamped to the model's known limit; models unknown to the
-///   capability registry are left unclamped.
+///   OpenAI omits the field and uses the API default. A positive value is
+///   clamped to the model's known limit; models unknown to the capability
+///   registry are left unclamped.
 /// - `temperature`: Sampling temperature (-1: use API default)
 /// - `top_p`: Nucleus sampling parameter (-1: use API default)
 /// - `thinking_level`: Reasoning intensity: "off", "minimal", "low",
@@ -98,10 +94,7 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
 ///   to max_tokens, re-clamped to the model limit, and shrunk when needed
 ///   so it stays below the final max_tokens), Claude adaptive-thinking
 ///   models get `thinking: adaptive` + `output_config.effort`, OpenAI gets
-///   `reasoning_effort`, Ollama gets `think: true` (support is probed from
-///   the server per model, taking effect from the model's second turn
-///   unless a models.json entry declares it). When thinking is enabled on a
-///   Claude request,
+///   `reasoning_effort`. When thinking is enabled on a Claude request,
 ///   `temperature` and `top_p` are not sent (the API rejects them); if
 ///   configured, a warning is logged
 /// - `options`: Additional request options as JSON. For OpenAI, a `null`
@@ -119,7 +112,7 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
 ///   tools are configured or the history is multi-turn, so single-shot
 ///   requests avoid the cache-write surcharge. For OpenAI, sends a
 ///   `prompt_cache_key` derived from the patch and module IDs to improve
-///   cache routing. No-op for Ollama.
+///   cache routing.
 #[modular_agent(
     title = "Chat",
     category = CATEGORY,
@@ -146,8 +139,6 @@ pub struct ChatModule {
     claude_manager: claude_client::ClaudeManager,
     #[cfg(feature = "openai")]
     openai_manager: openai_client::OpenAIManager,
-    #[cfg(feature = "ollama")]
-    ollama_manager: ollama_client::OllamaManager,
 }
 
 #[async_trait]
@@ -159,8 +150,6 @@ impl AsModule for ChatModule {
             claude_manager: claude_client::ClaudeManager::new(),
             #[cfg(feature = "openai")]
             openai_manager: openai_client::OpenAIManager::new(),
-            #[cfg(feature = "ollama")]
-            ollama_manager: ollama_client::OllamaManager::new(),
         })
     }
 
@@ -168,7 +157,7 @@ impl AsModule for ChatModule {
     // out and the per-turn config snapshot goes unused; mirror the
     // capabilities/retry dead-code allowance in lib.rs for that build.
     #[cfg_attr(
-        not(any(feature = "openai", feature = "claude", feature = "ollama")),
+        not(any(feature = "openai", feature = "claude")),
         allow(unused_variables)
     )]
     async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
@@ -249,9 +238,9 @@ impl AsModule for ChatModule {
         // Single cross-provider normalization boundary (P-02), applied right
         // before the provider-specific conversion below. Images are demoted
         // only when the registry positively knows image_input == false
-        // (models.json or the Ollama /api/show capability probe): the
-        // conservative default would otherwise strip images from every model
-        // the registry doesn't list (e.g. unprobed local vision models).
+        // (a models.json entry): the conservative default would otherwise
+        // strip images from every model the registry doesn't list (e.g.
+        // local vision models without an entry).
         let messages = crate::prepare::prepare_messages(
             &messages,
             model_id.provider,
@@ -282,25 +271,6 @@ impl AsModule for ChatModule {
             #[cfg(feature = "openai")]
             ProviderKind::OpenAI => {
                 self.process_openai(
-                    ctx,
-                    messages,
-                    &model_id,
-                    config_options,
-                    config_tools,
-                    use_stream,
-                    max_tokens,
-                    model_max_tokens,
-                    temperature,
-                    top_p,
-                    thinking,
-                    retry,
-                    cache_retention,
-                )
-                .await
-            }
-            #[cfg(feature = "ollama")]
-            ProviderKind::Ollama => {
-                self.process_ollama(
                     ctx,
                     messages,
                     &model_id,
@@ -466,7 +436,7 @@ impl ChatModule {
     /// Emit a typed [`MessageEvent`] on the `event` port. Unlike the
     /// `message` port this is never gated by `emit_partial_messages`, so
     /// downstream consumers get the full delta stream.
-    #[cfg(any(feature = "openai", feature = "claude", feature = "ollama"))]
+    #[cfg(any(feature = "openai", feature = "claude"))]
     async fn emit_event(&mut self, ctx: &ModuleContext, event: MessageEvent) -> Result<()> {
         // Events are dropped by routing when nothing is connected, but only
         // after the per-delta serde conversion below has been paid; skip it
@@ -485,7 +455,7 @@ impl ChatModule {
     /// plus a matching `Error` event on the `event` port.
     /// Best effort: the original stream error is the more useful signal, so
     /// an emit failure here must not mask it.
-    #[cfg(any(feature = "openai", feature = "claude", feature = "ollama"))]
+    #[cfg(any(feature = "openai", feature = "claude"))]
     async fn emit_stream_error_message(
         &mut self,
         ctx: &ModuleContext,
@@ -1167,294 +1137,6 @@ impl ChatModule {
 
         Ok(())
     }
-
-    #[cfg(feature = "ollama")]
-    #[allow(clippy::too_many_arguments)]
-    async fn process_ollama(
-        &mut self,
-        ctx: ModuleContext,
-        messages: im::Vector<Value>,
-        model_id: &ModelIdentifier,
-        config_options: ValueMap<String, Value>,
-        config_tools: String,
-        use_stream: bool,
-        max_tokens: i64,
-        model_max_tokens: Option<u32>,
-        temperature: f64,
-        top_p: f64,
-        thinking: Option<(crate::capabilities::ThinkingLevel, Option<String>)>,
-        retry: RetryPolicy,
-        // Ollama has no prompt cache API; accepted only to keep call sites uniform.
-        _cache_retention: CacheRetention,
-    ) -> Result<()> {
-        use modular_agent_core::tool::list_tool_infos_patterns;
-
-        let client = self.ollama_manager.get_client(&model_id.config)?;
-        let model_name = model_id.model_name.as_str();
-
-        // Best-effort: probe /api/show once per model to cache its context
-        // length and vision/thinking capabilities for later capability
-        // lookups. Never fails the request.
-        crate::capabilities::warm_ollama_context(&client, model_id).await;
-
-        let tools: Vec<ollama_client::OllamaToolInfo> = if config_tools.is_empty() {
-            vec![]
-        } else {
-            list_tool_infos_patterns(&config_tools)
-                .map_err(|e| {
-                    Error::InvalidConfig(format!("Invalid regex patterns in tools config: {}", e))
-                })?
-                .into_iter()
-                .map(ollama_client::tool_info_to_ollama)
-                .collect()
-        };
-
-        let ollama_messages: Vec<serde_json::Value> = messages
-            .iter()
-            .filter_map(|m| m.as_message())
-            .map(|m| {
-                serde_json::to_value(ollama_client::message_to_ollama(m))
-                    .unwrap_or(serde_json::json!({}))
-            })
-            .collect();
-
-        let mut request = serde_json::json!({
-            "model": model_name,
-            "messages": ollama_messages,
-            "stream": use_stream,
-        });
-
-        if !tools.is_empty() {
-            request["tools"] = serde_json::to_value(&tools).unwrap_or(serde_json::json!([]));
-        }
-
-        ollama_client::merge_options(&mut request, &config_options)?;
-        let num_predict = crate::capabilities::clamp_max_tokens(max_tokens, model_max_tokens);
-        if num_predict.is_some() || temperature >= 0.0 || top_p >= 0.0 {
-            if !request.get("options").is_some_and(|v| v.is_object()) {
-                request["options"] = serde_json::json!({});
-            }
-            let opts = request["options"].as_object_mut().unwrap();
-            if let Some(v) = num_predict {
-                opts.insert("num_predict".into(), v.into());
-            }
-            if temperature >= 0.0 {
-                opts.insert("temperature".into(), temperature.into());
-            }
-            if top_p >= 0.0 {
-                opts.insert("top_p".into(), top_p.into());
-            }
-        }
-        apply_ollama_thinking(&mut request, &thinking);
-
-        let id = uuid::Uuid::new_v4().to_string();
-        if use_stream {
-            let url = client.chat_url();
-            // Retry covers stream establishment only: once chunks have been
-            // emitted downstream they cannot be rolled back, so any failure
-            // after this point must propagate instead of being retried.
-            let stream = request_or_cancelled(
-                ctx.cancel_token(),
-                retry.run(|| {
-                    client.post_ndjson_stream::<ollama_client::ChatResponse>(&url, &request)
-                }),
-            )
-            .await?;
-
-            let mut message = Message::assistant("".to_string());
-            message.id = Some(id.clone());
-            // Partial emits carry streaming=true; the done=true chunk flips it.
-            message.streaming = true;
-
-            if let Err(e) = self.run_ollama_stream(&ctx, stream, &mut message).await {
-                self.emit_stream_error_message(&ctx, message, &e).await;
-                return Err(e);
-            }
-
-            Ok(())
-        } else {
-            let url = client.chat_url();
-            let res: ollama_client::ChatResponse = request_or_cancelled(
-                ctx.cancel_token(),
-                retry.run(|| client.post_json(&url, &request)),
-            )
-            .await?;
-
-            let mut message = ollama_client::message_from_ollama(&res.message);
-            message.id = Some(id.clone());
-            message.stop_reason = res
-                .done_reason
-                .as_deref()
-                .map(ollama_client::normalize_done_reason);
-            message.usage = ollama_client::usage_from_ollama(&res);
-
-            self.output(
-                ctx.clone(),
-                PORT_MESSAGE.to_string(),
-                message.clone().into(),
-            )
-            .await?;
-
-            self.emit_event(&ctx, MessageEvent::Done { message })
-                .await?;
-
-            let out_response = Value::from_serialize(&res)?;
-            self.output(ctx.clone(), PORT_RESPONSE.to_string(), out_response)
-                .await?;
-
-            Ok(())
-        }
-    }
-
-    /// Consume an established Ollama NDJSON stream, emitting partial messages
-    /// and the finalized message on the done=true chunk. Extracted so the
-    /// caller can intercept a mid-stream Err and emit an error-marked final
-    /// message.
-    #[cfg(feature = "ollama")]
-    async fn run_ollama_stream(
-        &mut self,
-        ctx: &ModuleContext,
-        mut stream: std::pin::Pin<
-            Box<dyn futures::Stream<Item = Result<ollama_client::ChatResponse>> + Send>,
-        >,
-        message: &mut Message,
-    ) -> Result<()> {
-        // get_bool_or with an explicit true keeps the fallback aligned with
-        // the declared config default when the key is absent (old spec not
-        // yet reconciled).
-        let emit_partials = self
-            .configs()?
-            .get_bool_or(CONFIG_EMIT_PARTIAL_MESSAGES, true);
-
-        self.emit_event(
-            ctx,
-            MessageEvent::Start {
-                partial: message.clone(),
-            },
-        )
-        .await?;
-
-        let mut content = String::new();
-        let mut thinking = String::new();
-        let mut tool_calls: Vec<ToolCall> = vec![];
-        while let Some(res) = next_or_cancelled(&mut stream, ctx.cancel_token()).await? {
-            let res = res?;
-
-            content.push_str(&res.message.content);
-            if let Some(thinking_str) = res.message.thinking.as_ref() {
-                thinking.push_str(thinking_str);
-            }
-
-            // Delta events are emitted before message.streaming is flipped
-            // for a done=true chunk, so their partials always carry
-            // streaming=true even when the data arrived on the final chunk.
-            message.content = crate::content::content_with_thinking(&thinking, &content);
-            if !res.message.content.is_empty() {
-                self.emit_event(
-                    ctx,
-                    MessageEvent::TextDelta {
-                        delta: res.message.content.clone(),
-                        partial: message.clone(),
-                    },
-                )
-                .await?;
-            }
-            if let Some(thinking_str) = res.message.thinking.as_ref()
-                && !thinking_str.is_empty()
-            {
-                self.emit_event(
-                    ctx,
-                    MessageEvent::ThinkingDelta {
-                        delta: thinking_str.clone(),
-                        partial: message.clone(),
-                    },
-                )
-                .await?;
-            }
-
-            for call in &res.message.tool_calls {
-                let mut parameters = call.function.arguments.clone();
-                if let Some(props) = parameters.as_object().and_then(|obj| obj.get("properties")) {
-                    parameters = props.clone();
-                }
-
-                let tool_call = ToolCall {
-                    function: ToolCallFunction {
-                        // Ollama sends no tool_call id; assign a stable
-                        // one at generation time so tool results can be
-                        // paired even after a provider switch (P-02).
-                        id: Some(uuid::Uuid::new_v4().to_string()),
-                        name: call.function.name.clone(),
-                        parameters,
-                        parse_error: None,
-                    },
-                };
-                // Ollama delivers each tool call whole, so Start and End are
-                // emitted back to back; End's partial includes the call.
-                let index = tool_calls.len();
-                self.emit_event(
-                    ctx,
-                    MessageEvent::ToolCallStart {
-                        index,
-                        partial: message.clone(),
-                    },
-                )
-                .await?;
-                tool_calls.push(tool_call.clone());
-                message.tool_calls = Some(tool_calls.clone().into());
-                self.emit_event(
-                    ctx,
-                    MessageEvent::ToolCallEnd {
-                        index,
-                        tool_call,
-                        partial: message.clone(),
-                    },
-                )
-                .await?;
-            }
-
-            // Only the final chunk (done=true) is a non-streaming emit.
-            message.streaming = !res.done;
-            if res.done {
-                message.stop_reason = res
-                    .done_reason
-                    .as_deref()
-                    .map(ollama_client::normalize_done_reason);
-                // Token counts ride only on the done=true chunk, so partial
-                // emits keep usage None.
-                message.usage = ollama_client::usage_from_ollama(&res);
-            }
-
-            if res.done || emit_partials {
-                self.output(
-                    ctx.clone(),
-                    PORT_MESSAGE.to_string(),
-                    message.clone().into(),
-                )
-                .await?;
-            }
-
-            if res.done {
-                self.emit_event(
-                    ctx,
-                    MessageEvent::Done {
-                        message: message.clone(),
-                    },
-                )
-                .await?;
-            }
-
-            let out_response = Value::from_serialize(&res)?;
-            self.output(ctx.clone(), PORT_RESPONSE.to_string(), out_response)
-                .await?;
-
-            if res.done {
-                break;
-            }
-        }
-
-        Ok(())
-    }
 }
 
 /// Convert a clamped thinking level into the Claude request shape.
@@ -1539,18 +1221,6 @@ fn apply_openai_thinking(
     }
 }
 
-/// Ollama thinking is a boolean switch: any enabled level maps to a
-/// top-level `think: true` (per-level intensity is not expressible there).
-#[cfg(feature = "ollama")]
-fn apply_ollama_thinking(
-    request: &mut serde_json::Value,
-    thinking: &Option<(crate::capabilities::ThinkingLevel, Option<String>)>,
-) {
-    if thinking.is_some() {
-        request["think"] = true.into();
-    }
-}
-
 /// Await the next item of an established stream, racing it against the
 /// flow's cancellation token. The moment the token fires (e.g. via
 /// `ModularAgent::abort_context`) this returns `Err(Error::Cancelled)`
@@ -1558,7 +1228,7 @@ fn apply_ollama_thinking(
 /// `stop_reason = "aborted"` final message. Without a token this is a plain
 /// `stream.next().await`. Biased so a fired token wins even when the next
 /// chunk is already buffered.
-#[cfg(any(feature = "openai", feature = "claude", feature = "ollama"))]
+#[cfg(any(feature = "openai", feature = "claude"))]
 pub(crate) async fn next_or_cancelled<S>(
     stream: &mut S,
     cancel: Option<&modular_agent_core::CancellationToken>,
@@ -1582,7 +1252,7 @@ where
 /// request (and any remaining retries) instead of running them to
 /// completion. Establishment-only: nothing has been emitted downstream yet,
 /// so dropping here is history-safe. Without a token this is a plain await.
-#[cfg(any(feature = "openai", feature = "claude", feature = "ollama"))]
+#[cfg(any(feature = "openai", feature = "claude"))]
 pub(crate) async fn request_or_cancelled<T>(
     cancel: Option<&modular_agent_core::CancellationToken>,
     fut: impl std::future::Future<Output = Result<T>>,
@@ -1606,7 +1276,7 @@ pub(crate) async fn request_or_cancelled<T>(
 /// history keeps the id-dedup replacement working. Accumulated tool_calls
 /// from partial emits are dropped: the model never finished the turn, so
 /// they must not reach the tool executor.
-#[cfg(any(feature = "openai", feature = "claude", feature = "ollama"))]
+#[cfg(any(feature = "openai", feature = "claude"))]
 pub(crate) fn stream_error_final(mut message: Message, error: &Error) -> Option<Message> {
     if !message.streaming {
         return None;
@@ -1625,7 +1295,7 @@ pub(crate) fn stream_error_final(mut message: Message, error: &Error) -> Option<
 }
 
 #[cfg(test)]
-#[cfg(any(feature = "openai", feature = "claude", feature = "ollama"))]
+#[cfg(any(feature = "openai", feature = "claude"))]
 mod tests {
     use super::*;
 
@@ -1870,42 +1540,6 @@ mod tests {
         ma.quit();
     }
 
-    #[cfg(feature = "ollama")]
-    #[tokio::test]
-    async fn ollama_stream_cancel_emits_same_id_aborted_final() {
-        let (ma, chat_id, probe_rx) = setup_chat_with_probe().await;
-
-        let token = modular_agent_core::CancellationToken::new();
-        let chunks: Vec<Result<ollama_client::ChatResponse>> = vec![Ok(
-            serde_json::from_str(
-                r#"{"model":"m","created_at":"t","message":{"role":"assistant","content":"partial"},"done":false}"#,
-            )
-            .unwrap(),
-        )];
-        let stream = cancel_after(chunks, token.clone());
-        let mut message = streaming_seed_message("m1");
-
-        {
-            let module = ma.get_module(&chat_id).unwrap();
-            let mut guard = module.lock().await;
-            let chat = guard.as_module_mut::<ChatModule>().unwrap();
-            let ctx = ModuleContext::new().with_cancel_token(token);
-            let err = chat
-                .run_ollama_stream(&ctx, Box::pin(stream), &mut message)
-                .await
-                .unwrap_err();
-            assert!(matches!(err, Error::Cancelled));
-            chat.emit_stream_error_message(&ctx, message, &err).await;
-        }
-
-        let final_msg = recv_final_message(&probe_rx).await;
-        assert_eq!(final_msg.stop_reason.as_deref(), Some("aborted"));
-        assert_eq!(final_msg.text(), "partial");
-        assert_eq!(final_msg.id.as_deref(), Some("m1"));
-
-        ma.quit();
-    }
-
     #[cfg(feature = "claude")]
     #[tokio::test]
     async fn claude_stream_stop_reason_lands_on_final_message() {
@@ -1950,51 +1584,6 @@ mod tests {
                 output_tokens: 12,
                 cache_read_tokens: 7,
                 cache_write_tokens: 3,
-            })
-        );
-
-        ma.quit();
-    }
-
-    #[cfg(feature = "ollama")]
-    #[tokio::test]
-    async fn ollama_stream_done_reason_lands_on_final_message() {
-        let (ma, chat_id, probe_rx) = setup_chat_with_probe().await;
-
-        let chunks: Vec<Result<ollama_client::ChatResponse>> = [
-            r#"{"model":"m","created_at":"t","message":{"role":"assistant","content":"Hel"},"done":false}"#,
-            // Token counts ride only on the final done=true chunk.
-            r#"{"model":"m","created_at":"t","message":{"role":"assistant","content":"lo"},"done":true,"done_reason":"stop","prompt_eval_count":26,"eval_count":42}"#,
-        ]
-        .iter()
-        .map(|json| Ok(serde_json::from_str(json).unwrap()))
-        .collect();
-        let mut message = streaming_seed_message("m1");
-
-        {
-            let module = ma.get_module(&chat_id).unwrap();
-            let mut guard = module.lock().await;
-            let chat = guard.as_module_mut::<ChatModule>().unwrap();
-            chat.run_ollama_stream(
-                &ModuleContext::new(),
-                Box::pin(futures::stream::iter(chunks)),
-                &mut message,
-            )
-            .await
-            .unwrap();
-        }
-
-        let final_msg = recv_final_message(&probe_rx).await;
-        assert_eq!(final_msg.stop_reason.as_deref(), Some("stop"));
-        assert_eq!(final_msg.text(), "Hello");
-        assert_eq!(final_msg.id.as_deref(), Some("m1"));
-        assert_eq!(
-            final_msg.usage,
-            Some(Usage {
-                input_tokens: 26,
-                output_tokens: 42,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
             })
         );
 
@@ -2287,68 +1876,9 @@ mod tests {
         ma.quit();
     }
 
-    #[cfg(feature = "ollama")]
-    #[tokio::test]
-    async fn ollama_stream_emits_typed_event_sequence() {
-        let (ma, chat_id, probe_rx) = setup_chat_probe_on(PORT_EVENT).await;
-
-        let chunks: Vec<Result<ollama_client::ChatResponse>> = [
-            r#"{"model":"m","created_at":"t","message":{"role":"assistant","content":"Hel"},"done":false}"#,
-            // Ollama delivers the tool call whole in a single chunk.
-            r#"{"model":"m","created_at":"t","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Tokyo"}}}]},"done":false}"#,
-            r#"{"model":"m","created_at":"t","message":{"role":"assistant","content":"lo"},"done":true,"done_reason":"stop"}"#,
-        ]
-        .iter()
-        .map(|json| Ok(serde_json::from_str(json).unwrap()))
-        .collect();
-        let mut message = streaming_seed_message("m1");
-
-        {
-            let module = ma.get_module(&chat_id).unwrap();
-            let mut guard = module.lock().await;
-            let chat = guard.as_module_mut::<ChatModule>().unwrap();
-            chat.run_ollama_stream(
-                &ModuleContext::new(),
-                Box::pin(futures::stream::iter(chunks)),
-                &mut message,
-            )
-            .await
-            .unwrap();
-        }
-
-        let events = recv_events_until_terminal(&probe_rx).await;
-        assert_eq!(
-            event_types(&events),
-            vec![
-                "start",
-                "text_delta",
-                "tool_call_start",
-                "tool_call_end",
-                "text_delta",
-                "done",
-            ]
-        );
-
-        // Even the delta arriving on the done=true chunk is a streaming partial.
-        assert_eq!(events[4]["delta"], serde_json::json!("lo"));
-        assert_eq!(events[4]["partial"]["streaming"], serde_json::json!(true));
-
-        assert_eq!(
-            events[3]["tool_call"]["function"]["name"],
-            serde_json::json!("get_weather")
-        );
-
-        let done = &events[5]["message"];
-        assert_eq!(done["content"], serde_json::json!("Hello"));
-        assert_eq!(done["stop_reason"], serde_json::json!("stop"));
-        assert!(done["streaming"].is_null(), "final must not be streaming");
-
-        ma.quit();
-    }
-
     // -- thinking_level request building --
 
-    #[cfg(any(feature = "claude", feature = "openai", feature = "ollama"))]
+    #[cfg(any(feature = "claude", feature = "openai"))]
     use crate::capabilities::ThinkingLevel;
 
     #[cfg(feature = "claude")]
@@ -2536,21 +2066,5 @@ mod tests {
         // A registry entry without a provider-side value has nothing to send.
         apply_openai_thinking(&mut request, &Some((ThinkingLevel::Low, None)));
         assert!(request.get("reasoning_effort").is_none());
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_thinking_sets_think_flag() {
-        let mut request = serde_json::json!({ "model": "qwen3" });
-        apply_ollama_thinking(&mut request, &Some((ThinkingLevel::Medium, None)));
-        assert_eq!(request["think"], serde_json::json!(true));
-    }
-
-    #[cfg(feature = "ollama")]
-    #[test]
-    fn ollama_thinking_off_by_default() {
-        let mut request = serde_json::json!({ "model": "qwen3" });
-        apply_ollama_thinking(&mut request, &None);
-        assert!(request.get("think").is_none());
     }
 }

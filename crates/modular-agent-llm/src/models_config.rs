@@ -1,10 +1,10 @@
 //! Provider and model configuration (`models.json`).
 //!
 //! The format follows Pi's `models.json`: providers keyed by ID, each with its
-//! connection settings and a list of models. The IDs `openai`, `claude` and
-//! `ollama` are built in and always exist; any other ID defines a custom
-//! provider that reaches a server through one of the built-in APIs, so
-//! `lmstudio/qwen3` can be used next to `openai/gpt-5`.
+//! connection settings and a list of models. The IDs `openai` and `claude`
+//! are built in and always exist; any other ID defines a custom provider that
+//! reaches a server through one of the built-in APIs, so `lmstudio/qwen3` can
+//! be used next to `openai/gpt-5`.
 //!
 //! ```json
 //! {
@@ -46,16 +46,13 @@ use modular_agent_core::{CONFIG_DIR_NAME, Error, Result, user_config_dir};
 use serde::Deserialize;
 
 use crate::capabilities::{ModelCostRates, ThinkingLevel};
-use crate::provider::{
-    DEFAULT_CLAUDE_API_BASE, DEFAULT_OLLAMA_URL, DEFAULT_OPENAI_API_BASE, ProviderKind,
-};
+use crate::provider::{DEFAULT_CLAUDE_API_BASE, DEFAULT_OPENAI_API_BASE, ProviderKind};
 
 const MODELS_FILE: &str = "models.json";
 
-const BUILTIN_PROVIDERS: [(&str, ProviderKind); 3] = [
+const BUILTIN_PROVIDERS: [(&str, ProviderKind); 2] = [
     ("openai", ProviderKind::OpenAI),
     ("claude", ProviderKind::Claude),
-    ("ollama", ProviderKind::Ollama),
 ];
 
 // ============================================================================
@@ -88,7 +85,6 @@ struct FileProvider {
 enum Api {
     OpenaiCompletions,
     AnthropicMessages,
-    Ollama,
 }
 
 impl Api {
@@ -96,7 +92,6 @@ impl Api {
         match self {
             Api::OpenaiCompletions => ProviderKind::OpenAI,
             Api::AnthropicMessages => ProviderKind::Claude,
-            Api::Ollama => ProviderKind::Ollama,
         }
     }
 }
@@ -204,7 +199,7 @@ impl Provider {
             (None, None) => {
                 return Err(format!(
                     "provider '{id}': a custom provider needs 'api' \
-                     (openai-completions, anthropic-messages or ollama)"
+                     (openai-completions or anthropic-messages)"
                 ));
             }
         };
@@ -241,7 +236,6 @@ impl Provider {
         self.base_url.as_deref().unwrap_or(match self.kind {
             ProviderKind::OpenAI => DEFAULT_OPENAI_API_BASE,
             ProviderKind::Claude => DEFAULT_CLAUDE_API_BASE,
-            ProviderKind::Ollama => DEFAULT_OLLAMA_URL,
         })
     }
 
@@ -314,20 +308,6 @@ impl ModelsConfig {
 
     pub(crate) fn provider(&self, id: &str) -> Option<&Arc<Provider>> {
         self.providers.get(id)
-    }
-
-    /// The built-in provider of `kind` (`openai`, `claude` or `ollama`).
-    #[cfg_attr(not(feature = "ollama"), allow(dead_code))]
-    pub(crate) fn builtin(&self, kind: ProviderKind) -> &Arc<Provider> {
-        let (id, _) = BUILTIN_PROVIDERS
-            .iter()
-            .find(|(_, k)| *k == kind)
-            .expect("every ProviderKind has a built-in provider");
-        // `expect`: `new` inserts every built-in ID, and a models.json entry
-        // for one replaces it rather than removing it.
-        self.providers
-            .get(*id)
-            .expect("built-in providers are always configured")
     }
 }
 
@@ -497,7 +477,7 @@ pub(crate) mod test_support {
     /// Adds a provider to what [`current`](super::current) returns in tests.
     /// Tests run concurrently and never remove providers, so each test uses
     /// an ID of its own.
-    #[cfg(feature = "ollama")]
+    #[cfg(feature = "openai")]
     pub(crate) fn register_test_provider(id: &str, provider_json: &str) {
         let json = format!(r#"{{ "providers": {{ "{id}": {provider_json} }} }}"#);
         let parsed = parse_providers(&json).expect("test provider must parse");
@@ -584,11 +564,11 @@ mod tests {
     #[test]
     fn builtin_provider_takes_base_url_and_key_but_not_api() {
         let config = test_support::config_from_json(
-            r#"{ "providers": { "ollama": { "baseUrl": "http://gpu-box:11434", "apiKey": "k" } } }"#,
+            r#"{ "providers": { "claude": { "baseUrl": "http://proxy:8080", "apiKey": "k" } } }"#,
         );
-        let ollama = config.provider("ollama").unwrap();
-        assert_eq!(ollama.kind, ProviderKind::Ollama);
-        assert_eq!(ollama.base_url(), "http://gpu-box:11434");
+        let claude = config.provider("claude").unwrap();
+        assert_eq!(claude.kind, ProviderKind::Claude);
+        assert_eq!(claude.base_url(), "http://proxy:8080");
 
         let err = parse_err(r#"{ "providers": { "openai": { "api": "openai-completions" } } }"#);
         assert!(err.contains("built-in"), "{err}");
@@ -596,7 +576,7 @@ mod tests {
 
     #[test]
     fn custom_provider_needs_base_url_and_api() {
-        let err = parse_err(r#"{ "providers": { "x": { "api": "ollama" } } }"#);
+        let err = parse_err(r#"{ "providers": { "x": { "api": "openai-completions" } } }"#);
         assert!(err.contains("baseUrl"), "{err}");
         let err = parse_err(r#"{ "providers": { "x": { "baseUrl": "http://h" } } }"#);
         assert!(err.contains("'api'"), "{err}");
@@ -657,7 +637,7 @@ mod tests {
             })
             .collect();
         let config = test_support::config_from_json(&uncommented);
-        for id in ["openai", "claude", "ollama", "lmstudio"] {
+        for id in ["openai", "claude", "lmstudio"] {
             assert!(config.provider(id).is_some(), "{id}");
         }
         assert_eq!(
@@ -674,7 +654,7 @@ mod tests {
                 "unknown variant",
             ),
             (
-                r#"{ "providers": { "a/b": { "baseUrl": "http://h", "api": "ollama" } } }"#,
+                r#"{ "providers": { "a/b": { "baseUrl": "http://h", "api": "openai-completions" } } }"#,
                 "'/'",
             ),
             (
@@ -785,18 +765,18 @@ mod tests {
             &global,
             r#"{ "providers": {
                 "lm": { "baseUrl": "http://global", "api": "openai-completions", "models": [{ "id": "a" }] },
-                "other": { "baseUrl": "http://other", "api": "ollama" }
+                "other": { "baseUrl": "http://other", "api": "openai-completions" }
             } }"#,
         );
         write(
             &local,
-            r#"{ "providers": { "lm": { "baseUrl": "http://local", "api": "ollama" } } }"#,
+            r#"{ "providers": { "lm": { "baseUrl": "http://local", "api": "anthropic-messages" } } }"#,
         );
 
         let config = load(&[global, local]).expect("valid files");
         let lm = config.provider("lm").unwrap();
         assert_eq!(lm.base_url(), "http://local");
-        assert_eq!(lm.kind, ProviderKind::Ollama);
+        assert_eq!(lm.kind, ProviderKind::Claude);
         // Replaced as a whole: the global model list does not carry over.
         assert!(lm.models.is_empty());
         assert_eq!(config.provider("other").unwrap().base_url(), "http://other");
@@ -825,7 +805,10 @@ mod tests {
 
         // A validation error in the other file fails just the same.
         write(&local, "{}");
-        write(&global, r#"{ "providers": { "x": { "api": "ollama" } } }"#);
+        write(
+            &global,
+            r#"{ "providers": { "x": { "api": "openai-completions" } } }"#,
+        );
         let err = load(&[global, local]).expect_err("validation error");
         assert!(err.contains("global.json"), "{err}");
     }
