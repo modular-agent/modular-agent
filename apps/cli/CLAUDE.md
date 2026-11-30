@@ -73,8 +73,7 @@ Configuration is saved to `apps/cli/ma-config.toml` (gitignored), with local pat
 - When the user's feature selection matches the crate's `default_features`, it is stored as `None` (no redundant output).
 - TLS backend defaults to rustls where a crate offers the choice; a `default-tls` feature is available for native TLS.
 
-Known conflicts, checked against the union of both apps' selections because the workspace resolves dependencies once for all members:
-- `cozodb` + `sqlx`: sqlite3 native link conflict
+Conflicts declared in each crate's `ma-registry.yaml` are checked against the union of both apps' selections, because the workspace resolves dependencies once for all members.
 
 ## Architecture
 
