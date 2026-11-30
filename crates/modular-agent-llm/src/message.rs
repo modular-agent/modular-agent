@@ -289,8 +289,8 @@ impl SessionState {
     }
 }
 
-/// Resolve the session to append to at start: create a fresh one when no id
-/// is configured, otherwise load the configured session.
+/// Resolve the session to append to: create a fresh one when no id is
+/// configured, otherwise load the configured session.
 async fn resolve_session(
     store: &Arc<dyn SessionStore>,
     configured_id: String,
@@ -323,6 +323,68 @@ async fn resolve_session(
 fn publish_session_id(module: &mut MessagesModule, id: &str) -> Result<()> {
     module.set_config(CONFIG_SESSION_ID.to_string(), Value::string(id))?;
     module.emit_config_updated(CONFIG_SESSION_ID, Value::string(id));
+    Ok(())
+}
+
+fn configured_session_id(module: &MessagesModule) -> Result<String> {
+    // `session_id` can be wire-driven, so it may hold any value; reading a
+    // non-string as "" would silently start a new session on every input.
+    module
+        .configs()?
+        .get_string(CONFIG_SESSION_ID)
+        .map_err(|_| Error::InvalidConfig("session_id must be a string".to_string()))
+}
+
+/// Name of the context variable that tags a flow with the session its window
+/// was emitted from. The module id keeps two Messages modules on one flow
+/// from reading each other's tag.
+fn session_var(module: &MessagesModule) -> String {
+    format!("{CONFIG_SESSION_ID}:{}", module.id())
+}
+
+/// `ctx` tagged with the active session, for emitting on `messages`: inputs
+/// that come back on the flow — the assistant reply, tool results — then go
+/// to this session even when `session_id` has moved on meanwhile.
+fn tag_session(module: &MessagesModule, ctx: &ModuleContext) -> Result<ModuleContext> {
+    let id = module.state.session_id()?;
+    Ok(ctx.with_var(session_var(module), Value::string(id)))
+}
+
+/// The session an input belongs to: the one its flow was tagged with by
+/// [`tag_session`], otherwise the configured one.
+fn target_session_id(module: &MessagesModule, ctx: &ModuleContext) -> Result<String> {
+    match ctx.get_var(&session_var(module)).and_then(|v| v.as_str()) {
+        Some(id) => Ok(id.to_string()),
+        None => configured_session_id(module),
+    }
+}
+
+/// Make `id` the active session unless it already is: load it from the
+/// store, or create it when the store has not seen it. An empty id issues a
+/// new session and writes it back to the config.
+async fn activate_session(
+    module: &mut MessagesModule,
+    store: &Arc<dyn SessionStore>,
+    id: String,
+) -> Result<()> {
+    if !id.is_empty() && module.state.session_id.as_deref() == Some(id.as_str()) {
+        return Ok(());
+    }
+    // The id names the session file and can come from outside the patch
+    // (e.g. a chat thread id wired to the config); `:` would address an
+    // NTFS alternate data stream.
+    if id.contains(['/', '\\', ':']) {
+        return Err(Error::InvalidConfig(format!(
+            "session_id must not contain '/', '\\' or ':': {id}"
+        )));
+    }
+    let issued_new = id.is_empty();
+    let (session_id, entries) = resolve_session(store, id).await?;
+    if issued_new {
+        publish_session_id(module, &session_id)?;
+    }
+    module.state.session_id = Some(session_id);
+    module.state.entries = entries;
     Ok(())
 }
 
@@ -368,17 +430,18 @@ async fn append_messages(
 }
 
 /// `process()` body of the Messages module: `reset` swaps in a new
-/// session, a unit input re-emits the current window, and anything else is
-/// appended as messages — emitting the context window only when the
-/// arriving message is a user message or tool result.
+/// session; any other input first activates the session it belongs to, then
+/// a unit input re-emits the current window, and anything else is appended
+/// as messages — emitting the context window only when the arriving message
+/// is a user message or tool result.
 async fn process_session_input(
     module: &mut MessagesModule,
     ctx: ModuleContext,
     port: String,
     value: Value,
 ) -> Result<()> {
+    let store = module.store()?;
     if port == PORT_RESET {
-        let store = module.store()?;
         let id = store.create(SessionMeta::new()).await?;
         publish_session_id(module, &id)?;
         let state = &mut module.state;
@@ -389,11 +452,15 @@ async fn process_session_input(
         module
             .output(ctx.clone(), PORT_SESSION_ID, Value::string(id))
             .await?;
+        let out_ctx = tag_session(module, &ctx)?;
         module
-            .output(ctx, PORT_MESSAGES, Value::array_default())
+            .output(out_ctx, PORT_MESSAGES, Value::array_default())
             .await?;
         return Ok(());
     }
+
+    let target = target_session_id(module, &ctx)?;
+    activate_session(module, &store, target).await?;
 
     if value.is_unit() {
         // Re-emit without appending; read-only, so nothing is pruned.
@@ -424,7 +491,6 @@ async fn process_session_input(
         .rposition(|m| !m.streaming)
         .map(|i| (i, in_messages[i].role.clone()));
 
-    let store = module.store()?;
     if let Some((anchor_index, role)) = &trigger
         && role == "user"
     {
@@ -688,8 +754,9 @@ async fn emit_window(module: &mut MessagesModule, ctx: ModuleContext, prune: boo
         }
     }
 
+    let out_ctx = tag_session(module, &ctx)?;
     module
-        .output(ctx.clone(), PORT_MESSAGES, Value::array(out))
+        .output(out_ctx, PORT_MESSAGES, Value::array(out))
         .await?;
 
     if prune && (max_context_tokens > 0 || max_messages > 0) {
@@ -1016,8 +1083,20 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// An input on `reset` starts a new session: a fresh `session_id` is issued,
 /// written back to the config, and emitted on the `session_id` port, then an
 /// empty array is emitted on `messages`. The previous session is left
-/// untouched; to resume a past conversation, set `session_id` to its id and
-/// restart the module.
+/// untouched; to resume a past conversation, set `session_id` to its id.
+///
+/// `session_id` selects the session an input goes to and can change while
+/// the module is running: set it by hand, or drive it through the
+/// `config:session_id` handle (e.g. with a chat thread id) to keep one
+/// conversation per thread. A change applies to the next input — the
+/// session is loaded from the store, or created when the id is new — so
+/// deliver the id before the message it is for. Every emitted window tags
+/// its flow with the session it came from, and inputs arriving on that flow
+/// (the assistant reply, tool results) are appended to that session even
+/// when `session_id` has moved on meanwhile; interleaved conversations
+/// therefore do not mix. Only the active session is held in memory, and a
+/// switch reloads it from the store. An id names the session file and must
+/// not contain `/`, `\` or `:`.
 ///
 /// `session_dir` is applied when the module starts. Changing it while the
 /// module is running makes further inputs fail with a config error until
@@ -1064,8 +1143,9 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 ///   share one session file, a rewrite by one can lose an append the other
 ///   made meanwhile. Turn off to keep the full history on disk
 ///   (default: true)
-/// - `session_id`: Session to resume on start. Empty: a new session is
-///   created and its id is written back to this config (default: "")
+/// - `session_id`: Session that inputs are appended to; can change while
+///   the module is running. Empty: a new session is created and its id is
+///   written back to this config (default: "")
 ///
 /// # Provider Configuration
 /// With `summarize_model` set, the summary request uses the same `models.json`
@@ -1179,14 +1259,13 @@ impl AsModule for MessagesModule {
     async fn start(&mut self) -> Result<()> {
         let store = self.resolve_store()?;
 
-        let configured_id = self.configs()?.get_string_or_default(CONFIG_SESSION_ID);
-        let issued_new = configured_id.is_empty();
-        let (session_id, entries) = resolve_session(&store, configured_id).await?;
-        if issued_new {
-            publish_session_id(self, &session_id)?;
-        }
-        self.state.session_id = Some(session_id.clone());
-        self.state.entries = entries;
+        // Drop the cache so the session is reloaded even when its id is
+        // unchanged: the store may be a different one, and a session file
+        // can hold more than the cache kept (`prune_file` off).
+        self.state = SessionState::default();
+        let configured_id = configured_session_id(self)?;
+        activate_session(self, &store, configured_id).await?;
+        let session_id = self.state.session_id()?.to_string();
 
         // One-way migration of the pre-session `messages` config. The
         // pending history is cleared only once the import is resolved: a
@@ -1526,13 +1605,35 @@ mod tests {
         (ma, patch_id, module_id, probe_rx, session_rx)
     }
 
-    async fn send(ma: &ModularAgent, module_id: &str, port: &str, value: Value) {
+    async fn try_send(
+        ma: &ModularAgent,
+        module_id: &str,
+        ctx: ModuleContext,
+        port: &str,
+        value: Value,
+    ) -> Result<()> {
         let module = ma.get_module(module_id).unwrap();
         let mut guard = module.lock().await;
         let target = guard.as_module_mut::<MessagesModule>().unwrap();
-        AsModule::process(target, ModuleContext::new(), port.to_string(), value)
+        AsModule::process(target, ctx, port.to_string(), value).await
+    }
+
+    async fn send(ma: &ModularAgent, module_id: &str, port: &str, value: Value) {
+        try_send(ma, module_id, ModuleContext::new(), port, value)
             .await
             .unwrap();
+    }
+
+    async fn set_session_id(ma: &ModularAgent, module_id: &str, value: Value) {
+        let module = ma.get_module(module_id).unwrap();
+        let mut guard = module.lock().await;
+        guard
+            .set_config(CONFIG_SESSION_ID.to_string(), value)
+            .unwrap();
+    }
+
+    fn texts(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| m.text()).collect()
     }
 
     async fn session_id_config(ma: &ModularAgent, module_id: &str) -> String {
@@ -2152,6 +2253,185 @@ mod tests {
         let messages = recv_messages(&probe_rx).await;
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].text(), "c");
+    }
+
+    #[tokio::test]
+    async fn messages_module_switches_sessions_on_session_id_change() {
+        let dir = tempfile::tempdir().unwrap();
+        for session_dir in [String::new(), dir.path().to_string_lossy().to_string()] {
+            let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
+                (CONFIG_SESSION_DIR, Value::string(session_dir.clone())),
+                (CONFIG_SESSION_ID, Value::string("thread-a")),
+            ])
+            .await;
+
+            send(
+                &ma,
+                &module_id,
+                PORT_MESSAGE,
+                Message::user("a1".to_string()).into(),
+            )
+            .await;
+            assert_eq!(texts(&recv_messages(&probe_rx).await), ["a1"]);
+            send(
+                &ma,
+                &module_id,
+                PORT_MESSAGE,
+                Message::assistant("ra1".to_string()).into(),
+            )
+            .await;
+
+            // A session the store has never seen starts empty.
+            set_session_id(&ma, &module_id, Value::string("thread-b")).await;
+            send(
+                &ma,
+                &module_id,
+                PORT_MESSAGE,
+                Message::user("b1".to_string()).into(),
+            )
+            .await;
+            assert_eq!(texts(&recv_messages(&probe_rx).await), ["b1"]);
+
+            // Switching back reloads the first session's history.
+            set_session_id(&ma, &module_id, Value::string("thread-a")).await;
+            send(
+                &ma,
+                &module_id,
+                PORT_MESSAGE,
+                Message::user("a2".to_string()).into(),
+            )
+            .await;
+            assert_eq!(
+                texts(&recv_messages(&probe_rx).await),
+                ["a1", "ra1", "a2"],
+                "session_dir = {session_dir:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn messages_module_routes_flow_inputs_to_the_session_of_their_window() {
+        let (ma, _patch_id, module_id, probe_rx, _session_rx) =
+            setup_messages_module(vec![(CONFIG_SESSION_ID, Value::string("thread-a"))]).await;
+
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("a1".to_string()).into(),
+        )
+        .await;
+        let (flow_a, _window) = probe_rx.recv().await.unwrap();
+
+        // Another thread takes over while the first one's reply is pending.
+        set_session_id(&ma, &module_id, Value::string("thread-b")).await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("b1".to_string()).into(),
+        )
+        .await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["b1"]);
+
+        // The late reply arrives on the first thread's flow and lands in
+        // that thread's session, not in the configured one.
+        try_send(
+            &ma,
+            &module_id,
+            flow_a,
+            PORT_MESSAGE,
+            Message::assistant("ra1".to_string()).into(),
+        )
+        .await
+        .unwrap();
+        assert_no_emit(&probe_rx).await;
+        assert_eq!(session_id_config(&ma, &module_id).await, "thread-b");
+
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("b2".to_string()).into(),
+        )
+        .await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["b1", "b2"]);
+
+        set_session_id(&ma, &module_id, Value::string("thread-a")).await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("a2".to_string()).into(),
+        )
+        .await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["a1", "ra1", "a2"]);
+    }
+
+    #[tokio::test]
+    async fn messages_module_prunes_only_the_active_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
+            (
+                CONFIG_SESSION_DIR,
+                Value::string(dir.path().to_string_lossy()),
+            ),
+            (CONFIG_MAX_MESSAGES, Value::integer(2)),
+            (CONFIG_SESSION_ID, Value::string("thread-a")),
+        ])
+        .await;
+
+        for (session_id, user) in [("thread-a", "a1"), ("thread-b", "b1")] {
+            set_session_id(&ma, &module_id, Value::string(session_id)).await;
+            send(
+                &ma,
+                &module_id,
+                PORT_MESSAGE,
+                Message::user(user.to_string()).into(),
+            )
+            .await;
+            assert_eq!(texts(&recv_messages(&probe_rx).await), [user]);
+            send(
+                &ma,
+                &module_id,
+                PORT_MESSAGE,
+                Message::assistant("reply".to_string()).into(),
+            )
+            .await;
+        }
+
+        // The second exchange pushes the first one out of thread-b's window.
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("b2".to_string()).into(),
+        )
+        .await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["b2"]);
+
+        let store = JsonlSessionStore::new(dir.path());
+        assert_eq!(store.load("thread-b").await.unwrap().len(), 1);
+        assert_eq!(store.load("thread-a").await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn messages_module_rejects_unusable_session_id() {
+        let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![]).await;
+
+        for session_id in [Value::string("../escape"), Value::integer(42)] {
+            set_session_id(&ma, &module_id, session_id).await;
+            let result = try_send(
+                &ma,
+                &module_id,
+                ModuleContext::new(),
+                PORT_MESSAGE,
+                Message::user("hello".to_string()).into(),
+            )
+            .await;
+            assert!(matches!(result, Err(Error::InvalidConfig(_))));
+            assert_no_emit(&probe_rx).await;
+        }
     }
 
     #[tokio::test]
