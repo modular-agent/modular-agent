@@ -27,11 +27,11 @@ fn test_init() {
         "modular_agent_core::external_module::LocalInputModule",
         "modular_agent_core::external_module::LocalOutputModule",
         "modular_agent_core::test_utils::TestProbeModule",
-        "modular_agent_core::tool::CallToolMessageModule",
         "modular_agent_core::tool::CallToolModule",
         "modular_agent_core::tool::CustomToolModule",
         "modular_agent_core::tool::ListToolsModule",
         "modular_agent_core::tool::LoopControlModule",
+        "modular_agent_core::tool::RunToolCallsModule",
     ];
     assert_eq!(keys, expected);
 
