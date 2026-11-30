@@ -84,7 +84,6 @@ export type PatchEdge = Edge;
 // Settings
 
 export type CoreSettings = {
-  autostart?: boolean;
   color_mode?: string | null;
   run_in_background: boolean;
   shortcut_keys?: Record<string, string> | null;

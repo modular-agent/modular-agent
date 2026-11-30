@@ -68,9 +68,38 @@ export async function setMcpServerSetting(
 
 // workspace
 
-/** The workspace directory when the app was started with `--workspace`, otherwise null. */
-export async function getWorkspace(): Promise<string | null> {
+export type WorkspaceInfo = {
+  dir: string;
+  /** The workspace is the home directory. */
+  home: boolean;
+  home_dir: string | null;
+  /** Other workspaces opened before, most recent first. */
+  recent: string[];
+};
+
+export async function getWorkspace(): Promise<WorkspaceInfo> {
   return await invoke("get_workspace_cmd");
+}
+
+/** Closes the app and starts it again on `dir`. Resolves just before the app exits. */
+export async function switchWorkspace(dir: string): Promise<void> {
+  await invoke("switch_workspace_cmd", { dir });
+}
+
+export type AutostartInfo = {
+  /** The app starts at login and opens this workspace. */
+  enabled: boolean;
+  /** The workspace the app opens at login, when it is another one. */
+  other_workspace: string | null;
+};
+
+export async function getAutostart(): Promise<AutostartInfo> {
+  return await invoke("get_autostart_cmd");
+}
+
+/** Turns starting at login on for this workspace, or off. */
+export async function setAutostart(enabled: boolean): Promise<void> {
+  await invoke("set_autostart_cmd", { enabled });
 }
 
 export async function getAutoStartPatches(): Promise<string[]> {

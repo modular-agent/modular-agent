@@ -48,9 +48,6 @@ pub fn quit(_app: &AppHandle) {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CoreSettings {
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    pub autostart: bool,
-
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_mode: Option<String>,
 
@@ -93,7 +90,6 @@ impl Default for CoreSettings {
         });
 
         CoreSettings {
-            autostart: false,
             color_mode: None,
             run_in_background: false,
             shortcut_keys: Some(SHORTCUT_KEYS.clone()),
@@ -474,9 +470,6 @@ pub async fn set_core_settings_cmd(
         return Ok(());
     }
 
-    // Capture old runtime-applied values before merge
-    let old_autostart = settings.lock().autostart;
-
     // Merge new settings into existing settings
     if new_settings.is_object() {
         let mut settings = settings.lock();
@@ -489,16 +482,7 @@ pub async fn set_core_settings_cmd(
         return Err("Invalid settings format".to_string());
     }
 
-    save(&app).map_err(|e| e.to_string())?;
-
-    // Apply autostart changes at runtime (after lock is released)
-    let new_autostart = settings.lock().autostart;
-    if old_autostart != new_autostart {
-        crate::modular_agent_desktop::autostart::apply(&app, new_autostart)
-            .map_err(|e| format!("Failed to apply autostart setting: {}", e))?;
-    }
-
-    Ok(())
+    save(&app).map_err(|e| e.to_string())
 }
 
 // Global Module Configs

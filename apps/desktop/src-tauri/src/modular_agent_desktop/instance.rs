@@ -1,35 +1,54 @@
-//! One running app per workspace. Starting the app on a workspace that is
-//! already open brings that app's window to the front instead; a different
-//! workspace starts its own process alongside.
+//! One running app per user config directory, and so one open workspace at a
+//! time. Starting the app again brings the running app's window to the front
+//! instead, whatever workspace the new launch names.
+//!
+//! The claim is keyed on the config directory rather than being global, so an
+//! app started with another `MA_CONFIG_DIR` (to try something out) runs
+//! alongside the everyday one.
 //!
 //! tauri-plugin-single-instance keys on the app identifier on Windows and
-//! macOS, so it cannot tell workspaces apart.
+//! macOS, so it cannot tell config directories apart.
 
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
+use parking_lot::Mutex;
 use tauri::AppHandle;
 
 use crate::modular_agent_desktop::window;
 
-/// Held by the first app on a workspace; later launches connect to it.
+/// Held by the running app; later launches connect to it.
 pub(crate) struct InstanceListener(platform::Listener);
 
-/// Claims `workspace` for this process. `None` means another process already
-/// has it open and has been asked to show its window.
-pub(crate) async fn acquire(workspace: &Path) -> Result<Option<InstanceListener>> {
-    let key = workspace_key(workspace)
-        .with_context(|| format!("Failed to resolve workspace {}", workspace.display()))?;
+/// The task answering later launches, kept so [`release`] can stop it.
+static SERVING: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
+
+/// Claims `config_dir` for this process. `None` means another process already
+/// has it and has been asked to show its window.
+pub(crate) async fn acquire(config_dir: &Path) -> Result<Option<InstanceListener>> {
+    let key = instance_key(config_dir)
+        .with_context(|| format!("Failed to resolve {}", config_dir.display()))?;
     let listener = platform::acquire(key)
         .await
         .context("Failed to check for a running instance")?;
     Ok(listener.map(InstanceListener))
 }
 
+/// Gives the claim up while the process is still running, so that the process
+/// it starts to reopen on another workspace can take it.
+pub(crate) async fn release() {
+    let task = SERVING.lock().take();
+    if let Some(task) = task {
+        task.abort();
+        // Wait until the listener it owned is dropped.
+        let _ = task.await;
+    }
+}
+
 impl InstanceListener {
-    /// Shows the main window each time another launch asks for this workspace.
+    /// Shows the main window each time the app is launched again.
     pub(crate) fn serve(self, app: AppHandle) {
-        tauri::async_runtime::spawn(async move {
+        let task = tauri::async_runtime::spawn(async move {
             let result = platform::serve(self.0, || {
                 log::info!("show main window");
                 window::show_main(&app).unwrap_or_else(|e| {
@@ -41,13 +60,18 @@ impl InstanceListener {
                 log::error!("Instance listener stopped: {}", e);
             }
         });
+        *SERVING.lock() = Some(task);
     }
 }
 
 /// FNV-1a of the canonical path. Two builds of the app must agree on the key,
 /// which std's `DefaultHasher` does not promise across Rust releases.
-fn workspace_key(workspace: &Path) -> std::io::Result<u64> {
-    let canonical = std::fs::canonicalize(workspace)?;
+fn instance_key(config_dir: &Path) -> std::io::Result<u64> {
+    // A new user has no config directory yet. Created here rather than keyed
+    // on the path as written: canonicalize spells an existing directory
+    // differently, so the first launch and the next would not agree.
+    std::fs::create_dir_all(config_dir)?;
+    let canonical = std::fs::canonicalize(config_dir)?;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in canonical.as_os_str().as_encoded_bytes() {
         hash ^= u64::from(*byte);
@@ -153,21 +177,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ma-instance-key-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
 
-        let key = workspace_key(&dir).unwrap();
-        assert_eq!(key, workspace_key(&dir.join("sub").join("..")).unwrap());
-        assert_ne!(key, workspace_key(&dir.join("sub")).unwrap());
+        let key = instance_key(&dir).unwrap();
+        assert_eq!(key, instance_key(&dir.join("sub").join("..")).unwrap());
+        assert_ne!(key, instance_key(&dir.join("sub")).unwrap());
+        // The first launch, before the directory exists, gets the key later
+        // launches get.
+        let new = dir.join("not-created");
+        let first = instance_key(&new).unwrap();
+        assert!(new.is_dir());
+        assert_eq!(first, instance_key(&new).unwrap());
+        assert_ne!(first, key);
         // Windows paths are case-insensitive; canonicalize returns the case on disk.
         #[cfg(windows)]
         assert_eq!(
             key,
-            workspace_key(Path::new(&dir.to_string_lossy().to_uppercase())).unwrap()
+            instance_key(Path::new(&dir.to_string_lossy().to_uppercase())).unwrap()
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
-    async fn second_acquire_on_a_workspace_notifies_the_first() {
+    async fn second_acquire_notifies_the_first() {
         let dir = std::env::temp_dir().join(format!("ma-instance-acquire-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 

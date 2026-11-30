@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -9,12 +9,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use modular_agent_core::mcp::register_tools_from_mcp_json;
 use modular_agent_core::workspace::{Settings, Workspace, patch_file};
-use modular_agent_core::{CONFIG_DIR_NAME, ModularAgent, PatchSpec, validate_patch_name};
+use modular_agent_core::{
+    CONFIG_DIR_NAME, ModularAgent, PatchSpec, user_config_dir, validate_patch_name,
+};
 
 use tauri_plugin_modular_agent::ModularAgentExt;
 
 use crate::modular_agent_desktop::{
-    observer::start_modular_agent_observer, settings::save_workspace,
+    instance, launch_state::LaunchState, observer::start_modular_agent_observer, picker,
+    settings::save_workspace,
 };
 
 static MODULAR_AGENT_PATCHES_PATH: &str = "patches";
@@ -487,59 +490,95 @@ pub fn quit(_app: &AppHandle) {}
 
 struct WorkspaceDir {
     dir: PathBuf,
-    /// Named with `--workspace` rather than being the default.
-    explicit: bool,
+    /// The home directory, where the workspace is the user's own
+    /// `.modular_agent`.
+    home: bool,
     /// The value of `--settings`.
     overrides: Option<Settings>,
 }
 
 static WORKSPACE_DIR: OnceLock<WorkspaceDir> = OnceLock::new();
 
-/// Decides this process's workspace from its command line and creates the
-/// directory. Called once at startup, before anything reads the workspace.
-pub(crate) fn init_workspace_dir() -> Result<PathBuf> {
-    let workspace = resolve_workspace_dir(std::env::args_os().skip(1))?;
-    std::fs::create_dir_all(&workspace.dir)
-        .with_context(|| format!("Failed to create {}", workspace.dir.display()))?;
-    let dir = workspace.dir.clone();
-    WORKSPACE_DIR
-        .set(workspace)
-        .map_err(|_| anyhow!("The workspace directory is already set"))?;
-    Ok(dir)
-}
-
-/// `--workspace <dir>` if given, otherwise the home directory: its
-/// `.modular_agent` is the user's config directory, so the user's settings
-/// and patches are what the app opens by default.
-fn resolve_workspace_dir(args: impl IntoIterator<Item = OsString>) -> Result<WorkspaceDir> {
-    let args: Vec<OsString> = args.into_iter().collect();
-    let overrides = match option_value(&args, "--settings")? {
+/// Decides this process's workspace, creates the directory and records it as
+/// the last one opened. Called once at startup, before anything reads the
+/// workspace. `None` means the user was asked for a folder and gave none:
+/// there is nothing to open.
+pub(crate) fn init_workspace_dir(args: &[OsString]) -> Result<Option<PathBuf>> {
+    let overrides = match option_value(args, "--settings")? {
         Some(value) => {
             let value = value.to_str().context("--settings is not valid UTF-8")?;
             Some(Settings::from_arg(value)?)
         }
         None => None,
     };
-    if let Some(dir) = option_value(&args, "--workspace")? {
+
+    let config_dir = user_config_dir();
+    let mut state = config_dir
+        .as_deref()
+        .map(LaunchState::load)
+        .unwrap_or_default();
+    let choice = choose_workspace(option_value(args, "--workspace")?, state.last_workspace())?;
+    let dir = match choice {
+        WorkspaceChoice::Open(dir) => dir,
+        WorkspaceChoice::Ask { missing } => match picker::ask(missing.as_deref())? {
+            Some(dir) => dir,
+            None => return Ok(None),
+        },
+    };
+    std::fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
+
+    state.opened(&dir);
+    if let Some(config_dir) = &config_dir
+        && let Err(e) = state.save(config_dir)
+    {
+        // Not worth refusing to start over: the next launch asks again.
+        eprintln!("Failed to record the workspace: {e}");
+    }
+
+    let home = std::env::home_dir().is_some_and(|home| same_dir(&home, &dir));
+    WORKSPACE_DIR
+        .set(WorkspaceDir {
+            dir: dir.clone(),
+            home,
+            overrides,
+        })
+        .map_err(|_| anyhow!("The workspace directory is already set"))?;
+    Ok(Some(dir))
+}
+
+#[derive(Debug, PartialEq)]
+enum WorkspaceChoice {
+    Open(PathBuf),
+    /// Nothing says which workspace to open. `missing` is the last workspace
+    /// when it is the reason: its directory is gone.
+    Ask {
+        missing: Option<PathBuf>,
+    },
+}
+
+/// `--workspace <dir>` if given, otherwise the workspace opened last. With
+/// neither, the user is asked rather than taken to the home directory: a
+/// workspace starts its auto-start patches as soon as it is opened.
+fn choose_workspace(arg: Option<PathBuf>, last: Option<&Path>) -> Result<WorkspaceChoice> {
+    if let Some(dir) = arg {
         // Made absolute now: the app changes its working directory to the
         // workspace later, and a relative path means relative to where the
         // app was launched.
         let dir = std::path::absolute(&dir)
             .with_context(|| format!("Invalid --workspace {}", dir.display()))?;
-        return Ok(WorkspaceDir {
-            dir,
-            explicit: true,
-            overrides,
-        });
+        return Ok(WorkspaceChoice::Open(dir));
     }
-    // The same call core's `user_config_dir` makes, so the two agree on
-    // where home is.
-    let dir = std::env::home_dir().context("Failed to get home directory")?;
-    Ok(WorkspaceDir {
-        dir,
-        explicit: false,
-        overrides,
+    Ok(match last {
+        Some(dir) if dir.is_dir() => WorkspaceChoice::Open(dir.to_path_buf()),
+        other => WorkspaceChoice::Ask {
+            missing: other.map(Path::to_path_buf),
+        },
     })
+}
+
+/// Whether two existing directories are the same one, however they are written.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The value of `<name> <value>` or `<name>=<value>`. Other arguments are not
@@ -575,29 +614,81 @@ pub(crate) fn workspace_dir() -> Result<PathBuf> {
     Ok(workspace.dir.clone())
 }
 
-/// The workspace directory when the app was started with `--workspace`.
-fn explicit_workspace_dir() -> Option<PathBuf> {
-    WORKSPACE_DIR
-        .get()
-        .filter(|workspace| workspace.explicit)
-        .map(|workspace| workspace.dir.clone())
-}
-
-/// `name`, followed by the workspace when the app was started with
-/// `--workspace`: two running apps are then told apart in the taskbar and the
-/// tray.
+/// `name`, followed by the workspace unless it is the home directory.
 pub(crate) fn title_with_workspace(name: &str) -> String {
-    match explicit_workspace_dir() {
-        Some(dir) => format!("{} - {}", name, dir.display()),
-        None => name.to_string(),
+    match WORKSPACE_DIR.get() {
+        Some(workspace) if !workspace.home => format!("{} - {}", name, workspace.dir.display()),
+        _ => name.to_string(),
     }
 }
 
-/// The workspace to show in the title bar: set only for `--workspace`, so the
-/// default workspace looks as it always has.
+#[derive(Debug, Serialize)]
+pub struct WorkspaceInfo {
+    dir: String,
+    /// The workspace is the home directory.
+    home: bool,
+    home_dir: Option<String>,
+    /// Other workspaces opened before, most recent first.
+    recent: Vec<String>,
+}
+
+/// The open workspace and the ones the title bar offers to switch to.
 #[tauri::command]
-pub fn get_workspace_cmd() -> Option<String> {
-    explicit_workspace_dir().map(|dir| dir.to_string_lossy().into_owned())
+pub fn get_workspace_cmd() -> Result<WorkspaceInfo, String> {
+    let workspace = WORKSPACE_DIR
+        .get()
+        .ok_or("The workspace directory is not set")?;
+    let recent = user_config_dir()
+        .map(|config_dir| LaunchState::load(&config_dir).recent_workspaces)
+        .unwrap_or_default();
+    let display = |dir: &Path| dir.to_string_lossy().into_owned();
+    Ok(WorkspaceInfo {
+        dir: display(&workspace.dir),
+        home: workspace.home,
+        home_dir: std::env::home_dir().as_deref().map(display),
+        recent: recent
+            .iter()
+            .filter(|dir| **dir != workspace.dir && dir.is_dir())
+            .map(|dir| display(dir))
+            .collect(),
+    })
+}
+
+/// The workspace to reopen on once this process has shut down.
+static SWITCH_TO: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Closes the app and starts it again on `dir`. One process serves one
+/// workspace (it is the working directory, and the global configs are the
+/// process's), so switching is a restart.
+#[tauri::command]
+pub fn switch_workspace_cmd(app: AppHandle, dir: String) -> Result<(), String> {
+    let dir = PathBuf::from(dir);
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    *SWITCH_TO.lock() = Some(dir);
+    app.exit(0);
+    Ok(())
+}
+
+/// The last step of the exit: starts the app on the workspace asked for with
+/// [`switch_workspace_cmd`], if any. After everything else has shut down, so
+/// the new process does not find the MCP server port still taken.
+pub(crate) async fn reopen_on_switch() {
+    let Some(dir) = SWITCH_TO.lock().take() else {
+        return;
+    };
+    // Or the new process would take this one for the running app and exit.
+    instance::release().await;
+    let started = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .arg("--workspace")
+            .arg(&dir)
+            .spawn()
+    });
+    if let Err(e) = started {
+        log::error!("Failed to reopen on {}: {}", dir.display(), e);
+    }
 }
 
 pub(crate) fn patches_dir() -> Result<PathBuf> {
@@ -1052,25 +1143,36 @@ mod tests {
     }
 
     #[test]
-    fn settings_option_is_parsed_at_launch() {
-        let workspace =
-            resolve_workspace_dir(args(&["--settings", r#"{"mcp_server":{"port":8766}}"#]))
-                .unwrap();
-        assert_eq!(workspace.overrides.unwrap().mcp_server.port, Some(8766));
-        assert!(resolve_workspace_dir(args(&["--settings", r#"{"nope":1}"#])).is_err());
+    fn workspace_option_wins_and_is_made_absolute() {
+        let last = std::env::temp_dir();
+        assert_eq!(
+            choose_workspace(Some("ws".into()), Some(&last)).unwrap(),
+            WorkspaceChoice::Open(std::env::current_dir().unwrap().join("ws"))
+        );
     }
 
     #[test]
-    fn explicit_workspace_is_absolute() {
-        let workspace = resolve_workspace_dir(args(&["--workspace", "ws"])).unwrap();
-        assert!(workspace.explicit);
-        assert_eq!(workspace.dir, std::env::current_dir().unwrap().join("ws"));
+    fn last_workspace_opens_while_it_exists() {
+        let dir = std::env::temp_dir();
+        assert_eq!(
+            choose_workspace(None, Some(&dir)).unwrap(),
+            WorkspaceChoice::Open(dir.clone())
+        );
+
+        let gone = dir.join(format!("ma-no-such-workspace-{}", std::process::id()));
+        assert_eq!(
+            choose_workspace(None, Some(&gone)).unwrap(),
+            WorkspaceChoice::Ask {
+                missing: Some(gone)
+            }
+        );
     }
 
     #[test]
-    fn default_workspace_is_home() {
-        let workspace = resolve_workspace_dir(args(&[])).unwrap();
-        assert!(!workspace.explicit);
-        assert_eq!(workspace.dir, std::env::home_dir().unwrap());
+    fn first_launch_asks() {
+        assert_eq!(
+            choose_workspace(None, None).unwrap(),
+            WorkspaceChoice::Ask { missing: None }
+        );
     }
 }

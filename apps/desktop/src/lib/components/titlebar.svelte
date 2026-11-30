@@ -1,19 +1,24 @@
 <script lang="ts">
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { ask, open } from "@tauri-apps/plugin-dialog";
 
   import { onMount } from "svelte";
 
+  import ChevronDownIcon from "@lucide/svelte/icons/chevron-down";
   import CopyIcon from "@lucide/svelte/icons/copy";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import MinusIcon from "@lucide/svelte/icons/minus";
   import SquareIcon from "@lucide/svelte/icons/square";
   import XIcon from "@lucide/svelte/icons/x";
+  import { toast } from "svelte-sonner";
 
   import logo from "$lib/assets/logo.png";
   import Menubar from "$lib/components/patch-editor/menubar.svelte";
   import PatchName from "$lib/components/patch-editor/patch-name.svelte";
   import RunSwitch from "$lib/components/run-switch.svelte";
-  import { getWorkspace } from "$lib/modular_agent";
+  import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
+  import { getWorkspace, switchWorkspace, type WorkspaceInfo } from "$lib/modular_agent";
+  import { tabStore } from "$lib/tab-store.svelte";
   import { titlebarState } from "$lib/titlebar-state.svelte";
 
   const isMacos = navigator.userAgent.includes("Mac");
@@ -21,9 +26,16 @@
   let isMaximized = $state(false);
   let isFullscreen = $state(false);
 
-  // Set only when the app was started with --workspace.
-  let workspace = $state<string | null>(null);
-  const workspaceName = $derived(workspace?.split(/[\\/]/).findLast(Boolean) ?? "");
+  let workspace = $state<WorkspaceInfo | null>(null);
+
+  const folderName = (dir: string) => dir.split(/[\\/]/).findLast(Boolean) ?? dir;
+  const workspaceName = $derived(
+    workspace ? (workspace.home ? "Home" : folderName(workspace.dir)) : "",
+  );
+  // Home has its own menu item.
+  const recentWorkspaces = $derived(
+    workspace?.recent.filter((dir) => dir !== workspace?.home_dir) ?? [],
+  );
 
   $effect(() => {
     document.documentElement.style.setProperty("--titlebar-height", isFullscreen ? "0px" : "32px");
@@ -47,6 +59,36 @@
       unlistenResize.then((fn) => fn());
     };
   });
+
+  // One process serves one workspace, so switching restarts the app: running
+  // patches stop and unsaved edits are lost.
+  async function switchTo(dir: string) {
+    try {
+      if (
+        Object.values(tabStore.dirtyMap).some(Boolean) &&
+        !(await ask("Unsaved changes in open patches will be lost.", {
+          title: "Switch Workspace",
+          kind: "warning",
+          okLabel: "Switch",
+        }))
+      ) {
+        return;
+      }
+      await switchWorkspace(dir);
+    } catch (e) {
+      toast.error("Failed to switch workspace", { description: String(e) });
+      console.error("Failed to switch workspace:", e);
+    }
+  }
+
+  async function openWorkspace() {
+    const dir = await open({
+      directory: true,
+      title: "Open Workspace",
+      defaultPath: workspace?.dir,
+    });
+    if (dir && dir !== workspace?.dir) await switchTo(dir);
+  }
 
   function handleMinimize() {
     getCurrentWindow().minimize();
@@ -98,13 +140,35 @@
       {/if}
 
       {#if workspace}
-        <div
-          class="flex items-center gap-1 px-2 max-w-48 text-xs text-muted-foreground"
-          title={workspace}
-        >
-          <FolderIcon class="size-3.5 shrink-0" />
-          <span class="truncate">{workspaceName}</span>
-        </div>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger
+            class="flex h-8 max-w-48 items-center gap-1 px-2 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground"
+            title={workspace.dir}
+          >
+            <FolderIcon class="size-3.5 shrink-0" />
+            <span class="truncate">{workspaceName}</span>
+            <ChevronDownIcon class="size-3 shrink-0" />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="start" class="max-w-96 min-w-56">
+            <DropdownMenu.Item onclick={openWorkspace}>Open Workspace…</DropdownMenu.Item>
+            {#if !workspace.home && workspace.home_dir}
+              {@const home = workspace.home_dir}
+              <DropdownMenu.Item title={home} onclick={() => switchTo(home)}>
+                Home
+              </DropdownMenu.Item>
+            {/if}
+            {#if recentWorkspaces.length > 0}
+              <DropdownMenu.Separator />
+              <DropdownMenu.Label>Recent</DropdownMenu.Label>
+              {#each recentWorkspaces as dir (dir)}
+                <DropdownMenu.Item title={dir} onclick={() => switchTo(dir)}>
+                  <span class="shrink-0">{folderName(dir)}</span>
+                  <span class="truncate text-xs text-muted-foreground">{dir}</span>
+                </DropdownMenu.Item>
+              {/each}
+            {/if}
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
       {/if}
     </div>
 
