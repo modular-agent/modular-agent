@@ -330,7 +330,7 @@ fn description_warning(name: &str, description: &str) -> Option<String> {
 
 /// Returns whether a tool name satisfies the `^[a-zA-Z0-9_-]{1,64}$` pattern
 /// required by the Claude and OpenAI APIs.
-fn is_valid_tool_name(name: &str) -> bool {
+pub(crate) fn is_valid_tool_name(name: &str) -> bool {
     let len = name.len();
     (1..=64).contains(&len)
         && name

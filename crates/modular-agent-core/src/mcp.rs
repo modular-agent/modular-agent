@@ -38,6 +38,7 @@
 
 use crate::error::Result;
 use std::collections::HashMap;
+use std::hash::Hasher;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -78,7 +79,7 @@ impl MCPTool {
     ///
     /// # Arguments
     ///
-    /// * `name` - The fully qualified tool name (typically "server::tool")
+    /// * `name` - The registered tool name (see [`mcp_tool_name`])
     /// * `server_name` - Name of the MCP server
     /// * `server_config` - Configuration for the MCP server
     /// * `tool` - The MCP tool definition
@@ -523,22 +524,58 @@ pub async fn shutdown_all_mcp_connections() -> Result<()> {
     Ok(())
 }
 
+/// Longest tool name the OpenAI and Anthropic APIs accept
+/// (`^[a-zA-Z0-9_-]{1,64}$`).
+const MAX_TOOL_NAME_LEN: usize = 64;
+
+/// Returns the registry name of an MCP tool: `<server>__<tool>`, with every
+/// character the LLM APIs reject replaced by `_`.
+///
+/// The registry key is the name sent to the API, so a tool call comes back
+/// under the same key and needs no reverse mapping. A name over
+/// [`MAX_TOOL_NAME_LEN`] is cut short and suffixed with a hash of the
+/// unsanitized name, so long names that share a prefix stay distinct.
+fn mcp_tool_name(server_name: &str, tool_name: &str) -> String {
+    let raw = format!("{server_name}__{tool_name}");
+    let name: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if name.len() <= MAX_TOOL_NAME_LEN {
+        return name;
+    }
+    let mut hasher = fnv::FnvHasher::default();
+    hasher.write(raw.as_bytes());
+    let suffix = format!("_{:08x}", hasher.finish() as u32);
+    // name is ASCII after sanitizing, so byte slicing stays on char boundaries.
+    format!("{}{suffix}", &name[..MAX_TOOL_NAME_LEN - suffix.len()])
+}
+
 /// Registers all tools from a single MCP server.
 ///
 /// Connects to the MCP server, lists its available tools, and registers
-/// each one with the global tool registry.
+/// each one with the global tool registry under [`mcp_tool_name`].
 ///
 /// # Arguments
 ///
 /// * `server_name` - Name of the MCP server
 /// * `server_config` - Configuration for the MCP server
+/// * `seen` - Names registered so far in this load, mapped to their
+///   `server/tool` origin, to reject two tools sanitized to one name
 ///
 /// # Returns
 ///
-/// A vector of registered tool names in the format "server_name::tool_name".
+/// A vector of registered tool names.
 async fn register_tools_from_server(
     server_name: String,
     server_config: MCPServerConfig,
+    seen: &mut HashMap<String, String>,
 ) -> Result<Vec<String>> {
     log::debug!("Registering tools from MCP server '{}'", server_name);
 
@@ -574,7 +611,15 @@ async fn register_tools_from_server(
 
     // Register all tools from this server using connection pool
     for tool_info in tools {
-        let mcp_tool_name = format!("{}::{}", server_name, tool_info.name);
+        let mcp_tool_name = mcp_tool_name(&server_name, &tool_info.name);
+        let origin = format!("{}/{}", server_name, tool_info.name);
+        if let Some(other) = seen.get(&mcp_tool_name) {
+            return Err(Error::Other(format!(
+                "MCP tools '{other}' and '{origin}' both map to the tool name \
+                 '{mcp_tool_name}'; rename one of the servers in mcp.json"
+            )));
+        }
+        seen.insert(mcp_tool_name.clone(), origin);
         registered_tool_names.push(mcp_tool_name.clone());
 
         register_tool(MCPTool::new(
@@ -601,7 +646,8 @@ async fn register_tools_from_server(
 /// * `json_path` - Path to the mcp.json file
 ///
 /// # Returns
-/// A vector of registered tool names in the format "server_name::tool_name"
+/// A vector of registered tool names (`<server>__<tool>`, sanitized for the
+/// LLM APIs' tool-name rules)
 ///
 /// # Example
 /// ```no_run
@@ -633,10 +679,11 @@ pub async fn register_tools_from_mcp_json<P: AsRef<Path>>(json_path: P) -> Resul
     log::info!("Found {} MCP servers in config", config.mcp_servers.len());
 
     let mut registered_tool_names = Vec::new();
+    let mut seen = HashMap::new();
 
     // Iterate through each MCP server
     for (server_name, server_config) in config.mcp_servers {
-        let tools = register_tools_from_server(server_name, server_config).await?;
+        let tools = register_tools_from_server(server_name, server_config, &mut seen).await?;
         registered_tool_names.extend(tools);
     }
 
@@ -789,6 +836,37 @@ mod tests {
             Error::Other(message) => assert_eq!(message, r#"["boom"]"#),
             other => panic!("expected Error::Other, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn tool_name_joins_server_and_tool() {
+        assert_eq!(mcp_tool_name("fs", "read_file"), "fs__read_file");
+        assert_eq!(mcp_tool_name("my-srv", "get-item"), "my-srv__get-item");
+    }
+
+    #[test]
+    fn tool_name_replaces_rejected_characters() {
+        let name = mcp_tool_name("my.server", "ns:tool name/é");
+        assert_eq!(name, "my_server__ns_tool_name__");
+        assert!(crate::tool::is_valid_tool_name(&name));
+    }
+
+    #[test]
+    fn tool_name_over_limit_is_truncated_with_hash() {
+        let long_tool = "t".repeat(80);
+        let a = mcp_tool_name("server", &format!("{long_tool}_a"));
+        let b = mcp_tool_name("server", &format!("{long_tool}_b"));
+        assert_eq!(a.len(), MAX_TOOL_NAME_LEN);
+        assert!(crate::tool::is_valid_tool_name(&a));
+        assert!(a.starts_with("server__ttt"));
+        assert_ne!(a, b);
+        assert_eq!(a, mcp_tool_name("server", &format!("{long_tool}_a")));
+    }
+
+    #[test]
+    fn tool_name_at_limit_is_kept() {
+        let tool = "t".repeat(MAX_TOOL_NAME_LEN - "s__".len());
+        assert_eq!(mcp_tool_name("s", &tool), format!("s__{tool}"));
     }
 
     #[test]

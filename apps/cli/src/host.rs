@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use axum::http::StatusCode;
 use axum::routing::get;
+use modular_agent_core::mcp::{register_tools_from_mcp_json, shutdown_all_mcp_connections};
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
 use modular_agent_core::workspace::{Workspace, WorkspaceWarning};
 use modular_agent_core::{CancellationToken, ModularAgent};
@@ -58,9 +59,10 @@ struct Http {
 }
 
 impl Host {
-    /// Initializes the runtime, applies the workspace's global configs and
-    /// starts listening. No patch runs yet, so a failure here leaves nothing
-    /// to clean up.
+    /// Initializes the runtime, applies the workspace's global configs,
+    /// registers the workspace's MCP tools and starts listening. No patch
+    /// runs yet, so a failure here leaves nothing to clean up but the MCP
+    /// server processes, which are stopped before returning the error.
     pub(crate) async fn start(
         workspace: Option<PathBuf>,
         server: &ServerArgs,
@@ -107,15 +109,34 @@ impl Host {
             .transpose()?;
 
         let ready = Arc::new(AtomicBool::new(false));
-        let http = match server.listen {
-            Some(addr) => {
-                let patches_dir = workspace
-                    .as_ref()
-                    .map(Workspace::patches_dir)
-                    .or(fallback_patches_dir);
-                Some(listen(&ma, addr, server, patches_dir, ready.clone()).await?)
+        let http = async {
+            if let Some(workspace) = &workspace {
+                register_mcp_tools(workspace).await?;
             }
-            None => None,
+            match server.listen {
+                Some(addr) => {
+                    let patches_dir = workspace
+                        .as_ref()
+                        .map(Workspace::patches_dir)
+                        .or(fallback_patches_dir);
+                    Ok(Some(
+                        listen(&ma, addr, server, patches_dir, ready.clone()).await?,
+                    ))
+                }
+                None => Ok(None),
+            }
+        }
+        .await;
+        let http = match http {
+            Ok(http) => http,
+            Err(e) => {
+                // rmcp kills a dropped child process from a spawned task, which
+                // the exiting runtime may never run.
+                if let Err(e) = shutdown_all_mcp_connections().await {
+                    log::error!("Failed to stop MCP servers: {e}");
+                }
+                return Err(e);
+            }
         };
 
         Ok(Self {
@@ -150,6 +171,22 @@ impl Host {
         let _ = self.events.await;
         Ok(result?)
     }
+}
+
+/// Registers the tools of the MCP servers in the workspace's `mcp.json`, if
+/// it has one.
+async fn register_mcp_tools(workspace: &Workspace) -> Result<()> {
+    let path = workspace.dir().join("mcp.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let tools = register_tools_from_mcp_json(&path)
+        .await
+        .with_context(|| format!("Failed to register MCP tools from {}", path.display()))?;
+    for tool in &tools {
+        log::info!(target: "modular_agent::events", "registered MCP tool {tool}");
+    }
+    Ok(())
 }
 
 async fn listen(
