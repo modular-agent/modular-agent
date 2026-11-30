@@ -4,11 +4,13 @@
   interface Props {
     label: string;
     description?: string | null;
+    /** Shown beside the label. */
+    badge?: Snippet;
     /** The control. Receives the label's id for `aria-labelledby`. */
     children?: Snippet<[string]>;
   }
 
-  const { label, description, children }: Props = $props();
+  const { label, description, badge, children }: Props = $props();
 
   const labelId = $props.id();
 </script>
@@ -18,7 +20,10 @@
      dialog is narrow. -->
 <div class="flex min-h-14 flex-wrap items-center gap-x-6 gap-y-2 py-3">
   <div class="min-w-0 flex-1 basis-40">
-    <div id={labelId} class="text-sm">{label}</div>
+    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <div id={labelId} class="text-sm">{label}</div>
+      {@render badge?.()}
+    </div>
     {#if description}
       <div class="mt-0.5 text-xs text-muted-foreground">{description}</div>
     {/if}

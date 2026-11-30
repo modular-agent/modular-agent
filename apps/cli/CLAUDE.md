@@ -16,7 +16,8 @@ cargo build -p modular-agent-cli
 cargo run -p modular-agent-cli -- run <patch.json>
 cargo run -p modular-agent-cli -- serve --workspace ../../examples/workspace --listen 127.0.0.1:8080
 
-# Tests (unit + tests/workspace_test.rs, which runs the binary against examples/workspace)
+# Tests (unit + tests/workspace_test.rs, which runs the binary against examples/workspace
+# with MA_CONFIG_DIR set, so the developer's ~/.modular_agent is never read)
 cargo test -p modular-agent-cli
 
 # Configure modules with the ma-config wizard
@@ -29,20 +30,22 @@ docker build -f apps/cli/Dockerfile -t modular-agent .
 ## Usage
 
 ```
-ma [--log-format text|json] serve --workspace <dir> [--listen <addr:port>] [--allowed-host <host>]... [--shutdown-timeout 5s]
-ma [--log-format text|json] run <patch> [--workspace <dir>] [-i <input>] [-o <output>] [--json] [--drain <duration>] [same server options]
+ma [--log-format text|json] [--settings <file-or-json>] serve --workspace <dir> [--listen <addr:port>] [--allowed-host <host>]... [--shutdown-timeout 5s]
+ma [--log-format text|json] [--settings <file-or-json>] run <patch> [--workspace <dir>] [-i <input>] [-o <output>] [--json] [--drain <duration>] [same server options]
 ```
 
 Option tables and examples are in `README.md`.
 
 ## Behavior
 
-- **Startup order** (`host.rs`): logger → `ModularAgent::init` → event-to-log task (subscribed before any patch starts) → workspace (`Workspace::open`, `apply_global_configs`; **every warning but `UnknownModule` is fatal**, unlike the desktop app — a module missing from this build is expected, since builds select different modules, so it is only logged) → `set_current_dir` into the workspace → register `<workspace>/mcp.json`'s MCP tools (skipped when absent; any failure is fatal) → bind `--listen` → subcommand opens/starts patches. Binding before patches start means a port conflict leaves nothing running; a failure after MCP registration calls `shutdown_all_mcp_connections` first, because rmcp kills a dropped child from a spawned task the exiting runtime may never run.
-- **Working directory**: with a workspace, relative paths in patches resolve against it (same rule as the desktop app). `ma run <file>` without `--workspace` keeps the caller's cwd.
+- **Startup order** (`host.rs`): logger → `ModularAgent::init` → event-to-log task (subscribed before any patch starts) → workspace (`Workspace::open` with `user_config_dir()` and the `--settings` value as overrides, then `apply_global_configs`; **every warning but `UnknownModule` is fatal**, whatever source it comes from, unlike the desktop app, and is logged with the file it comes from, or `--settings` — a module missing from this build is expected, since builds select different modules, so it is only logged: at warn for workspace settings and `--settings`, at debug for user settings, which serve every build on the machine) → `set_current_dir` into the workspace (with `--workspace` only) → register `<workspace>/.modular_agent/mcp.json`'s MCP tools (skipped when absent; any failure is fatal) → bind `--listen` → subcommand opens/starts patches. Binding before patches start means a port conflict leaves nothing running; a failure after MCP registration calls `shutdown_all_mcp_connections` first, because rmcp kills a dropped child from a spawned task the exiting runtime may never run.
+- **Workspace**: a directory given with `--workspace` must already contain `.modular_agent/`, otherwise `ma` exits with "... is not a workspace"; the patch argument of `ma run` is then a patch name in `<dir>/.modular_agent/patches/`. `ma run <file>` without `--workspace` treats the current directory as the workspace for settings: the user's `settings.json`, `./.modular_agent/settings.json` and `./.modular_agent/mcp.json` apply if present, and the patch argument stays a file path.
+- **Settings**: user `settings.json` < workspace `settings.json` < `--settings` (global option: a JSON object or the path of a file holding one, never written to a file; `auto_start_patches` in it is an error). `ma` reads `mcp_server` but does not act on it.
+- **Working directory**: with `--workspace`, the cwd moves into the workspace and relative paths in patches resolve against it (same rule as the desktop app). `ma run <file>` without `--workspace` keeps the caller's cwd.
 - **Shutdown** (`Host::shutdown`): `McpServerHandle::stop` (ends SSE sessions, otherwise the graceful shutdown waits on them) → HTTP graceful shutdown → `ma.shutdown(--shutdown-timeout)` → event-to-log task drains what is queued. Signals: SIGTERM/SIGINT on unix, Ctrl+C on Windows.
 - **`serve`**: any auto-start failure stops what started and exits 1 (restarts are the orchestrator's job). `/healthz` is 503 until the patches run.
 - **`run`**: EOF starts shutdown immediately, which can cut off in-flight values; `--drain` keeps forwarding outputs for a while first. `--json` parses each line as JSON (malformed lines are logged and skipped).
-- **Listening**: `/healthz` + `mcp_router` on one axum Router. Beyond loopback, `MA_TOKEN` is required (env only, never a flag) and becomes the MCP bearer token; `--allowed-host` extends rmcp's loopback-only Host check.
+- **Listening**: `/healthz` + `mcp_router` on one axum Router, only with `--listen` (the `mcp_server` settings are the desktop app's). Beyond loopback, `MA_TOKEN` is required (env only, never a flag) and becomes the MCP bearer token; `--allowed-host` extends rmcp's loopback-only Host check.
 
 ## Logging
 
@@ -87,7 +90,7 @@ The CLI uses the `inventory` crate's compile-time registration. Each module crat
 - `src/logging.rs` - env_logger setup and the JSON line format
 - `src/events.rs` - core events → log records
 - `src/modules.rs` - Module crate imports (auto-generated by ma-config)
-- `tests/workspace_test.rs` - runs the binary against a copy of `examples/workspace`
+- `tests/workspace_test.rs` - runs the binary against a copy of `examples/workspace`, with `MA_CONFIG_DIR` set to a directory that does not exist so it never reads the developer's `~/.modular_agent`
 - `Dockerfile` - image build; `ma-config.cloud.toml` - the module selection it applies (committed, unlike `ma-config.toml`)
 - `Cargo.toml` - Dependencies (managed by ma-config)
 - `../../tools/ma-config/` - TUI wizard, shared with the desktop app

@@ -5,9 +5,10 @@
 #   docker build -f apps/cli/Dockerfile -t modular-agent .
 #   docker run -e MA_TOKEN=... -p 8080:8080 -v ./my-workspace:/workspace modular-agent
 #
-# The workspace (settings.json, patches/, data/) is a volume; secrets come in as
-# environment variables referenced from settings.json as ${VAR}. Listening on
-# 0.0.0.0 requires MA_TOKEN, the bearer token for /mcp.
+# The workspace is a volume: .modular_agent/ (settings.json, patches/) inside
+# it, data/ at its root. Secrets come in as environment variables referenced
+# from settings.json as ${VAR}. Listening on 0.0.0.0 requires MA_TOKEN, the
+# bearer token for /mcp.
 
 FROM rust:1-bookworm AS build
 WORKDIR /src

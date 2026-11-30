@@ -11,8 +11,10 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use modular_agent_core::mcp::{register_tools_from_mcp_json, shutdown_all_mcp_connections};
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
-use modular_agent_core::workspace::{Workspace, WorkspaceWarning};
-use modular_agent_core::{CancellationToken, ModularAgent};
+use modular_agent_core::workspace::{
+    OpenOptions, Settings, SettingsSource, WarningKind, Workspace,
+};
+use modular_agent_core::{CONFIG_DIR_NAME, CancellationToken, ModularAgent, user_config_dir};
 use tokio::task::JoinHandle;
 
 use crate::events;
@@ -43,7 +45,8 @@ pub(crate) fn parse_duration(s: &str) -> Result<Duration, String> {
 
 pub(crate) struct Host {
     pub(crate) ma: ModularAgent,
-    pub(crate) workspace: Option<Workspace>,
+    /// The directory given as `--workspace`, or the current directory.
+    pub(crate) workspace: Workspace,
     /// Set once the patches are running; /healthz answers 503 until then.
     ready: Arc<AtomicBool>,
     http: Option<Http>,
@@ -59,12 +62,15 @@ struct Http {
 }
 
 impl Host {
-    /// Initializes the runtime, applies the workspace's global configs,
-    /// registers the workspace's MCP tools and starts listening. No patch
-    /// runs yet, so a failure here leaves nothing to clean up but the MCP
-    /// server processes, which are stopped before returning the error.
+    /// Initializes the runtime, applies the global configs in effect for the
+    /// workspace, registers the workspace's MCP tools and starts listening.
+    /// Without `--workspace` the current directory is the workspace, so the
+    /// user's settings apply to every run. No patch runs yet, so a failure
+    /// here leaves nothing to clean up but the MCP server processes, which
+    /// are stopped before returning the error.
     pub(crate) async fn start(
         workspace: Option<PathBuf>,
+        overrides: Option<Settings>,
         server: &ServerArgs,
         fallback_patches_dir: Option<PathBuf>,
     ) -> Result<Self> {
@@ -73,52 +79,19 @@ impl Host {
         let events_stop = CancellationToken::new();
         let events = events::spawn(&ma, events_stop.clone());
 
-        let workspace = workspace
-            .map(|dir| -> Result<Workspace> {
-                // Absolute first: the working directory moves into it below.
-                let dir = std::path::absolute(&dir)
-                    .with_context(|| format!("Invalid workspace path {}", dir.display()))?;
-                let workspace = Workspace::open(&dir)
-                    .with_context(|| format!("Failed to open workspace {}", dir.display()))?;
-                // A module this build does not link is expected: builds select
-                // different modules (the desktop app's settings carry desktop-only
-                // ones). Anything else is a setting that silently would not work.
-                let (unknown_modules, errors): (Vec<_>, Vec<_>) = workspace
-                    .apply_global_configs(&ma)
-                    .into_iter()
-                    .partition(|w| matches!(w, WorkspaceWarning::UnknownModule { .. }));
-                for warning in &unknown_modules {
-                    log::warn!("Workspace settings: {warning} (not in this build; skipped)");
-                }
-                if !errors.is_empty() {
-                    for error in &errors {
-                        log::error!("Workspace settings: {error}");
-                    }
-                    bail!(
-                        "{} setting(s) in {} cannot be applied",
-                        errors.len(),
-                        dir.join("settings.json").display()
-                    );
-                }
-                // Relative paths in patches (e.g. data/...) resolve against the
-                // workspace, as they do in the desktop app.
-                std::env::set_current_dir(&dir)
-                    .with_context(|| format!("Failed to enter workspace {}", dir.display()))?;
-                Ok(workspace)
-            })
-            .transpose()?;
+        let explicit = workspace.is_some();
+        let workspace = open_workspace(&ma, workspace, overrides)?;
 
         let ready = Arc::new(AtomicBool::new(false));
         let http = async {
-            if let Some(workspace) = &workspace {
-                register_mcp_tools(workspace).await?;
-            }
+            register_mcp_tools(&workspace).await?;
             match server.listen {
                 Some(addr) => {
-                    let patches_dir = workspace
-                        .as_ref()
-                        .map(Workspace::patches_dir)
-                        .or(fallback_patches_dir);
+                    let patches_dir = if explicit {
+                        Some(workspace.patches_dir())
+                    } else {
+                        fallback_patches_dir
+                    };
                     Ok(Some(
                         listen(&ma, addr, server, patches_dir, ready.clone()).await?,
                     ))
@@ -173,10 +146,79 @@ impl Host {
     }
 }
 
+/// Opens `dir` (default: the current directory) and applies its global
+/// configs. A directory named with `--workspace` becomes the working
+/// directory and must already be a workspace.
+fn open_workspace(
+    ma: &ModularAgent,
+    dir: Option<PathBuf>,
+    overrides: Option<Settings>,
+) -> Result<Workspace> {
+    let explicit = dir.is_some();
+    let dir = match dir {
+        // Absolute first: the working directory moves into it below.
+        Some(dir) => std::path::absolute(&dir)
+            .with_context(|| format!("Invalid workspace path {}", dir.display()))?,
+        None => std::env::current_dir().context("Failed to get the current directory")?,
+    };
+    let options = OpenOptions {
+        config_dir: user_config_dir(),
+        overrides,
+    };
+    let workspace = Workspace::open(&dir, options)
+        .with_context(|| format!("Failed to open workspace {}", dir.display()))?;
+    // A mistyped path would otherwise serve an empty workspace without a word.
+    if explicit && !workspace.config_dir().is_dir() {
+        bail!(
+            "{} is not a workspace: it has no {CONFIG_DIR_NAME} directory",
+            dir.display()
+        );
+    }
+    apply_global_configs(ma, &workspace)?;
+    if explicit {
+        // Relative paths in patches (e.g. data/...) resolve against the
+        // workspace, as they do in the desktop app.
+        std::env::set_current_dir(&dir)
+            .with_context(|| format!("Failed to enter workspace {}", dir.display()))?;
+    }
+    Ok(workspace)
+}
+
+/// A module this build does not link is expected: builds select different
+/// modules (the desktop app's settings carry desktop-only ones). Anything
+/// else is a setting that silently would not work, so it stops the start.
+fn apply_global_configs(ma: &ModularAgent, workspace: &Workspace) -> Result<()> {
+    let mut errors = 0;
+    for warning in workspace.apply_global_configs(ma) {
+        let origin = match workspace.settings_path(warning.source) {
+            Some(path) => path.display().to_string(),
+            None => warning.source.to_string(),
+        };
+        match warning.kind {
+            // The user's settings serve every build on the machine, so there
+            // it is the normal case rather than something to look into.
+            WarningKind::UnknownModule { .. } if warning.source == SettingsSource::User => {
+                log::debug!("{origin}: {} (not in this build; skipped)", warning.kind);
+            }
+            WarningKind::UnknownModule { .. } => {
+                log::warn!("{origin}: {} (not in this build; skipped)", warning.kind);
+            }
+            _ => {
+                log::error!("{origin}: {}", warning.kind);
+                errors += 1;
+            }
+        }
+    }
+    if errors > 0 {
+        bail!("{errors} setting(s) cannot be applied");
+    }
+    Ok(())
+}
+
 /// Registers the tools of the MCP servers in the workspace's `mcp.json`, if
 /// it has one.
 async fn register_mcp_tools(workspace: &Workspace) -> Result<()> {
-    let path = workspace.dir().join("mcp.json");
+    let path = workspace.mcp_json_path();
     if !path.exists() {
         return Ok(());
     }

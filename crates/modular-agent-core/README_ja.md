@@ -241,12 +241,22 @@ ma serve --workspace ./my-workspace --listen 127.0.0.1:8080
 
 ## ワークスペース
 
-`workspace` feature を有効にすると、ホストは `settings.json`（グローバル config と自動起動するパッチ）と `patches/` を持つディレクトリからパッチを動かせます。デスクトップアプリと `ma serve` の両方がこれを使うので、エディタで組んだワークスペースをそのままサーバーとして動かせます。
+`workspace` feature を有効にすると、ホストはワークスペースからパッチを動かせます。ワークスペースは `.modular_agent/` を持つ任意のディレクトリで、その中に `settings.json`（グローバル config、内蔵 MCP サーバーの設定、自動起動するパッチ）と `patches/` を置きます。設定は階層になっています: ユーザーの `~/.modular_agent/settings.json` がすべてのワークスペースの土台になり、ワークスペース自身の `settings.json` がそれをキー単位で上書きし、ホストがコマンドラインから受け取った設定がその両方を上書きします。デスクトップアプリと `ma serve` の両方がこれを使うので、エディタで組んだワークスペースをそのままサーバーとして動かせます。
 
 ```rust
-use modular_agent_core::workspace::Workspace;
+use modular_agent_core::user_config_dir;
+use modular_agent_core::workspace::{OpenOptions, Workspace};
 
-let ws = Workspace::open("./my-workspace")?;
+let ws = Workspace::open(
+    "./my-workspace",
+    OpenOptions {
+        // ユーザーの設定ディレクトリ: `$MA_CONFIG_DIR`、なければ `~/.modular_agent`。
+        // `None` ならユーザー設定なしでワークスペースを開く。
+        config_dir: user_config_dir(),
+        // コマンドラインからの設定（`Settings::from_arg`）。なければ None。
+        overrides: None,
+    },
+)?;
 // グローバル config の値の `${VAR}` はここで環境変数から展開される。適用できない
 // 項目（未知のモジュールやキー、未定義の変数）は警告として返り、扱いはホストが決める。
 for warning in ws.apply_global_configs(&ma) {
@@ -268,7 +278,7 @@ for (name, err) in ws.auto_start(&ma).await {
 | `mcp`             | 有効       | Model Context Protocol 連携                           |
 | `mcp-http-client` | 無効       | リモート MCP サーバー用 streamable HTTP クライアント  |
 | `mcp-server`      | 無効       | 内蔵 MCP サーバー（`file` を含む）                    |
-| `workspace`       | 無効       | ワークスペースのディレクトリ: settings.json と patches/（`file` を含む） |
+| `workspace`       | 無効       | ワークスペースのディレクトリ: `.modular_agent/` 内の階層化された settings.json と patches/（`file` を含む） |
 | `test-utils`      | 無効       | テストユーティリティ                                  |
 
 ## 外部エージェントによる編集（MCP サーバー）

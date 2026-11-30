@@ -37,7 +37,12 @@ cargo run --example cli -- <patch.json> [-i input] [-o output] # Run CLI example
 
 6. **Patches** (`patch.rs`, `spec.rs`): Collections of modules and their connections defined in JSON format. `validate_patch_name` (`patch.rs`) is the one rule for patch names used as paths; the MCP server, the workspace and the desktop app all call it.
 
-7. **Workspace** (`workspace.rs`, feature `workspace`): the directory a host runs patches from — `settings.json` (`modules` global configs, `auto_start_patches`; unknown top-level keys are an error) and `patches/`. `patch_file` maps a name to `patches/<a>/<b>.json` (`.json` appended, never substituted). `${VAR}` is expanded only in `apply_global_configs`, never on `save`, so secrets are not written back; anything that cannot be applied comes back as a `WorkspaceWarning` and the host decides (`ma` refuses to start except on `UnknownModule`, which it only logs; the desktop logs and continues). Hosts make the workspace their working directory, so relative paths in patches resolve against it.
+7. **Workspace** (`workspace.rs`, feature `workspace`): any directory with a `.modular_agent/`, which holds `settings.json`, `patches/` and, optionally, `mcp.json` and the llm crate's `models.json`. Settings are layered, lowest precedence first: the user's `settings.json` (in `user_config_dir()`: `$MA_CONFIG_DIR`, else `~/.modular_agent`), the workspace's, and the command line's (`--settings`, parsed by `Settings::from_arg`).
+   - `Workspace::open(dir, OpenOptions { config_dir, overrides })`: hosts pass `user_config_dir()` as `config_dir` (`None` opens without user settings) and the `--settings` value as `overrides`. The home directory is a workspace like any other; its `.modular_agent/` is the user's config directory, so there the two files are one source, `SettingsSource::User` — `own_source()` tells which source this workspace's own `settings.json` is.
+   - Every source has the same schema, `Settings` (unknown top-level keys are an error): `modules` (global configs; a higher source overrides a lower one per module and key, the value replaced whole), `mcp_server` (`McpServerSettings` for the host's built-in MCP server, overridden field by field; `mcp_server()` returns the merged result) and `auto_start_patches` (read only from the workspace's own `settings.json`, since the names refer to the `patches/` next to it; an error in `--settings`).
+   - Reading: `sources()`, `settings(source)`, `settings_path(source)`, `auto_start_patches()`, `patches_dir()`, `mcp_json_path()`, `config_dir()`. Writing: `settings_mut(source)`, `set_module_config(source, def, key, value)` (`None` removes the key), `auto_start_patches_mut()`, then `save(source)`, which creates the directory on first save; the command line cannot be saved.
+   - `apply_global_configs` rebuilds every definition's global configs from the defaults plus the effective settings each time, so a key removed from the settings gets its default back. `${VAR}` is expanded only there and only in the winning value, never on `save`, so secrets are not written back and an unset variable in an overridden value is not an error. Anything that cannot be applied comes back as a `WorkspaceWarning { source, kind: WarningKind }` and the host decides (`ma` refuses to start except on `UnknownModule`, which it only logs; the desktop logs and continues).
+   - `patch_file` maps a name to `patches/<a>/<b>.json` (`.json` appended, never substituted). Hosts make the workspace their working directory, so relative paths in patches resolve against it.
 
 8. **Log records** (`ModularAgentEvent::ModuleLog`): modules emit them with `ModuleOutput::emit_log(ModuleLogLevel, message)` (the std Log node does); each host writes them to its own logger under the `modular_agent::patch` target. `ModuleLogLevel` is core's own type so core stays independent of `log` / `tracing`.
 
@@ -98,7 +103,7 @@ ma.shutdown(Duration::from_secs(5)).await?;
 - `llm`: LLM integration with Message/ToolCall types
 - `mcp`: Model Context Protocol integration
 - `test-utils`: Testing utilities
-- `workspace`: Workspace directory (`settings.json` + `patches/`) shared by the desktop app and `ma` (implies `file`)
+- `workspace`: Workspace directory (`.modular_agent/` with layered `settings.json` + `patches/`) shared by the desktop app and `ma` (implies `file`)
 
 Default features: `["file", "image", "llm", "mcp"]`
 
@@ -113,7 +118,8 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `tool.rs` | Tool trait and registry for LLM tool calling |
 | `mcp.rs` | MCP server connections with pooling |
 | `mcp_server.rs` | Built-in MCP server: `mcp_router` returns an axum Router for `/mcp`; the host binds and serves it, and must call `McpServerHandle::stop` before its graceful shutdown (open SSE streams otherwise keep it waiting) |
-| `workspace.rs` | `Workspace`: settings.json, patch paths, global configs, auto-start |
+| `workspace.rs` | `Workspace`: layered settings.json (user / workspace / command line), patch paths, global configs, auto-start |
+| `env.rs` | `user_config_dir`, `CONFIG_DIR_NAME` (`.modular_agent`), `CONFIG_DIR_ENV` (`MA_CONFIG_DIR`) and `expand_vars` (`${VAR}`); exported from the crate root without a feature gate, and used by the llm crate for `models.json` |
 | `modular-agent-macros/src/lib.rs` | `#[modular_agent]` procedural macro |
 | `examples/cli.rs` | CLI example for running patches with stdin/stdout |
 

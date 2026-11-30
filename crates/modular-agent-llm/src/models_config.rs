@@ -25,10 +25,11 @@
 //! }
 //! ```
 //!
-//! Two files are read: `~/.modular_agent/models.json` and `models.json` in
-//! the working directory (the workspace, for both the desktop app and
-//! `ma --workspace`). A provider defined in the second replaces the one with
-//! the same ID in the first. They are read once, on first use; edits take
+//! Two files are read: the user's `~/.modular_agent/models.json`
+//! (`MA_CONFIG_DIR` moves that directory) and `.modular_agent/models.json` in
+//! the working directory (the workspace, for both the desktop app and `ma`).
+//! A provider defined in the second replaces the one with the same ID in the
+//! first. They are read once, on first use; edits take
 //! effect after a restart. If either file is invalid, every model lookup
 //! fails, rather than silently falling back to the default endpoints.
 //! Comments and trailing commas are accepted (JSONC), so the template
@@ -38,10 +39,10 @@
 //! no implicit fallback to `OPENAI_API_KEY` and the like.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use modular_agent_core::{Error, Result};
+use modular_agent_core::{CONFIG_DIR_NAME, Error, Result, user_config_dir};
 use serde::Deserialize;
 
 use crate::capabilities::{ModelCostRates, ThinkingLevel};
@@ -50,7 +51,6 @@ use crate::provider::{
 };
 
 const MODELS_FILE: &str = "models.json";
-const GLOBAL_DIR: &str = ".modular_agent";
 
 const BUILTIN_PROVIDERS: [(&str, ProviderKind); 3] = [
     ("openai", ProviderKind::OpenAI),
@@ -440,15 +440,16 @@ fn load(paths: &[PathBuf]) -> std::result::Result<Arc<ModelsConfig>, String> {
     Ok(Arc::new(ModelsConfig::new(providers)))
 }
 
-/// `~/.modular_agent/models.json`, then `models.json` in the working
-/// directory unless that is the same file.
+/// The user's `models.json`, then the workspace's (`.modular_agent/` in the
+/// working directory) unless that is the same file, as it is in the home
+/// directory.
 #[cfg_attr(test, allow(dead_code))]
 fn default_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    if let Some(home) = std::env::home_dir() {
-        paths.push(home.join(GLOBAL_DIR).join(MODELS_FILE));
+    if let Some(dir) = user_config_dir() {
+        paths.push(dir.join(MODELS_FILE));
     }
-    if let Ok(local) = std::path::absolute(MODELS_FILE)
+    if let Ok(local) = std::path::absolute(Path::new(CONFIG_DIR_NAME).join(MODELS_FILE))
         && !paths.contains(&local)
     {
         paths.push(local);

@@ -8,8 +8,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use modular_agent_core::mcp::register_tools_from_mcp_json;
-use modular_agent_core::workspace::{Workspace, patch_file};
-use modular_agent_core::{ModularAgent, PatchSpec, validate_patch_name};
+use modular_agent_core::workspace::{Settings, Workspace, patch_file};
+use modular_agent_core::{CONFIG_DIR_NAME, ModularAgent, PatchSpec, validate_patch_name};
 
 use tauri_plugin_modular_agent::ModularAgentExt;
 
@@ -17,7 +17,6 @@ use crate::modular_agent_desktop::{
     observer::start_modular_agent_observer, settings::save_workspace,
 };
 
-static MODULAR_AGENT_PATH: &str = ".modular_agent";
 static MODULAR_AGENT_PATCHES_PATH: &str = "patches";
 
 const EMIT_PATCH_LIST_CHANGED: &str = "ma:patch_list_changed";
@@ -454,16 +453,15 @@ pub async fn ready(app: &AppHandle) -> Result<()> {
     let ma = &asapp.ma;
     start_modular_agent_observer(ma, app.clone());
 
-    start_mcp_services().await?;
+    start_mcp_services(app).await?;
 
     run_auto_start_patches(app).await;
 
     Ok(())
 }
 
-async fn start_mcp_services() -> Result<()> {
-    let modular_agent_dir = modular_agent_dir()?;
-    let mcp_path = modular_agent_dir.join("mcp.json");
+async fn start_mcp_services(app: &AppHandle) -> Result<()> {
+    let mcp_path = app.state::<Mutex<Workspace>>().lock().mcp_json_path();
     if !mcp_path.exists() {
         return Ok(());
     }
@@ -491,6 +489,8 @@ struct WorkspaceDir {
     dir: PathBuf,
     /// Named with `--workspace` rather than being the default.
     explicit: bool,
+    /// The value of `--settings`.
+    overrides: Option<Settings>,
 }
 
 static WORKSPACE_DIR: OnceLock<WorkspaceDir> = OnceLock::new();
@@ -508,9 +508,19 @@ pub(crate) fn init_workspace_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `--workspace <dir>` if given, otherwise `~/.modular_agent`.
+/// `--workspace <dir>` if given, otherwise the home directory: its
+/// `.modular_agent` is the user's config directory, so the user's settings
+/// and patches are what the app opens by default.
 fn resolve_workspace_dir(args: impl IntoIterator<Item = OsString>) -> Result<WorkspaceDir> {
-    if let Some(dir) = workspace_arg(args)? {
+    let args: Vec<OsString> = args.into_iter().collect();
+    let overrides = match option_value(&args, "--settings")? {
+        Some(value) => {
+            let value = value.to_str().context("--settings is not valid UTF-8")?;
+            Some(Settings::from_arg(value)?)
+        }
+        None => None,
+    };
+    if let Some(dir) = option_value(&args, "--workspace")? {
         // Made absolute now: the app changes its working directory to the
         // workspace later, and a relative path means relative to where the
         // app was launched.
@@ -519,36 +529,46 @@ fn resolve_workspace_dir(args: impl IntoIterator<Item = OsString>) -> Result<Wor
         return Ok(WorkspaceDir {
             dir,
             explicit: true,
+            overrides,
         });
     }
-    let home_dir = dirs::home_dir().with_context(|| "Failed to get home directory")?;
+    // The same call core's `user_config_dir` makes, so the two agree on
+    // where home is.
+    let dir = std::env::home_dir().context("Failed to get home directory")?;
     Ok(WorkspaceDir {
-        dir: home_dir.join(MODULAR_AGENT_PATH),
+        dir,
         explicit: false,
+        overrides,
     })
 }
 
-/// The value of `--workspace <dir>` or `--workspace=<dir>`. Other arguments
-/// are not ours to judge (the OS and Tauri add their own), so they are skipped.
-fn workspace_arg(args: impl IntoIterator<Item = OsString>) -> Result<Option<PathBuf>> {
-    let mut args = args.into_iter();
+/// The value of `<name> <value>` or `<name>=<value>`. Other arguments are not
+/// ours to judge (the OS and Tauri add their own), so they are skipped.
+fn option_value(args: &[OsString], name: &str) -> Result<Option<PathBuf>> {
+    let prefix = format!("{name}=");
+    let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let value = if arg == "--workspace" {
-            args.next()
-        } else if let Some(value) = arg.to_str().and_then(|a| a.strip_prefix("--workspace=")) {
+        let value = if arg.to_str() == Some(name) {
+            args.next().cloned()
+        } else if let Some(value) = arg.to_str().and_then(|a| a.strip_prefix(&prefix)) {
             Some(value.into())
         } else {
             continue;
         };
         return match value {
             Some(value) if !value.is_empty() => Ok(Some(value.into())),
-            _ => bail!("--workspace needs a directory"),
+            _ => bail!("{name} needs a value"),
         };
     }
     Ok(None)
 }
 
-pub(crate) fn modular_agent_dir() -> Result<PathBuf> {
+/// The settings given as `--settings`, which override every settings.json.
+pub(crate) fn launch_settings() -> Option<Settings> {
+    WORKSPACE_DIR.get()?.overrides.clone()
+}
+
+pub(crate) fn workspace_dir() -> Result<PathBuf> {
     let workspace = WORKSPACE_DIR
         .get()
         .with_context(|| "The workspace directory is not set")?;
@@ -581,9 +601,9 @@ pub fn get_workspace_cmd() -> Option<String> {
 }
 
 pub(crate) fn patches_dir() -> Result<PathBuf> {
-    let modular_agent_dir = modular_agent_dir()?;
-    let patches_dir = modular_agent_dir.join(MODULAR_AGENT_PATCHES_PATH);
-    Ok(patches_dir)
+    Ok(workspace_dir()?
+        .join(CONFIG_DIR_NAME)
+        .join(MODULAR_AGENT_PATCHES_PATH))
 }
 
 // Get the file path for an patch based on its name.
@@ -692,7 +712,7 @@ fn update_auto_start_patches(app: &AppHandle, old_name: &str, new_name: &str) {
     let workspace = app.state::<Mutex<Workspace>>();
     let mut workspace = workspace.lock();
     let mut changed = false;
-    for entry in workspace.settings.auto_start_patches.iter_mut() {
+    for entry in workspace.auto_start_patches_mut().iter_mut() {
         if entry == old_name {
             *entry = new_name.to_string();
             changed = true;
@@ -709,7 +729,7 @@ fn update_auto_start_patches_prefix(app: &AppHandle, old_prefix: &str, new_prefi
     let workspace = app.state::<Mutex<Workspace>>();
     let mut workspace = workspace.lock();
     let mut changed = false;
-    for entry in workspace.settings.auto_start_patches.iter_mut() {
+    for entry in workspace.auto_start_patches_mut().iter_mut() {
         if entry.starts_with(old_prefix) {
             *entry = format!("{}{}", new_prefix, &entry[old_prefix.len()..]);
             changed = true;
@@ -725,12 +745,10 @@ fn update_auto_start_patches_prefix(app: &AppHandle, old_prefix: &str, new_prefi
 fn remove_auto_start_patches(app: &AppHandle, is_removed: impl Fn(&str) -> bool) {
     let workspace = app.state::<Mutex<Workspace>>();
     let mut workspace = workspace.lock();
-    let before = workspace.settings.auto_start_patches.len();
-    workspace
-        .settings
-        .auto_start_patches
-        .retain(|e| !is_removed(e));
-    let changed = workspace.settings.auto_start_patches.len() != before;
+    let entries = workspace.auto_start_patches_mut();
+    let before = entries.len();
+    entries.retain(|e| !is_removed(e));
+    let changed = entries.len() != before;
     drop(workspace);
     if changed {
         save_workspace(app);
@@ -981,14 +999,14 @@ pub async fn open_patch_cmd(
 #[tauri::command]
 pub fn get_auto_start_patches_cmd(app: AppHandle) -> Vec<String> {
     let workspace = app.state::<Mutex<Workspace>>();
-    workspace.lock().settings.auto_start_patches.clone()
+    workspace.lock().auto_start_patches().to_vec()
 }
 
 #[tauri::command]
 pub fn set_patch_auto_start_cmd(app: AppHandle, name: String, enabled: bool) -> Result<(), String> {
     let workspace = app.state::<Mutex<Workspace>>();
     let mut workspace = workspace.lock();
-    let entries = &mut workspace.settings.auto_start_patches;
+    let entries = workspace.auto_start_patches_mut();
     let listed = entries.contains(&name);
     if enabled && !listed {
         entries.push(name);
@@ -997,7 +1015,9 @@ pub fn set_patch_auto_start_cmd(app: AppHandle, name: String, enabled: bool) -> 
     } else {
         return Ok(());
     }
-    workspace.save().map_err(|e| e.to_string())
+    workspace
+        .save(workspace.own_source())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1009,26 +1029,35 @@ mod tests {
     }
 
     #[test]
-    fn workspace_arg_takes_both_spellings() {
+    fn option_value_takes_both_spellings() {
         let dir = Some(PathBuf::from("ws"));
-        assert_eq!(workspace_arg(args(&["--workspace", "ws"])).unwrap(), dir);
-        assert_eq!(workspace_arg(args(&["--workspace=ws"])).unwrap(), dir);
-        assert_eq!(
-            workspace_arg(args(&["--other", "--workspace", "ws", "x"])).unwrap(),
-            dir
-        );
+        let value = |list: &[&str]| option_value(&args(list), "--workspace").unwrap();
+        assert_eq!(value(&["--workspace", "ws"]), dir);
+        assert_eq!(value(&["--workspace=ws"]), dir);
+        assert_eq!(value(&["--other", "--workspace", "ws", "x"]), dir);
     }
 
     #[test]
-    fn workspace_arg_is_optional() {
-        assert_eq!(workspace_arg(args(&[])).unwrap(), None);
-        assert_eq!(workspace_arg(args(&["--other", "ws"])).unwrap(), None);
+    fn option_value_is_optional() {
+        let value = |list: &[&str]| option_value(&args(list), "--workspace").unwrap();
+        assert_eq!(value(&[]), None);
+        assert_eq!(value(&["--other", "ws"]), None);
+        assert_eq!(value(&["--workspaces", "ws"]), None);
     }
 
     #[test]
-    fn workspace_arg_needs_a_value() {
-        assert!(workspace_arg(args(&["--workspace"])).is_err());
-        assert!(workspace_arg(args(&["--workspace="])).is_err());
+    fn option_value_needs_a_value() {
+        assert!(option_value(&args(&["--workspace"]), "--workspace").is_err());
+        assert!(option_value(&args(&["--workspace="]), "--workspace").is_err());
+    }
+
+    #[test]
+    fn settings_option_is_parsed_at_launch() {
+        let workspace =
+            resolve_workspace_dir(args(&["--settings", r#"{"mcp_server":{"port":8766}}"#]))
+                .unwrap();
+        assert_eq!(workspace.overrides.unwrap().mcp_server.port, Some(8766));
+        assert!(resolve_workspace_dir(args(&["--settings", r#"{"nope":1}"#])).is_err());
     }
 
     #[test]
@@ -1039,9 +1068,9 @@ mod tests {
     }
 
     #[test]
-    fn default_workspace_is_in_home() {
+    fn default_workspace_is_home() {
         let workspace = resolve_workspace_dir(args(&[])).unwrap();
         assert!(!workspace.explicit);
-        assert!(workspace.dir.ends_with(MODULAR_AGENT_PATH));
+        assert_eq!(workspace.dir, std::env::home_dir().unwrap());
     }
 }

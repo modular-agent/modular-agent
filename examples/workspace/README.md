@@ -5,9 +5,10 @@ no external services, no secrets. `apps/cli/tests/workspace_test.rs` runs it
 as an integration test.
 
 ```text
-settings.json   # auto-starts all five patches
-patches/        # one file per patch; a "/" in a patch name is a subfolder
-data/           # created by the journal patch
+.modular_agent/
+  settings.json   # auto-starts all five patches
+  patches/        # one file per patch; a "/" in a patch name is a subfolder
+data/             # created by the journal patch
 ```
 
 | Patch | Wiring | Shows |

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use modular_agent_core::workspace::Settings;
 use modular_agent_core::{ModularAgentEvent, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -14,7 +15,7 @@ pub(crate) struct RunArgs {
     /// Patch name in the workspace with --workspace, otherwise a patch file path
     patch: String,
 
-    /// Workspace whose global configs apply (its auto-start list is not used)
+    /// Workspace to run the patch in, instead of the current directory (its auto-start list is not used)
     #[arg(long, value_name = "DIR")]
     workspace: Option<PathBuf>,
 
@@ -38,7 +39,7 @@ pub(crate) struct RunArgs {
     server: ServerArgs,
 }
 
-pub(crate) async fn run(args: RunArgs) -> Result<()> {
+pub(crate) async fn run(args: RunArgs, overrides: Option<Settings>) -> Result<()> {
     // Without a workspace, MCP's save_patch writes next to the patch file.
     let fallback_patches_dir =
         args.workspace
@@ -47,7 +48,13 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
                 Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
                 _ => PathBuf::from("."),
             });
-    let host = Host::start(args.workspace.clone(), &args.server, fallback_patches_dir).await?;
+    let host = Host::start(
+        args.workspace.clone(),
+        overrides,
+        &args.server,
+        fallback_patches_dir,
+    )
+    .await?;
 
     // Subscribe before starting the patch so no output is missed.
     let output_channel = args.output.clone();
@@ -59,8 +66,8 @@ pub(crate) async fn run(args: RunArgs) -> Result<()> {
         });
 
     let started = async {
-        let patch_id = match &host.workspace {
-            Some(workspace) => workspace.open_patch(&host.ma, &args.patch).await?,
+        let patch_id = match &args.workspace {
+            Some(_) => host.workspace.open_patch(&host.ma, &args.patch).await?,
             None => host
                 .ma
                 .open_patch_from_file(&args.patch, None)

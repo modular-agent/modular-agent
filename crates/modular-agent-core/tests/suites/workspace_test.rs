@@ -1,23 +1,24 @@
 extern crate modular_agent_core as ma;
 
-use ma::workspace::Workspace;
+use ma::workspace::{OpenOptions, Workspace};
 use ma::{Error, ModularAgent};
 
 #[tokio::test]
 async fn test_auto_start_and_open_patch() {
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("patches").join("folder");
+    let config_dir = dir.path().join(".modular_agent");
+    let folder = config_dir.join("patches").join("folder");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::copy("tests/patches/Core_External1.json", folder.join("p1.json")).unwrap();
     std::fs::write(
-        dir.path().join("settings.json"),
+        config_dir.join("settings.json"),
         r#"{ "auto_start_patches": ["folder/p1", "missing"] }"#,
     )
     .unwrap();
 
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
-    let ws = Workspace::open(dir.path()).unwrap();
+    let ws = Workspace::open(dir.path(), OpenOptions::default()).unwrap();
 
     let failures = ws.auto_start(&ma).await;
     assert_eq!(failures.len(), 1);

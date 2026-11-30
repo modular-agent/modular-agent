@@ -9,6 +9,21 @@ use std::time::{Duration, Instant};
 
 const MA: &str = env!("CARGO_BIN_EXE_ma");
 
+/// `ma` with no user settings: the tests must not pick up the developer's
+/// `~/.modular_agent`. The directory is never created.
+fn ma() -> Command {
+    let mut command = Command::new(MA);
+    command.env(
+        "MA_CONFIG_DIR",
+        std::env::temp_dir().join("ma-test-no-user-config"),
+    );
+    command
+}
+
+fn settings_path(workspace: &Path) -> std::path::PathBuf {
+    workspace.join(".modular_agent").join("settings.json")
+}
+
 /// A fresh copy of examples/workspace, so writes (data/) stay out of the repo.
 fn example_workspace() -> tempfile::TempDir {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/workspace");
@@ -33,10 +48,16 @@ fn copy_dir(src: &Path, dst: &Path) {
 /// `ma run` with `input` on stdin. `--drain` keeps the outputs of the last
 /// lines from being cut off by the shutdown that EOF starts.
 fn run(workspace: &Path, args: &[&str], input: &str) -> Output {
-    let mut child = Command::new(MA)
-        .args(["run", "--drain", "1s", "--workspace"])
-        .arg(workspace)
-        .args(args)
+    run_with(
+        ma().args(["run", "--drain", "1s", "--workspace"])
+            .arg(workspace)
+            .args(args),
+        input,
+    )
+}
+
+fn run_with(command: &mut Command, input: &str) -> Output {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -109,7 +130,7 @@ fn run_journal_writes_under_the_workspace() {
 fn unknown_module_is_only_a_warning() {
     let ws = example_workspace();
     std::fs::write(
-        ws.path().join("settings.json"),
+        settings_path(ws.path()),
         r#"{ "modules": { "modular_agent_not_linked::Module": { "key": "value" } } }"#,
     )
     .unwrap();
@@ -117,6 +138,108 @@ fn unknown_module_is_only_a_warning() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "echo: hi\n");
     assert!(text(&out.stderr).contains("modular_agent_not_linked::Module"));
+}
+
+/// The user's settings.json is read for every run, with or without
+/// `--workspace`, and names itself in the log.
+#[test]
+fn user_settings_are_read() {
+    let ws = example_workspace();
+    let user = tempfile::tempdir().unwrap();
+    let user_settings = user.path().join("settings.json");
+    std::fs::write(
+        &user_settings,
+        r#"{ "modules": { "modular_agent_not_linked::Module": { "key": "value" } } }"#,
+    )
+    .unwrap();
+    let expected = format!(
+        "{}: unknown module definition \"modular_agent_not_linked::Module\"",
+        user_settings.display()
+    );
+
+    let in_workspace = run_with(
+        ma().env("MA_CONFIG_DIR", user.path())
+            .env("RUST_LOG", "debug")
+            .args(["run", "--drain", "1s", "--workspace"])
+            .arg(ws.path())
+            .arg("echo"),
+        "hi\n",
+    );
+    let stderr = text(&in_workspace.stderr);
+    assert!(in_workspace.status.success(), "{stderr}");
+    assert_eq!(text(&in_workspace.stdout), "echo: hi\n");
+    assert!(stderr.contains(&expected), "{stderr}");
+
+    // A patch file, run from a directory that is no workspace.
+    let patch = ws.path().join(".modular_agent/patches/echo.json");
+    let by_path = run_with(
+        ma().env("MA_CONFIG_DIR", user.path())
+            .env("RUST_LOG", "debug")
+            .current_dir(user.path())
+            .args(["run", "--drain", "1s"])
+            .arg(&patch),
+        "hi\n",
+    );
+    let stderr = text(&by_path.stderr);
+    assert!(by_path.status.success(), "{stderr}");
+    assert_eq!(text(&by_path.stdout), "echo: hi\n");
+    assert!(stderr.contains(&expected), "{stderr}");
+}
+
+/// `--settings` is read as one more source, above the files.
+#[test]
+fn settings_option_is_a_source() {
+    let ws = example_workspace();
+    let out = run_with(
+        ma().args([
+            "--settings",
+            r#"{ "modules": { "modular_agent_not_linked::Module": { "key": "value" } } }"#,
+            "run",
+            "--drain",
+            "1s",
+            "--workspace",
+        ])
+        .arg(ws.path())
+        .arg("echo"),
+        "hi\n",
+    );
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("--settings: unknown module definition"),
+        "{stderr}"
+    );
+
+    let bad = run_with(
+        ma().args(["--settings", r#"{ "nope": 1 }"#, "run", "--workspace"])
+            .arg(ws.path())
+            .arg("echo"),
+        "",
+    );
+    assert!(!bad.status.success());
+    assert!(
+        text(&bad.stderr).contains("--settings"),
+        "{}",
+        text(&bad.stderr)
+    );
+}
+
+/// A directory without .modular_agent is a mistyped path, not an empty
+/// workspace to serve.
+#[test]
+fn serve_rejects_a_directory_that_is_not_a_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = ma()
+        .args(["serve", "--workspace"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("is not a workspace"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 /// Kills the server if a test fails before stopping it.
@@ -132,19 +255,18 @@ impl Drop for Server {
 fn serve_runs_the_workspace() {
     let ws = example_workspace();
     let mut server = Server(
-        Command::new(MA)
-            .args([
-                "--log-format",
-                "json",
-                "serve",
-                "--listen",
-                "127.0.0.1:0",
-                "--workspace",
-            ])
-            .arg(ws.path())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
+        ma().args([
+            "--log-format",
+            "json",
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--workspace",
+        ])
+        .arg(ws.path())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap(),
     );
     let lines = log_lines(server.0.stderr.take().unwrap());
 
@@ -176,7 +298,8 @@ fn serve_runs_the_workspace() {
     }
 }
 
-/// A workspace's mcp.json registers its servers' tools under API-safe names.
+/// A workspace's .modular_agent/mcp.json registers its servers' tools under
+/// API-safe names.
 /// Another `ma serve` stands in as the MCP server, so no external runtime is
 /// needed.
 #[test]
@@ -185,19 +308,18 @@ fn run_registers_workspace_mcp_tools() {
     // Bound for its Drop, which kills the upstream server.
     let (_upstream, addr) = {
         let mut server = Server(
-            Command::new(MA)
-                .args([
-                    "--log-format",
-                    "json",
-                    "serve",
-                    "--listen",
-                    "127.0.0.1:0",
-                    "--workspace",
-                ])
-                .arg(upstream_ws.path())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
+            ma().args([
+                "--log-format",
+                "json",
+                "serve",
+                "--listen",
+                "127.0.0.1:0",
+                "--workspace",
+            ])
+            .arg(upstream_ws.path())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
         );
         let lines = log_lines(server.0.stderr.take().unwrap());
         let addr = wait_for(&lines, |l| {
@@ -211,7 +333,7 @@ fn run_registers_workspace_mcp_tools() {
 
     let ws = example_workspace();
     std::fs::write(
-        ws.path().join("mcp.json"),
+        ws.path().join(".modular_agent/mcp.json"),
         serde_json::json!({ "mcpServers": { "ma.up": { "url": format!("http://{addr}/mcp") } } })
             .to_string(),
     )
@@ -229,7 +351,7 @@ fn run_registers_workspace_mcp_tools() {
 #[test]
 fn run_fails_on_broken_mcp_json() {
     let ws = example_workspace();
-    std::fs::write(ws.path().join("mcp.json"), "{").unwrap();
+    std::fs::write(ws.path().join(".modular_agent/mcp.json"), "{").unwrap();
     let out = run(ws.path(), &["echo"], "hi\n");
     assert!(!out.status.success());
     assert!(

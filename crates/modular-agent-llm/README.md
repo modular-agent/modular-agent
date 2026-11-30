@@ -35,9 +35,11 @@ A provider prefix is required. Only the first `/` separates it, so
 Endpoints, API keys and per-model limits are configured in `models.json`, in
 the same shape as Pi's `models.json`. Two files are read:
 
-1. `~/.modular_agent/models.json`
-2. `models.json` in the working directory — the workspace for the desktop app
-   and `ma --workspace` (the same file as 1 for the desktop app)
+1. `~/.modular_agent/models.json` — the user's config directory, which the
+   `MA_CONFIG_DIR` environment variable moves
+2. `.modular_agent/models.json` in the working directory — the workspace for
+   the desktop app and `ma --workspace` (the same file as 1 when the workspace
+   is the home directory, the desktop app's default)
 
 A provider defined in the second file replaces the one with the same ID in
 the first. The files are read once, when a model is first used, so restart
