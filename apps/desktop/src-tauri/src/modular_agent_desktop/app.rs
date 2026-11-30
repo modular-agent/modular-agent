@@ -1,7 +1,8 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use dirs;
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -486,10 +487,97 @@ async fn run_auto_start_patches(app: &AppHandle) {
 
 pub fn quit(_app: &AppHandle) {}
 
-pub(crate) fn modular_agent_dir() -> Result<PathBuf> {
+struct WorkspaceDir {
+    dir: PathBuf,
+    /// Named with `--workspace` rather than being the default.
+    explicit: bool,
+}
+
+static WORKSPACE_DIR: OnceLock<WorkspaceDir> = OnceLock::new();
+
+/// Decides this process's workspace from its command line and creates the
+/// directory. Called once at startup, before anything reads the workspace.
+pub(crate) fn init_workspace_dir() -> Result<PathBuf> {
+    let workspace = resolve_workspace_dir(std::env::args_os().skip(1))?;
+    std::fs::create_dir_all(&workspace.dir)
+        .with_context(|| format!("Failed to create {}", workspace.dir.display()))?;
+    let dir = workspace.dir.clone();
+    WORKSPACE_DIR
+        .set(workspace)
+        .map_err(|_| anyhow!("The workspace directory is already set"))?;
+    Ok(dir)
+}
+
+/// `--workspace <dir>` if given, otherwise `~/.modular_agent`.
+fn resolve_workspace_dir(args: impl IntoIterator<Item = OsString>) -> Result<WorkspaceDir> {
+    if let Some(dir) = workspace_arg(args)? {
+        // Made absolute now: the app changes its working directory to the
+        // workspace later, and a relative path means relative to where the
+        // app was launched.
+        let dir = std::path::absolute(&dir)
+            .with_context(|| format!("Invalid --workspace {}", dir.display()))?;
+        return Ok(WorkspaceDir {
+            dir,
+            explicit: true,
+        });
+    }
     let home_dir = dirs::home_dir().with_context(|| "Failed to get home directory")?;
-    let modular_agent_dir = home_dir.join(MODULAR_AGENT_PATH);
-    Ok(modular_agent_dir)
+    Ok(WorkspaceDir {
+        dir: home_dir.join(MODULAR_AGENT_PATH),
+        explicit: false,
+    })
+}
+
+/// The value of `--workspace <dir>` or `--workspace=<dir>`. Other arguments
+/// are not ours to judge (the OS and Tauri add their own), so they are skipped.
+fn workspace_arg(args: impl IntoIterator<Item = OsString>) -> Result<Option<PathBuf>> {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let value = if arg == "--workspace" {
+            args.next()
+        } else if let Some(value) = arg.to_str().and_then(|a| a.strip_prefix("--workspace=")) {
+            Some(value.into())
+        } else {
+            continue;
+        };
+        return match value {
+            Some(value) if !value.is_empty() => Ok(Some(value.into())),
+            _ => bail!("--workspace needs a directory"),
+        };
+    }
+    Ok(None)
+}
+
+pub(crate) fn modular_agent_dir() -> Result<PathBuf> {
+    let workspace = WORKSPACE_DIR
+        .get()
+        .with_context(|| "The workspace directory is not set")?;
+    Ok(workspace.dir.clone())
+}
+
+/// The workspace directory when the app was started with `--workspace`.
+fn explicit_workspace_dir() -> Option<PathBuf> {
+    WORKSPACE_DIR
+        .get()
+        .filter(|workspace| workspace.explicit)
+        .map(|workspace| workspace.dir.clone())
+}
+
+/// `name`, followed by the workspace when the app was started with
+/// `--workspace`: two running apps are then told apart in the taskbar and the
+/// tray.
+pub(crate) fn title_with_workspace(name: &str) -> String {
+    match explicit_workspace_dir() {
+        Some(dir) => format!("{} - {}", name, dir.display()),
+        None => name.to_string(),
+    }
+}
+
+/// The workspace to show in the title bar: set only for `--workspace`, so the
+/// default workspace looks as it always has.
+#[tauri::command]
+pub fn get_workspace_cmd() -> Option<String> {
+    explicit_workspace_dir().map(|dir| dir.to_string_lossy().into_owned())
 }
 
 pub(crate) fn patches_dir() -> Result<PathBuf> {
@@ -910,4 +998,50 @@ pub fn set_patch_auto_start_cmd(app: AppHandle, name: String, enabled: bool) -> 
         return Ok(());
     }
     workspace.save().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn workspace_arg_takes_both_spellings() {
+        let dir = Some(PathBuf::from("ws"));
+        assert_eq!(workspace_arg(args(&["--workspace", "ws"])).unwrap(), dir);
+        assert_eq!(workspace_arg(args(&["--workspace=ws"])).unwrap(), dir);
+        assert_eq!(
+            workspace_arg(args(&["--other", "--workspace", "ws", "x"])).unwrap(),
+            dir
+        );
+    }
+
+    #[test]
+    fn workspace_arg_is_optional() {
+        assert_eq!(workspace_arg(args(&[])).unwrap(), None);
+        assert_eq!(workspace_arg(args(&["--other", "ws"])).unwrap(), None);
+    }
+
+    #[test]
+    fn workspace_arg_needs_a_value() {
+        assert!(workspace_arg(args(&["--workspace"])).is_err());
+        assert!(workspace_arg(args(&["--workspace="])).is_err());
+    }
+
+    #[test]
+    fn explicit_workspace_is_absolute() {
+        let workspace = resolve_workspace_dir(args(&["--workspace", "ws"])).unwrap();
+        assert!(workspace.explicit);
+        assert_eq!(workspace.dir, std::env::current_dir().unwrap().join("ws"));
+    }
+
+    #[test]
+    fn default_workspace_is_in_home() {
+        let workspace = resolve_workspace_dir(args(&[])).unwrap();
+        assert!(!workspace.explicit);
+        assert!(workspace.dir.ends_with(MODULAR_AGENT_PATH));
+    }
 }

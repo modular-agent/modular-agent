@@ -143,12 +143,11 @@ fn init_core_settings(app: &AppHandle) -> Result<()> {
 
 // Workspace
 
-/// Opens `~/.modular_agent` as the workspace. A settings.json that cannot be
-/// read is an error rather than a reset to defaults: the next save would
-/// overwrite the hand-written file.
+/// Opens the workspace directory (`app::init_workspace_dir` has created it). A
+/// settings.json that cannot be read is an error rather than a reset to
+/// defaults: the next save would overwrite the hand-written file.
 fn init_workspace(app: &AppHandle) -> Result<()> {
     let dir = crate::modular_agent_desktop::app::modular_agent_dir()?;
-    std::fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
     // Relative paths in patches (e.g. data/...) resolve against the workspace,
     // as they do under `ma serve`, whatever directory the app was launched from.
     std::env::set_current_dir(&dir)

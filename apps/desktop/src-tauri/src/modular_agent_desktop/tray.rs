@@ -16,7 +16,9 @@ pub fn init(app: &AppHandle) -> Result<()> {
     TrayIconBuilder::new()
         .icon(app.default_window_icon().unwrap().clone())
         .icon_as_template(true)
-        .tooltip(&app.package_info().name)
+        .tooltip(modular_agent_desktop::app::title_with_workspace(
+            &app.package_info().name,
+        ))
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "quit" => {
