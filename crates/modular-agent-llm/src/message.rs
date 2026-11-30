@@ -38,11 +38,6 @@ const CONFIG_SUMMARY_MAX_TOKENS: &str = "summary_max_tokens";
 /// `reconcile_spec()` renames it to `_messages` for lazy migration.
 const STALE_CONFIG_MESSAGES: &str = "_messages";
 
-/// `session_dir` was removed from the Messages module when file persistence
-/// moved to the File Messages module; `reconcile_spec()` renames a leftover
-/// value to `_session_dir`, which `new()` reads to warn about the change.
-const STALE_CONFIG_SESSION_DIR: &str = "_session_dir";
-
 /// Marker inserted where middle-trimming removed text.
 const TRIM_MARKER: &str = "\n[...]\n";
 
@@ -275,8 +270,8 @@ impl AsModule for PreambleModule {
     }
 }
 
-/// State shared by the session-backed Messages modules: the active session
-/// and the in-memory caches used to build the emitted context.
+/// The active session of a Messages module and the in-memory cache used to
+/// build the emitted context.
 #[derive(Default)]
 struct SessionState {
     /// Session the module appends to, resolved in `start()`.
@@ -292,25 +287,6 @@ impl SessionState {
             .as_deref()
             .ok_or_else(|| Error::Other("Session is not initialized".to_string()))
     }
-}
-
-/// Store and state access shared by [`process_session_input`] across the
-/// Messages modules; each module keeps its own store kind (in-memory vs JSONL
-/// files).
-trait SessionMessages: AsModule {
-    fn store(&self) -> Result<Arc<dyn SessionStore>>;
-
-    fn session_state_mut(&mut self) -> &mut SessionState;
-
-    /// Whether pruned entries are also removed from the store. The
-    /// in-memory module always prunes its store (that store *is* the memory
-    /// being bounded); the file module consults its `prune_file` config.
-    fn prune_store(&self) -> Result<bool> {
-        Ok(true)
-    }
-
-    /// Provider clients for the `summarize_model` rolling summary.
-    fn summarizer(&self) -> &ProviderManagers;
 }
 
 /// Resolve the session to append to at start: create a fresh one when no id
@@ -344,7 +320,7 @@ async fn resolve_session(
 
 /// Write an issued session id back to the config and push it to the UI;
 /// `set_config` alone emits no event.
-fn publish_session_id<A: SessionMessages>(module: &mut A, id: &str) -> Result<()> {
+fn publish_session_id(module: &mut MessagesModule, id: &str) -> Result<()> {
     module.set_config(CONFIG_SESSION_ID.to_string(), Value::string(id))?;
     module.emit_config_updated(CONFIG_SESSION_ID, Value::string(id));
     Ok(())
@@ -391,12 +367,12 @@ async fn append_messages(
     Ok(())
 }
 
-/// Shared `process()` body for the Messages modules: `reset` swaps in a new
+/// `process()` body of the Messages module: `reset` swaps in a new
 /// session, a unit input re-emits the current window, and anything else is
 /// appended as messages — emitting the context window only when the
 /// arriving message is a user message or tool result.
-async fn process_session_input<A: SessionMessages>(
-    module: &mut A,
+async fn process_session_input(
+    module: &mut MessagesModule,
     ctx: ModuleContext,
     port: String,
     value: Value,
@@ -405,7 +381,7 @@ async fn process_session_input<A: SessionMessages>(
         let store = module.store()?;
         let id = store.create(SessionMeta::new()).await?;
         publish_session_id(module, &id)?;
-        let state = module.session_state_mut();
+        let state = &mut module.state;
         state.session_id = Some(id.clone());
         state.entries.clear();
         // Publish the switch before the (ambiguous) empty context so
@@ -455,7 +431,7 @@ async fn process_session_input<A: SessionMessages>(
         // Append everything before the anchor first, so the anchor's budget
         // trim sees the system message even when it arrived in this batch.
         let (head, tail) = in_messages.split_at(*anchor_index);
-        append_messages(&store, module.session_state_mut(), head, max_message_tokens).await?;
+        append_messages(&store, &mut module.state, head, max_message_tokens).await?;
         let mut anchor = tail[0].clone();
         if max_message_tokens > 0
             && let Some(trimmed) = middle_trim(&anchor, max_message_tokens as u64)
@@ -467,7 +443,7 @@ async fn process_session_input<A: SessionMessages>(
             // pinned summary when summarization is on — plus this user
             // message; trim the user so at least that much fits.
             let (context_ids, context): (Vec<Option<String>>, Vec<Message>) =
-                build_context_with_ids(&module.session_state_mut().entries)
+                build_context_with_ids(&module.state.entries)
                     .into_iter()
                     .unzip();
             let system_tokens = context
@@ -489,15 +465,9 @@ async fn process_session_input<A: SessionMessages>(
                 anchor = trimmed;
             }
         }
-        append_messages(&store, module.session_state_mut(), &[anchor], 0).await?;
+        append_messages(&store, &mut module.state, &[anchor], 0).await?;
     } else {
-        append_messages(
-            &store,
-            module.session_state_mut(),
-            &in_messages,
-            max_message_tokens,
-        )
-        .await?;
+        append_messages(&store, &mut module.state, &in_messages, max_message_tokens).await?;
     }
 
     match trigger.as_ref().map(|(_, role)| role.as_str()) {
@@ -663,16 +633,12 @@ fn prunable_entry_ids(
 /// Emits the current context window on `messages`, or nothing when the
 /// context does not end with a user message or tool result. With `prune`
 /// set and a window budget active, entries outside the window are removed —
-/// from the store first (per [`SessionMessages::prune_store`]), then from
+/// from the store first (per [`MessagesModule::prune_store`]), then from
 /// the cache, so a cancellation mid-way leaves a superset that the next
 /// emit re-trims. With `summarize_model` configured, the removed history is
 /// first folded into the rolling summary; the window is emitted *before*
 /// the summarization request, so the downstream turn never waits on it.
-async fn emit_window<A: SessionMessages>(
-    module: &mut A,
-    ctx: ModuleContext,
-    prune: bool,
-) -> Result<()> {
+async fn emit_window(module: &mut MessagesModule, ctx: ModuleContext, prune: bool) -> Result<()> {
     let configs = module.configs()?;
     let max_context_tokens = configs.get_integer_or_default(CONFIG_MAX_CONTEXT_TOKENS);
     let max_messages = configs.get_integer_or_default(CONFIG_MAX_MESSAGES);
@@ -697,7 +663,7 @@ async fn emit_window<A: SessionMessages>(
     };
 
     let (context_ids, context): (Vec<Option<String>>, Vec<Message>) =
-        build_context_with_ids(&module.session_state_mut().entries)
+        build_context_with_ids(&module.state.entries)
             .into_iter()
             .unzip();
     // The injected summary is the only context message without a backing
@@ -727,8 +693,7 @@ async fn emit_window<A: SessionMessages>(
         .await?;
 
     if prune && (max_context_tokens > 0 || max_messages > 0) {
-        let prunable =
-            prunable_entry_ids(&module.session_state_mut().entries, &context_ids, &window);
+        let prunable = prunable_entry_ids(&module.state.entries, &context_ids, &window);
         if prunable.ids.is_empty() {
             return Ok(());
         }
@@ -743,14 +708,14 @@ async fn emit_window<A: SessionMessages>(
 }
 
 /// Remove pruned entries — from the store when
-/// [`SessionMessages::prune_store`] says so, always from the cache.
-async fn remove_prunable<A: SessionMessages>(module: &mut A, ids: &[String]) -> Result<()> {
+/// [`MessagesModule::prune_store`] says so, always from the cache.
+async fn remove_prunable(module: &mut MessagesModule, ids: &[String]) -> Result<()> {
     if module.prune_store()? {
         let store = module.store()?;
-        let session_id = module.session_state_mut().session_id()?.to_string();
+        let session_id = module.state.session_id()?.to_string();
         store.remove_entries(&session_id, ids).await?;
     }
-    let state = module.session_state_mut();
+    let state = &mut module.state;
     state.entries.retain(|e| !ids.iter().any(|id| id == e.id()));
     Ok(())
 }
@@ -767,8 +732,8 @@ async fn remove_prunable<A: SessionMessages>(module: &mut A, ids: &[String]) -> 
 /// a superset of the context (the emitted window is budgeted regardless),
 /// and the next user/tool arrival triggers a fresh attempt covering the
 /// kept history plus whatever was evicted since.
-async fn summarize_and_prune<A: SessionMessages>(
-    module: &mut A,
+async fn summarize_and_prune(
+    module: &mut MessagesModule,
     ctx: &ModuleContext,
     prunable: Prunable,
     model_id: &ModelIdentifier,
@@ -777,7 +742,7 @@ async fn summarize_and_prune<A: SessionMessages>(
     // The latest marker's summary is the incremental baseline; Message
     // entries before its first kept entry are already covered by it and
     // must not be summarized twice.
-    let state = module.session_state_mut();
+    let state = &mut module.state;
     let latest_marker = state
         .entries
         .iter()
@@ -838,7 +803,7 @@ async fn summarize_and_prune<A: SessionMessages>(
     let cap =
         (summary_max_tokens > 0).then(|| u32::try_from(summary_max_tokens).unwrap_or(u32::MAX));
     let summary = match module
-        .summarizer()
+        .managers
         .summarize(ctx, model_id, prompt, retry, cap)
         .await
     {
@@ -854,10 +819,10 @@ async fn summarize_and_prune<A: SessionMessages>(
     // between leaves two markers, of which build_context takes the last
     // and the next prune collects the older.
     let store = module.store()?;
-    let session_id = module.session_state_mut().session_id()?.to_string();
+    let session_id = module.state.session_id()?.to_string();
     let entry = SessionEntry::compaction(summary, first_kept_id, None);
     store.append(&session_id, entry.clone()).await?;
-    module.session_state_mut().entries.push(entry);
+    module.state.entries.push(entry);
 
     let mut removal = prunable.ids;
     if let Some(id) = marker_id
@@ -992,13 +957,13 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
     index
 }
 
-/// Accumulate messages in an in-memory session store.
+/// Accumulate messages in a session, kept in memory or in JSONL files.
 ///
-/// Received messages are appended to a session (a conversation log). The
-/// history lives in memory only: it is retained across module stop/start
-/// within the same process and lost when the process exits. To persist
-/// sessions as files that survive restarts, use the File Messages module
-/// instead.
+/// Received messages are appended to a session (a conversation log). With
+/// `session_dir` empty the history lives in memory only: it is retained
+/// across module stop/start within the same process and lost when the
+/// process exits. With `session_dir` set, each session is persisted as
+/// `<session_dir>/<session_id>.jsonl` and survives restarts.
 ///
 /// The conversation context is emitted on `messages` only when the arriving
 /// message — the last non-streaming message of the input — is a user
@@ -1014,13 +979,13 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// With `max_context_tokens` and/or `max_messages` set (> 0), the emitted
 /// window is limited: starting from the latest user message, earlier
 /// user-headed exchanges are added newest-first until a limit would be
-/// exceeded, and history that fell out of the window is deleted from the
-/// store. The limits are soft: the minimal window — the system message plus
-/// the latest user message (through the tool result, when a tool exchange
-/// is in flight) — is always emitted even when it exceeds them, the system
-/// message is never trimmed and consumes budget, and tokens are estimated
-/// (about 4 characters per token). Set the limits comfortably below the
-/// model's context window.
+/// exceeded. History that fell out of the window is deleted — from a
+/// session file only while `prune_file` is on. The limits are soft: the
+/// minimal window — the system message plus the latest user message
+/// (through the tool result, when a tool exchange is in flight) — is always
+/// emitted even when it exceeds them, the system message is never trimmed
+/// and consumes budget, and tokens are estimated (about 4 characters per
+/// token). Set the limits comfortably below the model's context window.
 ///
 /// `max_message_tokens` (> 0) caps each arriving non-system message: an
 /// oversized message has the middle of its text replaced with a `[...]`
@@ -1044,13 +1009,19 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// temporarily exceed the budgets; the emitted window stays bounded) and
 /// the next eviction retries, covering it along with anything evicted
 /// since. An unparsable `summarize_model` disables summarization with a
-/// warning and history is deleted as usual.
+/// warning and history is deleted as usual. The marker is appended to a
+/// session file even with `prune_file` off — the file then keeps the full
+/// log plus the marker, and replay takes the last marker.
 ///
 /// An input on `reset` starts a new session: a fresh `session_id` is issued,
 /// written back to the config, and emitted on the `session_id` port, then an
 /// empty array is emitted on `messages`. The previous session is left
 /// untouched; to resume a past conversation, set `session_id` to its id and
 /// restart the module.
+///
+/// `session_dir` is applied when the module starts. Changing it while the
+/// module is running makes further inputs fail with a config error until
+/// the module is restarted.
 ///
 /// Patches saved before session support carried the history in a hidden
 /// `messages` config. On the first start that history is imported once into
@@ -1069,12 +1040,14 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 ///   `reset` switches to a new session
 ///
 /// # Configuration
+/// - `session_dir`: Directory for the JSONL session files. Empty: sessions
+///   are kept in memory only (default: "")
 /// - `max_context_tokens`: Estimated-token budget for the emitted window;
-///   history outside the window is deleted. 0 disables the limit
-///   (default: 0)
+///   history outside the window is deleted (see `prune_file`). 0 disables
+///   the limit (default: 0)
 /// - `max_messages`: Maximum number of emitted messages, counting the
 ///   system message and an injected compaction summary; history outside the
-///   window is deleted. 0 disables the limit (default: 0)
+///   window is deleted (see `prune_file`). 0 disables the limit (default: 0)
 /// - `max_message_tokens`: Estimated-token cap for each arriving non-system
 ///   message; the middle of an oversized message is cut before it is
 ///   stored. 0 disables the cap (default: 0)
@@ -1084,6 +1057,13 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// - `summary_max_tokens`: Approximate token bound for the rolling summary,
 ///   passed as prompt guidance and as the request's output-token cap.
 ///   0: no bound (default: 0)
+/// - `prune_file`: With `session_dir` set, also delete history that fell out
+///   of the window from the session file; memory always drops it. Beware:
+///   resuming a long session with a window limit set irreversibly deletes
+///   everything outside the window on the first emit, and when two modules
+///   share one session file, a rewrite by one can lose an append the other
+///   made meanwhile. Turn off to keep the full history on disk
+///   (default: true)
 /// - `session_id`: Session to resume on start. Empty: a new session is
 ///   created and its id is written back to this config (default: "")
 ///
@@ -1095,21 +1075,23 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
     category=CATEGORY,
     inputs=[PORT_MESSAGE, PORT_RESET],
     outputs=[PORT_MESSAGES, PORT_SESSION_ID],
+    string_config(name=CONFIG_SESSION_DIR, default=""),
     integer_config(name=CONFIG_MAX_CONTEXT_TOKENS),
     integer_config(name=CONFIG_MAX_MESSAGES),
     integer_config(name=CONFIG_MAX_MESSAGE_TOKENS),
     string_config(name=CONFIG_SUMMARIZE_MODEL, default=""),
     integer_config(name=CONFIG_SUMMARY_MAX_TOKENS, detail),
+    boolean_config(name=CONFIG_PRUNE_FILE, default=true, detail),
     string_config(name=CONFIG_SESSION_ID, default="", detail),
     hint(width = 2, height = 1),
 )]
 pub struct MessagesModule {
     data: ModuleData,
 
-    /// The module instance owns its store, and keeping it here across
-    /// stop()/start() is what preserves the history for the lifetime of
-    /// the process.
-    store: Option<Arc<dyn SessionStore>>,
+    /// Active store tagged with the `session_dir` it was created for (empty
+    /// for the in-memory store). Keeping it here across stop()/start() is
+    /// what preserves in-memory history for the lifetime of the process.
+    store: Option<(String, Arc<dyn SessionStore>)>,
 
     state: SessionState,
 
@@ -1121,36 +1103,54 @@ pub struct MessagesModule {
 }
 
 impl MessagesModule {
-    fn resolve_store(&mut self) -> Arc<dyn SessionStore> {
-        if let Some(store) = &self.store {
-            return store.clone();
+    fn resolve_store(&mut self) -> Result<Arc<dyn SessionStore>> {
+        let dir = self.configs()?.get_string_or_default(CONFIG_SESSION_DIR);
+        if let Some((store_dir, store)) = &self.store
+            && *store_dir == dir
+        {
+            return Ok(store.clone());
         }
-        let store: Arc<dyn SessionStore> = Arc::new(InMemorySessionStore::new());
-        self.store = Some(store.clone());
-        store
+        let store: Arc<dyn SessionStore> = if dir.is_empty() {
+            Arc::new(InMemorySessionStore::new())
+        } else {
+            Arc::new(JsonlSessionStore::new(&dir))
+        };
+        self.store = Some((dir, store.clone()));
+        Ok(store)
     }
-}
 
-impl SessionMessages for MessagesModule {
     fn store(&self) -> Result<Arc<dyn SessionStore>> {
-        self.store
-            .clone()
-            .ok_or_else(|| Error::Other("Session store is not initialized".to_string()))
+        let (store_dir, store) = self
+            .store
+            .as_ref()
+            .ok_or_else(|| Error::Other("Session store is not initialized".to_string()))?;
+        // The store is bound to session_dir in start(). Failing loudly on a
+        // runtime mismatch beats silently writing into the old store while
+        // the config points at the new one.
+        let dir = self.configs()?.get_string_or_default(CONFIG_SESSION_DIR);
+        if *store_dir != dir {
+            return Err(Error::InvalidConfig(
+                "session_dir changed while the module is running; restart the module to apply it"
+                    .to_string(),
+            ));
+        }
+        Ok(store.clone())
     }
 
-    fn session_state_mut(&mut self) -> &mut SessionState {
-        &mut self.state
-    }
-
-    fn summarizer(&self) -> &ProviderManagers {
-        &self.managers
+    /// Whether pruned entries are also removed from the store. The
+    /// in-memory store is always pruned (it *is* the memory being bounded);
+    /// a session file only while `prune_file` is on.
+    fn prune_store(&self) -> Result<bool> {
+        let configs = self.configs()?;
+        Ok(configs.get_string_or_default(CONFIG_SESSION_DIR).is_empty()
+            || configs.get_bool_or(CONFIG_PRUNE_FILE, true))
     }
 }
 
 #[async_trait]
 impl AsModule for MessagesModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
-        // Read the stale keys here: ModuleData::new() strips `_`-prefixed
+        // Read the stale key here: ModuleData::new() strips `_`-prefixed
         // config keys preserved by reconcile_spec().
         let pending_import: Option<Vec<Message>> = spec
             .configs
@@ -1167,24 +1167,6 @@ impl AsModule for MessagesModule {
             })
             .filter(|messages: &Vec<Message>| !messages.is_empty());
 
-        // A leftover `session_dir` means this node persisted its sessions
-        // before the in-memory/file split; that is now the File Messages
-        // module's job.
-        let stale_dir = spec
-            .configs
-            .as_ref()
-            .and_then(|c| c.get(STALE_CONFIG_SESSION_DIR).ok());
-        if stale_dir
-            .as_ref()
-            .and_then(|v| v.as_str())
-            .is_some_and(|d| !d.is_empty())
-        {
-            log::warn!(
-                "Messages module {id} no longer saves sessions to disk; \
-                 replace it with a File Messages module to keep them in files"
-            );
-        }
-
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
             store: None,
@@ -1195,7 +1177,7 @@ impl AsModule for MessagesModule {
     }
 
     async fn start(&mut self) -> Result<()> {
-        let store = self.resolve_store();
+        let store = self.resolve_store()?;
 
         let configured_id = self.configs()?.get_string_or_default(CONFIG_SESSION_ID);
         let issued_new = configured_id.is_empty();
@@ -1244,223 +1226,11 @@ impl AsModule for MessagesModule {
     }
 }
 
-/// Accumulate messages in JSONL session files.
-///
-/// Received messages are appended to a session (a conversation log)
-/// persisted as `<session_dir>/<session_id>.jsonl`. Sessions survive
-/// restarts; to keep the history in memory only, use the Messages module
-/// instead.
-///
-/// The conversation context is emitted on `messages` only when the arriving
-/// message — the last non-streaming message of the input — is a user
-/// message or a tool result, i.e. exactly when a downstream Chat module has
-/// something to respond to. Assistant messages are stored without emitting;
-/// streaming partials (`streaming == true`) are ignored entirely, neither
-/// stored nor emitted — emit intermediate output from the Chat module's own
-/// message port instead. The emitted array is prompt-ready: an optional
-/// system message first (when the history holds several, only the last one
-/// is kept), then messages starting with a user message and ending with the
-/// user message or tool result that triggered the emit.
-///
-/// With `max_context_tokens` and/or `max_messages` set (> 0), the emitted
-/// window is limited: starting from the latest user message, earlier
-/// user-headed exchanges are added newest-first until a limit would be
-/// exceeded. History that fell out of the window is dropped from memory,
-/// and — while `prune_file` is on — deleted from the session file as well.
-/// The limits are soft: the minimal window — the system message plus the
-/// latest user message (through the tool result, when a tool exchange is in
-/// flight) — is always emitted even when it exceeds them, the system
-/// message is never trimmed and consumes budget, and tokens are estimated
-/// (about 4 characters per token). Set the limits comfortably below the
-/// model's context window.
-///
-/// `max_message_tokens` (> 0) caps each arriving non-system message: an
-/// oversized message has the middle of its text replaced with a `[...]`
-/// marker before it is stored. When the latest user message plus the system
-/// message exceed `max_context_tokens`, the user message is middle-trimmed
-/// the same way. Trimmed text replaces the stored message — the original is
-/// not kept — and messages already in the session (e.g. resumed history)
-/// are not re-trimmed.
-///
-/// With `summarize_model` set to a provider-prefixed model, history that
-/// falls out of the window is not deleted outright: it is folded into a
-/// rolling summary — the previous summary merged with the newly evicted
-/// messages by one non-streaming LLM request, without retries — and
-/// recorded as a compaction marker. The emitted window then always starts
-/// with the injected `[Conversation summary]` block (after the system
-/// message), whose tokens count against `max_context_tokens`;
-/// `summary_max_tokens` bounds the summary's length. The window is emitted
-/// *before* the summarization request, so the downstream turn never waits
-/// on it — only this module's own next inputs queue behind the request. On
-/// a failed request the evicted history is kept (the session can
-/// temporarily exceed the budgets; the emitted window stays bounded) and
-/// the next eviction retries, covering it along with anything evicted
-/// since. An unparsable `summarize_model` disables summarization with a
-/// warning and history is deleted as usual. The marker is appended to the
-/// session file even with `prune_file` off — the file then keeps the full
-/// log plus the marker, and replay takes the last marker.
-///
-/// An input on `reset` starts a new session: a fresh `session_id` is issued,
-/// written back to the config, and emitted on the `session_id` port, then an
-/// empty array is emitted on `messages`. The previous session is left
-/// untouched; to resume a past conversation, set `session_id` to its id and
-/// restart the module.
-///
-/// `session_dir` is applied when the module starts; the module fails to start
-/// while it is empty. Changing it while the module is running makes further
-/// inputs fail with a config error until the module is restarted.
-///
-/// # Ports
-/// - Input `message`: Message or array of messages to append. The context
-///   window is emitted only when the last non-streaming message is a user
-///   message or tool result. A unit value re-emits the current window
-///   without appending — and emits nothing when the context does not end
-///   with a user message or tool result
-/// - Input `reset`: Start a new session and emit an empty array
-/// - Output `messages`: Prompt-ready context window as an array of messages
-/// - Output `session_id`: The freshly issued session id, emitted when
-///   `reset` switches to a new session
-///
-/// # Configuration
-/// - `session_dir`: Directory for the JSONL session files. Required; the
-///   module fails to start while it is empty (default: "")
-/// - `max_context_tokens`: Estimated-token budget for the emitted window;
-///   history outside the window is dropped (see `prune_file`). 0 disables
-///   the limit (default: 0)
-/// - `max_messages`: Maximum number of emitted messages, counting the
-///   system message and an injected compaction summary; history outside the
-///   window is dropped (see `prune_file`). 0 disables the limit (default: 0)
-/// - `max_message_tokens`: Estimated-token cap for each arriving non-system
-///   message; the middle of an oversized message is cut before it is
-///   stored. 0 disables the cap (default: 0)
-/// - `summarize_model`: Provider-prefixed model (e.g. "openai/gpt-5-nano")
-///   that folds evicted history into a rolling summary instead of deleting
-///   it. Empty: evicted history is deleted (default: "")
-/// - `summary_max_tokens`: Approximate token bound for the rolling summary,
-///   passed as prompt guidance and as the request's output-token cap.
-///   0: no bound (default: 0)
-/// - `prune_file`: Also delete history that fell out of the window from the
-///   session file; memory always drops it. Beware: resuming a long session
-///   with a window limit set irreversibly deletes everything outside the
-///   window on the first emit, and when two modules share one session file,
-///   a rewrite by one can lose an append the other made meanwhile. Turn off
-///   to keep the full history on disk (default: true)
-/// - `session_id`: Session to resume on start. Empty: a new session is
-///   created and its id is written back to this config (default: "")
-///
-/// # Provider Configuration
-/// With `summarize_model` set, the summary request uses the same `models.json`
-/// providers (endpoints and API keys) as the `Chat` module.
-#[modular_agent(
-    title="File Messages",
-    category=CATEGORY,
-    inputs=[PORT_MESSAGE, PORT_RESET],
-    outputs=[PORT_MESSAGES, PORT_SESSION_ID],
-    string_config(name=CONFIG_SESSION_DIR, default=""),
-    integer_config(name=CONFIG_MAX_CONTEXT_TOKENS),
-    integer_config(name=CONFIG_MAX_MESSAGES),
-    integer_config(name=CONFIG_MAX_MESSAGE_TOKENS),
-    string_config(name=CONFIG_SUMMARIZE_MODEL, default=""),
-    integer_config(name=CONFIG_SUMMARY_MAX_TOKENS, detail),
-    boolean_config(name=CONFIG_PRUNE_FILE, default=true, detail),
-    string_config(name=CONFIG_SESSION_ID, default="", detail),
-    hint(width = 2, height = 1),
-)]
-pub struct FileMessagesModule {
-    data: ModuleData,
-
-    /// Active store tagged with the `session_dir` it was created for.
-    store: Option<(String, Arc<dyn SessionStore>)>,
-
-    state: SessionState,
-
-    managers: ProviderManagers,
-}
-
-impl FileMessagesModule {
-    fn resolve_store(&mut self) -> Result<Arc<dyn SessionStore>> {
-        let dir = self.configs()?.get_string_or_default(CONFIG_SESSION_DIR);
-        if dir.is_empty() {
-            return Err(Error::InvalidConfig("session_dir is required".to_string()));
-        }
-        if let Some((store_dir, store)) = &self.store
-            && *store_dir == dir
-        {
-            return Ok(store.clone());
-        }
-        let store: Arc<dyn SessionStore> = Arc::new(JsonlSessionStore::new(&dir));
-        self.store = Some((dir, store.clone()));
-        Ok(store)
-    }
-}
-
-impl SessionMessages for FileMessagesModule {
-    fn store(&self) -> Result<Arc<dyn SessionStore>> {
-        let (store_dir, store) = self
-            .store
-            .as_ref()
-            .ok_or_else(|| Error::Other("Session store is not initialized".to_string()))?;
-        // The store is bound to session_dir in start(). Failing loudly on a
-        // runtime mismatch beats silently writing into the old directory
-        // while the config points at the new one.
-        let dir = self.configs()?.get_string_or_default(CONFIG_SESSION_DIR);
-        if *store_dir != dir {
-            return Err(Error::InvalidConfig(
-                "session_dir changed while the module is running; restart the module to apply it"
-                    .to_string(),
-            ));
-        }
-        Ok(store.clone())
-    }
-
-    fn session_state_mut(&mut self) -> &mut SessionState {
-        &mut self.state
-    }
-
-    fn prune_store(&self) -> Result<bool> {
-        Ok(self.configs()?.get_bool_or(CONFIG_PRUNE_FILE, true))
-    }
-
-    fn summarizer(&self) -> &ProviderManagers {
-        &self.managers
-    }
-}
-
-#[async_trait]
-impl AsModule for FileMessagesModule {
-    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
-        Ok(Self {
-            data: ModuleData::new(ma, id, spec),
-            store: None,
-            state: SessionState::default(),
-            managers: ProviderManagers::new(),
-        })
-    }
-
-    async fn start(&mut self) -> Result<()> {
-        let store = self.resolve_store()?;
-
-        let configured_id = self.configs()?.get_string_or_default(CONFIG_SESSION_ID);
-        let issued_new = configured_id.is_empty();
-        let (session_id, entries) = resolve_session(&store, configured_id).await?;
-        if issued_new {
-            publish_session_id(self, &session_id)?;
-        }
-        self.state.session_id = Some(session_id);
-        self.state.entries = entries;
-        Ok(())
-    }
-
-    async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
-        process_session_input(self, ctx, port, value).await
-    }
-}
-
 /// Trim a message history to fit a prompt budget.
 ///
 /// For message streams assembled without the session-backed modules; the
-/// Messages and File Messages modules apply their own `max_context_tokens`
-/// window before emitting and do not need this module downstream.
+/// Messages module applies its own `max_context_tokens` window before
+/// emitting and does not need this module downstream.
 ///
 /// Selects messages from newest to oldest until the budget is exhausted,
 /// so the most recent conversation always survives. A leading system
@@ -1696,18 +1466,16 @@ mod tests {
         panic!("module {module_id} did not start in time");
     }
 
-    /// Build a running patch with a session-backed module of `def_name`
-    /// (configured via `configs`) whose `messages` and `session_id` ports
-    /// each feed a probe.
-    async fn setup_session_module(
-        def_name: &str,
+    /// Build a running patch with a Messages module (configured via
+    /// `configs`) whose `messages` and `session_id` ports each feed a probe.
+    async fn setup_messages_module(
         configs: Vec<(&str, Value)>,
     ) -> (ModularAgent, String, String, ProbeReceiver, ProbeReceiver) {
         let ma = ModularAgent::init().unwrap();
         ma.ready().await.unwrap();
 
         let patch_id = ma.new_patch().unwrap();
-        let def = ma.get_module_definition(def_name).unwrap();
+        let def = ma.get_module_definition(MessagesModule::DEF_NAME).unwrap();
         let mut spec = def.to_spec();
         {
             let spec_configs = spec.configs.as_mut().unwrap();
@@ -1758,33 +1526,13 @@ mod tests {
         (ma, patch_id, module_id, probe_rx, session_rx)
     }
 
-    async fn setup_messages_module(
-        configs: Vec<(&str, Value)>,
-    ) -> (ModularAgent, String, String, ProbeReceiver, ProbeReceiver) {
-        setup_session_module(MessagesModule::DEF_NAME, configs).await
-    }
-
-    async fn setup_file_messages_module(
-        configs: Vec<(&str, Value)>,
-    ) -> (ModularAgent, String, String, ProbeReceiver, ProbeReceiver) {
-        setup_session_module(FileMessagesModule::DEF_NAME, configs).await
-    }
-
-    async fn send_as<T: AsModule>(ma: &ModularAgent, module_id: &str, port: &str, value: Value) {
+    async fn send(ma: &ModularAgent, module_id: &str, port: &str, value: Value) {
         let module = ma.get_module(module_id).unwrap();
         let mut guard = module.lock().await;
-        let target = guard.as_module_mut::<T>().unwrap();
+        let target = guard.as_module_mut::<MessagesModule>().unwrap();
         AsModule::process(target, ModuleContext::new(), port.to_string(), value)
             .await
             .unwrap();
-    }
-
-    async fn send(ma: &ModularAgent, module_id: &str, port: &str, value: Value) {
-        send_as::<MessagesModule>(ma, module_id, port, value).await
-    }
-
-    async fn send_file(ma: &ModularAgent, module_id: &str, port: &str, value: Value) {
-        send_as::<FileMessagesModule>(ma, module_id, port, value).await
     }
 
     async fn session_id_config(ma: &ModularAgent, module_id: &str) -> String {
@@ -1816,9 +1564,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_messages_module_persists_only_finalized_messages() {
+    async fn messages_module_file_persists_only_finalized_messages() {
         let dir = tempfile::tempdir().unwrap();
-        let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_file_messages_module(vec![(
+        let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![(
             CONFIG_SESSION_DIR,
             Value::string(dir.path().to_string_lossy()),
         )])
@@ -1829,13 +1577,13 @@ mod tests {
         let mut partial = Message::assistant("Hel".to_string());
         partial.id = Some("m1".to_string());
         partial.streaming = true;
-        send_file(&ma, &module_id, PORT_MESSAGE, partial.into()).await;
+        send(&ma, &module_id, PORT_MESSAGE, partial.into()).await;
         assert_no_emit(&probe_rx).await;
 
         // A final assistant message is stored but not emitted either.
         let mut fin = Message::assistant("Hello".to_string());
         fin.id = Some("m1".to_string());
-        send_file(&ma, &module_id, PORT_MESSAGE, fin.into()).await;
+        send(&ma, &module_id, PORT_MESSAGE, fin.into()).await;
         assert_no_emit(&probe_rx).await;
 
         // A fresh replay of the same session contains only the final message.
@@ -1852,7 +1600,7 @@ mod tests {
         // A user arrival emits; the leading assistant cannot head the
         // window, so only the user message appears — but with no limits set
         // nothing is deleted from the store.
-        send_file(
+        send(
             &ma,
             &module_id,
             PORT_MESSAGE,
@@ -1866,15 +1614,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_messages_module_reset_starts_new_session_and_keeps_old_one() {
+    async fn messages_module_file_reset_starts_new_session_and_keeps_old_one() {
         let dir = tempfile::tempdir().unwrap();
-        let (ma, _patch_id, module_id, probe_rx, session_rx) = setup_file_messages_module(vec![(
+        let (ma, _patch_id, module_id, probe_rx, session_rx) = setup_messages_module(vec![(
             CONFIG_SESSION_DIR,
             Value::string(dir.path().to_string_lossy()),
         )])
         .await;
 
-        send_file(
+        send(
             &ma,
             &module_id,
             PORT_MESSAGE,
@@ -1884,7 +1632,7 @@ mod tests {
         assert_eq!(recv_messages(&probe_rx).await.len(), 1);
         let old_session_id = session_id_config(&ma, &module_id).await;
 
-        send_file(&ma, &module_id, PORT_RESET, Value::unit()).await;
+        send(&ma, &module_id, PORT_RESET, Value::unit()).await;
         assert_eq!(recv_messages(&probe_rx).await.len(), 0);
 
         // A new session id was issued and written back to the config.
@@ -1903,7 +1651,7 @@ mod tests {
         assert_eq!(old_entries.len(), 1);
 
         // New inputs land in the new session only.
-        send_file(
+        send(
             &ma,
             &module_id,
             PORT_MESSAGE,
@@ -1916,7 +1664,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_messages_module_resumes_existing_session() {
+    async fn messages_module_file_resumes_existing_session() {
         let dir = tempfile::tempdir().unwrap();
         let store = JsonlSessionStore::new(dir.path());
         let session_id = store.create(SessionMeta::new()).await.unwrap();
@@ -1935,7 +1683,7 @@ mod tests {
             .await
             .unwrap();
 
-        let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_file_messages_module(vec![
+        let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
             (
                 CONFIG_SESSION_DIR,
                 Value::string(dir.path().to_string_lossy()),
@@ -1946,12 +1694,12 @@ mod tests {
 
         // The replayed history ends with an assistant message, so a unit
         // input emits nothing.
-        send_file(&ma, &module_id, PORT_MESSAGE, Value::unit()).await;
+        send(&ma, &module_id, PORT_MESSAGE, Value::unit()).await;
         assert_no_emit(&probe_rx).await;
 
         // The next user message extends the same session and emits the
         // whole replayed history.
-        send_file(
+        send(
             &ma,
             &module_id,
             PORT_MESSAGE,
@@ -1964,24 +1712,6 @@ mod tests {
         assert_eq!(messages[1].text(), "b");
         assert_eq!(messages[2].text(), "c");
         assert_eq!(store.load(&session_id).await.unwrap().len(), 3);
-    }
-
-    #[tokio::test]
-    async fn file_messages_module_requires_session_dir() {
-        let ma = ModularAgent::init().unwrap();
-        ma.ready().await.unwrap();
-
-        let patch_id = ma.new_patch().unwrap();
-        let def = ma
-            .get_module_definition(FileMessagesModule::DEF_NAME)
-            .unwrap();
-        let module_id = ma.add_module(patch_id, def.to_spec()).await.unwrap();
-
-        let module = ma.get_module(&module_id).unwrap();
-        let mut guard = module.lock().await;
-        let file_module = guard.as_module_mut::<FileMessagesModule>().unwrap();
-        let result = AsModule::start(file_module).await;
-        assert!(matches!(result, Err(Error::InvalidConfig(_))));
     }
 
     #[tokio::test]
@@ -2425,21 +2155,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_messages_module_prune_file_controls_file_deletion() {
+    async fn messages_module_prune_file_controls_file_deletion() {
         for (prune_file, expected_file_entries) in [(true, 1usize), (false, 3usize)] {
             let dir = tempfile::tempdir().unwrap();
-            let (ma, _patch_id, module_id, probe_rx, _session_rx) =
-                setup_file_messages_module(vec![
-                    (
-                        CONFIG_SESSION_DIR,
-                        Value::string(dir.path().to_string_lossy()),
-                    ),
-                    (CONFIG_MAX_CONTEXT_TOKENS, Value::integer(15)),
-                    (CONFIG_PRUNE_FILE, Value::boolean(prune_file)),
-                ])
-                .await;
+            let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
+                (
+                    CONFIG_SESSION_DIR,
+                    Value::string(dir.path().to_string_lossy()),
+                ),
+                (CONFIG_MAX_CONTEXT_TOKENS, Value::integer(15)),
+                (CONFIG_PRUNE_FILE, Value::boolean(prune_file)),
+            ])
+            .await;
 
-            send_file(
+            send(
                 &ma,
                 &module_id,
                 PORT_MESSAGE,
@@ -2447,14 +2176,14 @@ mod tests {
             )
             .await;
             assert_eq!(recv_messages(&probe_rx).await.len(), 1);
-            send_file(
+            send(
                 &ma,
                 &module_id,
                 PORT_MESSAGE,
                 Message::assistant("y".repeat(40)).into(),
             )
             .await;
-            send_file(
+            send(
                 &ma,
                 &module_id,
                 PORT_MESSAGE,
@@ -2789,10 +2518,10 @@ mod tests {
 
     #[cfg(feature = "ollama")]
     #[tokio::test]
-    async fn file_messages_module_summarizes_without_pruning_file() {
+    async fn messages_module_file_summarizes_without_pruning_file() {
         let (url, _request_rx) = spawn_mock_ollama(vec![Ok("SUM")]).await;
         let dir = tempfile::tempdir().unwrap();
-        let (ma, patch_id, module_id, probe_rx, _session_rx) = setup_file_messages_module(vec![
+        let (ma, patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
             (
                 CONFIG_SESSION_DIR,
                 Value::string(dir.path().to_string_lossy()),
@@ -2806,7 +2535,7 @@ mod tests {
         ])
         .await;
 
-        send_file(
+        send(
             &ma,
             &module_id,
             PORT_MESSAGE,
@@ -2814,14 +2543,14 @@ mod tests {
         )
         .await;
         assert_eq!(recv_messages(&probe_rx).await.len(), 1);
-        send_file(
+        send(
             &ma,
             &module_id,
             PORT_MESSAGE,
             Message::assistant("y".repeat(40)).into(),
         )
         .await;
-        send_file(
+        send(
             &ma,
             &module_id,
             PORT_MESSAGE,
@@ -2845,7 +2574,7 @@ mod tests {
         ma.stop_patch(&patch_id).await.unwrap();
         ma.start_patch(&patch_id).await.unwrap();
         wait_until_started(&ma, &module_id).await;
-        send_file(&ma, &module_id, PORT_MESSAGE, Value::unit()).await;
+        send(&ma, &module_id, PORT_MESSAGE, Value::unit()).await;
         let messages = recv_messages(&probe_rx).await;
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].text(), format!("{SUMMARY_PREFIX}SUM"));
