@@ -58,14 +58,14 @@ async fn http_loopback_lists_tools_and_returns_structured_content() {
     // Registration walks the pooled client path: connect over streamable
     // HTTP with the auth header, then enumerate tools via list_all_tools.
     let tools = register_tools_from_mcp_json(&config_path).await.unwrap();
-    for name in ["loopback::list_patches", "loopback::create_patch"] {
+    for name in ["loopback__list_patches", "loopback__create_patch"] {
         assert!(tools.contains(&name.to_string()), "missing tool {name}");
     }
 
     // create_patch returns Json<CreatePatchResponse>: the client must
     // surface the structured payload as a parsed object, not as the text
     // fallback (which would arrive as an array of JSON strings).
-    let create = get_tool("loopback::create_patch").unwrap();
+    let create = get_tool("loopback__create_patch").unwrap();
     let created = create
         .call(
             ModuleContext::new(),
@@ -81,7 +81,7 @@ async fn http_loopback_lists_tools_and_returns_structured_content() {
         .expect("structured response must carry patch_id")
         .to_string();
 
-    let list = get_tool("loopback::list_patches").unwrap();
+    let list = get_tool("loopback__list_patches").unwrap();
     let listed = list
         .call(ModuleContext::new(), Value::object_default())
         .await

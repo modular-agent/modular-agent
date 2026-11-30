@@ -176,6 +176,69 @@ fn serve_runs_the_workspace() {
     }
 }
 
+/// A workspace's mcp.json registers its servers' tools under API-safe names.
+/// Another `ma serve` stands in as the MCP server, so no external runtime is
+/// needed.
+#[test]
+fn run_registers_workspace_mcp_tools() {
+    let upstream_ws = example_workspace();
+    // Bound for its Drop, which kills the upstream server.
+    let (_upstream, addr) = {
+        let mut server = Server(
+            Command::new(MA)
+                .args([
+                    "--log-format",
+                    "json",
+                    "serve",
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--workspace",
+                ])
+                .arg(upstream_ws.path())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let lines = log_lines(server.0.stderr.take().unwrap());
+        let addr = wait_for(&lines, |l| {
+            let rest = l["message"]
+                .as_str()?
+                .strip_prefix("listening on http://")?;
+            rest.split_whitespace().next().map(str::to_string)
+        });
+        (server, addr)
+    };
+
+    let ws = example_workspace();
+    std::fs::write(
+        ws.path().join("mcp.json"),
+        serde_json::json!({ "mcpServers": { "ma.up": { "url": format!("http://{addr}/mcp") } } })
+            .to_string(),
+    )
+    .unwrap();
+    let out = run(ws.path(), &["echo"], "hi\n");
+    let stderr = text(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(text(&out.stdout), "echo: hi\n");
+    assert!(
+        stderr.contains("registered MCP tool ma_up__list_patches"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn run_fails_on_broken_mcp_json() {
+    let ws = example_workspace();
+    std::fs::write(ws.path().join("mcp.json"), "{").unwrap();
+    let out = run(ws.path(), &["echo"], "hi\n");
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("mcp.json"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 #[cfg(unix)]
 fn stop(child: &mut Child) {
     let status = Command::new("kill")

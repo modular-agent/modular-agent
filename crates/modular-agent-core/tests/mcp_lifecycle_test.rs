@@ -81,14 +81,14 @@ async fn run_scenarios() {
     let config_path = write_mcp_json(&scratch, &log_path);
 
     let tools = register_tools_from_mcp_json(&config_path).await.unwrap();
-    for name in ["mock::ping", "mock::fail", "mock::die_now"] {
+    for name in ["mock__ping", "mock__fail", "mock__die_now"] {
         assert!(tools.contains(&name.to_string()), "missing tool {name}");
     }
     assert_eq!(spawned_pids(&log_path).len(), 1);
 
-    let ping = get_tool("mock::ping").unwrap();
-    let fail = get_tool("mock::fail").unwrap();
-    let die_now = get_tool("mock::die_now").unwrap();
+    let ping = get_tool("mock__ping").unwrap();
+    let fail = get_tool("mock__fail").unwrap();
+    let die_now = get_tool("mock__die_now").unwrap();
 
     // A healthy cached connection is reused across calls.
     for _ in 0..2 {
