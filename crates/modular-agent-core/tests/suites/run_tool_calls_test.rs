@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ma::test_utils::{TestProbeModule, probe_receiver, recv_probe};
-use ma::tool::{CallToolMessageModule, Tool, ToolInfo, register_tool, unregister_tool};
+use ma::tool::{RunToolCallsModule, Tool, ToolInfo, register_tool, unregister_tool};
 use ma::{
     AsModule, ConnectionSpec, Message, ModularAgent, Module, ModuleContext, ToolCall,
     ToolCallFunction, Value, async_trait,
 };
 
-const CALL_TOOL_MESSAGE_DEF: &str = CallToolMessageModule::DEF_NAME;
+const RUN_TOOL_CALLS_DEF: &str = RunToolCallsModule::DEF_NAME;
 
 /// Test tool that counts how many times it has been invoked.
 struct CountingTool {
@@ -59,12 +59,11 @@ fn tool_call_message(tool_name: &str, id: Option<&str>, streaming: bool) -> Valu
     Value::message(msg)
 }
 
-async fn setup_module(ma: &ModularAgent) -> CallToolMessageModule {
-    let def = ma.get_module_definition(CALL_TOOL_MESSAGE_DEF).unwrap();
+async fn setup_module(ma: &ModularAgent) -> RunToolCallsModule {
+    let def = ma.get_module_definition(RUN_TOOL_CALLS_DEF).unwrap();
     let spec = def.to_spec();
     let mut module =
-        <CallToolMessageModule as AsModule>::new(ma.clone(), "call_tool_message".into(), spec)
-            .unwrap();
+        <RunToolCallsModule as AsModule>::new(ma.clone(), "run_tool_calls".into(), spec).unwrap();
     Module::start(&mut module).await.unwrap();
     module
 }
@@ -73,7 +72,7 @@ async fn setup_module(ma: &ModularAgent) -> CallToolMessageModule {
 async fn streaming_message_does_not_execute_tool() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
-    let tool_name = "call_tool_message_test_streaming";
+    let tool_name = "run_tool_calls_test_streaming";
     let count = register_counting_tool(tool_name);
     let mut module = setup_module(&ma).await;
 
@@ -93,7 +92,7 @@ async fn streaming_message_does_not_execute_tool() {
 async fn duplicate_call_id_executes_once() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
-    let tool_name = "call_tool_message_test_dedup";
+    let tool_name = "run_tool_calls_test_dedup";
     let count = register_counting_tool(tool_name);
     let mut module = setup_module(&ma).await;
 
@@ -116,13 +115,13 @@ async fn duplicate_call_id_executes_once() {
 async fn length_stop_reason_skips_execution_and_synthesizes_error_results() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
-    let tool_name = "call_tool_message_test_length";
+    let tool_name = "run_tool_calls_test_length";
     let count = register_counting_tool(tool_name);
 
-    // Wire CallToolMessageModule's message output to a probe so the synthetic
+    // Wire RunToolCallsModule's message output to a probe so the synthetic
     // tool results can be observed.
     let patch_id = ma.new_patch().unwrap();
-    let call_def = ma.get_module_definition(CALL_TOOL_MESSAGE_DEF).unwrap();
+    let call_def = ma.get_module_definition(RUN_TOOL_CALLS_DEF).unwrap();
     let call_module_id = ma
         .add_module(patch_id.clone(), call_def.to_spec())
         .await
@@ -197,7 +196,7 @@ async fn length_stop_reason_skips_execution_and_synthesizes_error_results() {
 async fn missing_call_id_is_not_deduped() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
-    let tool_name = "call_tool_message_test_no_id";
+    let tool_name = "run_tool_calls_test_no_id";
     let count = register_counting_tool(tool_name);
     let mut module = setup_module(&ma).await;
 

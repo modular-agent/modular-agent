@@ -392,7 +392,7 @@ impl ResponsesModule {
 
         let mut message = Message::assistant(String::new());
         message.id = Some(id.to_string());
-        // Partial emits during streaming must be skipped by CallToolMessageModule so tools
+        // Partial emits during streaming must be skipped by RunToolCallsModule so tools
         // are executed only once against the final message.
         message.streaming = true;
 

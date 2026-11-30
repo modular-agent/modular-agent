@@ -3,7 +3,6 @@
 pub mod common;
 
 mod suites {
-    mod call_tool_message_test;
     mod call_tools_test;
     mod cancel_test;
     mod counter_test;
@@ -13,6 +12,7 @@ mod suites {
     mod modular_agent_test;
     mod patch_name_test;
     mod patch_test;
+    mod run_tool_calls_test;
     mod shutdown_test;
     mod start_failure_test;
     mod unbounded_queue_test;

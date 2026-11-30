@@ -8,7 +8,7 @@
 //! - Modules for working with tools in workflows:
 //!   - `ListToolsModule` - Lists available tools matching a pattern
 //!   - `CustomToolModule` - Exposes a workflow as a callable tool
-//!   - `CallToolMessageModule` - Processes tool calls from LLM messages
+//!   - `RunToolCallsModule` - Runs the tool calls in LLM messages
 //!   - `LoopControlModule` - Guards tool-call cycles with an iteration limit
 //!   - `CallToolModule` - Directly invokes a tool by name
 //! ```
@@ -846,7 +846,7 @@ pub async fn call_tools(
     // History consistency on cancellation: every tool_call the model issued
     // must receive a result, so calls interrupted or never started get a
     // synthetic aborted result carrying the original tool_call id (mirrors
-    // the stop_reason == "length" guard in CallToolMessageModule).
+    // the stop_reason == "length" guard in RunToolCallsModule).
     if aborted {
         for call in tool_calls.iter().skip(resp_messages.len()) {
             resp_messages.push(error_tool_result(call, ABORTED_TOOL_RESULT));
@@ -1204,7 +1204,7 @@ impl Tool for CustomTool {
     }
 }
 
-/// Module that processes tool calls from LLM messages.
+/// Runs the tool calls in an LLM message.
 ///
 /// When an LLM response contains tool calls, this module executes them
 /// and outputs the results as tool response messages. Consecutive calls to
@@ -1223,14 +1223,14 @@ impl Tool for CustomTool {
 /// * Input `message` - LLM message that may contain tool calls
 /// * Output `message` - Tool response messages (one per tool call)
 #[modular_agent(
-    title="Call Tool Message",
+    title="Run Tool Calls",
     category=CATEGORY,
     inputs=[PORT_MESSAGE],
     outputs=[PORT_MESSAGE],
     string_config(name=CONFIG_TOOLS),
     integer_config(name=CONFIG_MAX_CONCURRENCY, default=8),
 )]
-pub struct CallToolMessageModule {
+pub struct RunToolCallsModule {
     data: ModuleData,
     /// Tool-call ids already executed, keyed by ctx_key, guarding against a
     /// streaming turn re-delivering the same final message (e.g. Claude emits
@@ -1243,7 +1243,7 @@ pub struct CallToolMessageModule {
 /// Upper bound on tracked ctx_keys; the oldest entry is evicted when exceeded.
 const MAX_TRACKED_CTX_KEYS: usize = 1024;
 
-impl CallToolMessageModule {
+impl RunToolCallsModule {
     fn is_executed(&self, ctx_key: &str, id: &str) -> bool {
         self.executed
             .get(ctx_key)
@@ -1267,7 +1267,7 @@ impl CallToolMessageModule {
 }
 
 #[async_trait]
-impl AsModule for CallToolMessageModule {
+impl AsModule for RunToolCallsModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
