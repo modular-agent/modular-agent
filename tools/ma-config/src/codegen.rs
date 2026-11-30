@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -143,6 +144,96 @@ pub fn generate_modules_rs(app: AppKind, config: &BuildConfig, root: &Path) -> R
         .map_err(|e| format!("Failed to write {}: {e}", modules_path.display()))
 }
 
+/// Generate the desktop app's per-platform Tauri configs that ship the selected
+/// modules' native libraries in the installers.
+///
+/// Tauri merges `tauri.<platform>.conf.json` into `tauri.conf.json`, for
+/// tauri-build as well as the bundler. These files belong to ma-config: they
+/// are rewritten on every run and removed when no selected module needs one.
+pub fn generate_native_libs_config(
+    app: AppKind,
+    config: &BuildConfig,
+    registry: &Registry,
+    root: &Path,
+) -> Result<(), String> {
+    let Some(dir) = app.tauri_dir(root) else {
+        return Ok(());
+    };
+    let libs = native_libs(config, registry);
+
+    for platform in ["windows", "linux", "macos"] {
+        let path = dir.join(format!("tauri.{platform}.conf.json"));
+        if libs.is_empty() {
+            if path.exists() {
+                fs::remove_file(&path)
+                    .map_err(|e| format!("Failed to remove {}: {e}", path.display()))?;
+            }
+            continue;
+        }
+        let content = native_libs_config(app, platform, &libs);
+        fs::write(&path, content + "\n")
+            .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The libraries the selection needs, leaving out those a selected feature
+/// makes unnecessary.
+fn native_libs<'a>(config: &BuildConfig, registry: &'a Registry) -> BTreeSet<&'a str> {
+    let mut libs = BTreeSet::new();
+    for module in &config.modules {
+        let Some(known) = registry::find_by_name(&registry.modules, &module.name) else {
+            continue;
+        };
+        let features = module
+            .crate_features
+            .as_deref()
+            .unwrap_or(&known.default_features);
+        for lib in &known.native_libs {
+            if !lib.unless_features.iter().any(|f| features.contains(f)) {
+                libs.insert(lib.name.as_str());
+            }
+        }
+    }
+    libs
+}
+
+/// One platform's config. The module crates' build scripts copy their
+/// libraries to `target/native-libs/`, which is where these paths point.
+fn native_libs_config(app: AppKind, platform: &str, libs: &BTreeSet<&str>) -> String {
+    let source = |file: &str| format!("{}/target/native-libs/{file}", app.crate_dir_to_root());
+    let bundle = match platform {
+        // Installed into the resource directory: next to the executable on
+        // Windows, `/usr/lib/<productName>/` on Linux, which the desktop's
+        // build.rs puts on the rpath.
+        "windows" | "linux" => {
+            let resources: serde_json::Map<String, serde_json::Value> = libs
+                .iter()
+                .map(|name| {
+                    let file = if platform == "windows" {
+                        format!("{name}.dll")
+                    } else {
+                        format!("lib{name}.so")
+                    };
+                    (source(&file), serde_json::Value::from(file))
+                })
+                .collect();
+            serde_json::json!({ "resources": resources })
+        }
+        // `Contents/Frameworks/`; tauri-build adds the matching rpath.
+        _ => {
+            let frameworks: Vec<String> = libs
+                .iter()
+                .map(|name| source(&format!("lib{name}.dylib")))
+                .collect();
+            serde_json::json!({ "macOS": { "frameworks": frameworks } })
+        }
+    };
+    let config = serde_json::json!({ "bundle": bundle });
+    // Serializing a `Value` cannot fail.
+    serde_json::to_string_pretty(&config).unwrap_or_default()
+}
+
 /// Ensure the CLI's `main.rs` declares the generated module module.
 pub fn ensure_mod_modules(app: AppKind, root: &Path) -> Result<(), String> {
     let main_path = app.main_rs_path(root);
@@ -261,6 +352,7 @@ fn core_is_local(manifest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::NativeLib;
 
     fn registry() -> Registry {
         Registry {
@@ -273,6 +365,7 @@ mod tests {
                     default_features: vec!["image".into(), "yaml".into()],
                     conflicts: vec![],
                     default_for: vec!["desktop".into(), "cli".into()],
+                    native_libs: vec![],
                 },
                 KnownModule {
                     name: "modular-agent-lifelog".into(),
@@ -282,6 +375,7 @@ mod tests {
                     default_features: vec![],
                     conflicts: vec![],
                     default_for: vec!["desktop".into()],
+                    native_libs: vec![],
                 },
                 KnownModule {
                     name: "modular-agent-example".into(),
@@ -291,6 +385,10 @@ mod tests {
                     default_features: vec!["extra".into()],
                     conflicts: vec![],
                     default_for: vec!["desktop".into()],
+                    native_libs: vec![NativeLib {
+                        name: "example".into(),
+                        unless_features: vec!["basic".into()],
+                    }],
                 },
             ],
         }
@@ -459,5 +557,79 @@ mod tests {
             "modular-agent-core = { path = \"../../crates/modular-agent-core\" }",
         )
         .unwrap();
+    }
+
+    /// Run the native-library generation for the desktop app in a scratch
+    /// root, starting from a stale Windows config, and return the three files.
+    fn native_libs_configs(label: &str, config: &BuildConfig) -> [Option<String>; 3] {
+        let dir = scratch(label);
+        let tauri_dir = AppKind::Desktop.tauri_dir(&dir).unwrap();
+        fs::create_dir_all(&tauri_dir).unwrap();
+        fs::write(tauri_dir.join("tauri.windows.conf.json"), "{}").unwrap();
+
+        generate_native_libs_config(AppKind::Desktop, config, &registry(), &dir).unwrap();
+        let files = ["windows", "linux", "macos"]
+            .map(|p| fs::read_to_string(tauri_dir.join(format!("tauri.{p}.conf.json"))).ok());
+        let _ = fs::remove_dir_all(&dir);
+        files
+    }
+
+    #[test]
+    fn native_libs_of_selected_modules_ship_with_the_installers() {
+        let config = BuildConfig {
+            modules: vec![
+                entry("modular-agent-std", Some(ModuleSource::Workspace), None),
+                entry("modular-agent-example", None, None),
+            ],
+        };
+        let [windows, linux, macos] = native_libs_configs("native-libs", &config);
+        let json =
+            |s: Option<String>| -> serde_json::Value { serde_json::from_str(&s.unwrap()).unwrap() };
+
+        assert_eq!(
+            json(windows),
+            serde_json::json!({ "bundle": { "resources": {
+                "../../../target/native-libs/example.dll": "example.dll"
+            } } })
+        );
+        assert_eq!(
+            json(linux),
+            serde_json::json!({ "bundle": { "resources": {
+                "../../../target/native-libs/libexample.so": "libexample.so"
+            } } })
+        );
+        assert_eq!(
+            json(macos),
+            serde_json::json!({ "bundle": { "macOS": { "frameworks": [
+                "../../../target/native-libs/libexample.dylib"
+            ] } } })
+        );
+    }
+
+    #[test]
+    fn a_feature_that_drops_the_library_removes_the_configs() {
+        let config = BuildConfig {
+            modules: vec![entry(
+                "modular-agent-example",
+                None,
+                Some(vec!["basic".into()]),
+            )],
+        };
+        assert_eq!(
+            native_libs_configs("native-libs-dropped", &config),
+            [None, None, None]
+        );
+    }
+
+    #[test]
+    fn the_cli_gets_no_tauri_configs() {
+        let dir = scratch("native-libs-cli");
+        let config = BuildConfig {
+            modules: vec![entry("modular-agent-example", None, None)],
+        };
+        generate_native_libs_config(AppKind::Cli, &config, &registry(), &dir).unwrap();
+        let written = fs::read_dir(&dir).unwrap().count();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(written, 0);
     }
 }

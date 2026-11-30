@@ -143,6 +143,8 @@ fn run(args: Args) -> Result<(), String> {
     println!("Generating {}...", rel(&app.modules_rs_path(&root), &root));
     codegen::generate_modules_rs(app, &build_config, &root)?;
 
+    codegen::generate_native_libs_config(app, &build_config, &registry, &root)?;
+
     if app.needs_mod_modules() {
         codegen::ensure_mod_modules(app, &root)?;
     }
