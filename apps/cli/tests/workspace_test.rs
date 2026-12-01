@@ -140,6 +140,74 @@ fn unknown_module_is_only_a_warning() {
     assert!(text(&out.stderr).contains("modular_agent_not_linked::Module"));
 }
 
+#[test]
+fn check_accepts_the_example_patches() {
+    let ws = example_workspace();
+    let out = ma()
+        .arg("check")
+        .arg(ws.path().join(".modular_agent/patches"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "5 patch(es) OK\n");
+}
+
+/// What `ma run` loads without failing: a module this build does not link, a
+/// config key and ports the modules do not have, a wire to no module. The
+/// Switch has three numbered ports because its `n` says so.
+#[test]
+fn check_reports_what_loading_lets_through() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("wiring.json"),
+        r#"{
+          "modules": [
+            { "id": "1", "def_name": "modular_agent_core::external_module::ExternalInputModule" },
+            { "id": "2", "def_name": "modular_agent_std::string::TemplateStringModule",
+              "inputs": ["text"], "configs": { "templat": "x" } },
+            { "id": "3", "def_name": "modular_agent_not_linked::Module" },
+            { "id": "4", "def_name": "modular_agent_std::filter::SwitchModule",
+              "configs": { "n": 3, "c2": "> 1" } }
+          ],
+          "connections": [
+            { "source": "1", "source_handle": "value", "target": "2", "target_handle": "text" },
+            { "source": "1", "source_handle": "out", "target": "2", "target_handle": "config:template" },
+            { "source": "1", "source_handle": "err", "target": "3", "target_handle": "anything" },
+            { "source": "2", "source_handle": "string", "target": "9", "target_handle": "value" },
+            { "source": "1", "source_handle": "value", "target": "4", "target_handle": "config:c2" },
+            { "source": "4", "source_handle": "2", "target": "2", "target_handle": "value" },
+            { "source": "4", "source_handle": "3", "target": "2", "target_handle": "value" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("old.json"), r#"{ "agents": [] }"#).unwrap();
+
+    let out = ma().arg("check").arg(dir.path()).output().unwrap();
+    assert!(!out.status.success());
+    let stdout = text(&out.stdout);
+    let problems: Vec<&str> = stdout
+        .lines()
+        .map(|line| line.split_once(".json: ").unwrap().1)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "Failed to serialize/deserialize: missing field `modules` at line 1 column 16",
+            "module 2 (modular_agent_std::string::TemplateStringModule): unknown config \"templat\"",
+            "module 3: unknown def_name \"modular_agent_not_linked::Module\"",
+            "connection 1.value -> 2.text: \"text\" is not an input of \
+             modular_agent_std::string::TemplateStringModule (inputs: value, config:template)",
+            "connection 1.out -> 2.config:template: \"out\" is not an output of \
+             modular_agent_core::external_module::ExternalInputModule (outputs: value, err)",
+            "connection 2.string -> 9.value: no module \"9\"",
+            "connection 4.3 -> 2.value: \"3\" is not an output of \
+             modular_agent_std::filter::SwitchModule (outputs: 0, 1, 2, _, err)",
+        ]
+    );
+    assert!(text(&out.stderr).contains("2 of 2 patch(es) have problems"));
+}
+
 /// The user's settings.json is read for every run, with or without
 /// `--workspace`, and names itself in the log.
 #[test]
