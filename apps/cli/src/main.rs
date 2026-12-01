@@ -6,6 +6,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use modular_agent_core::workspace::Settings;
 
+mod check;
 mod events;
 mod host;
 mod logging;
@@ -34,6 +35,8 @@ enum Command {
     Serve(serve::ServeArgs),
     /// Run one patch with stdin/stdout wired to its external channels
     Run(run::RunArgs),
+    /// Check patch files against this build's modules without running them
+    Check(check::CheckArgs),
 }
 
 #[tokio::main]
@@ -48,5 +51,6 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Serve(args) => serve::serve(args, overrides).await,
         Command::Run(args) => run::run(args, overrides).await,
+        Command::Check(args) => check::check(args),
     }
 }

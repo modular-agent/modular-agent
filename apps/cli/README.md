@@ -80,6 +80,7 @@ A workspace is any directory with a `.modular_agent/` in it: `ma serve` runs fro
 ```bash
 ma [--log-format text|json] [--settings <file-or-json>] serve --workspace <dir> [server options]
 ma [--log-format text|json] [--settings <file-or-json>] run <patch> [--workspace <dir>] [-i <input>] [-o <output>] [--json] [--drain <duration>] [server options]
+ma check <path>...
 ```
 
 ### Global options
@@ -118,6 +119,25 @@ echo "Hello" | ma run ./patch.json
 cat data.txt | ma run ./patch.json -i query -o result --drain 2s > out.txt
 echo '"{\"a\": 1}"' | ma run --workspace examples/workspace --json --drain 1s -i parse -o parsed parse | jq .a
 ```
+
+### ma check
+
+Checks patch files against the modules linked into this build, without running them. Each argument is a patch file, or a directory searched recursively for `*.json`.
+
+Loading a patch only fails on JSON that is not a patch; everything else is accepted and then does nothing. `ma check` reports those cases, one per line on stdout, and exits with an error if there is any:
+
+- a `def_name` this build does not link
+- a config key the module does not have
+- a connection from or to a module id that is not in the patch
+- a connection from a port that is not one of the module's outputs or `err`, or to one that is neither an input nor a `config:<key>` handle
+
+```bash
+ma check ./my-workspace/.modular_agent/patches
+# patches/digest.json: connection 3.text -> 4.value: "text" is not an output of modular_agent_std::string::TemplateStringModule (outputs: string, err)
+# Error: 1 of 4 patch(es) have problems
+```
+
+Ports and configs are those each module has when built from the file. A module with numbered ports (Switch, Match and the like) has as many as its `n` says, so a wire to a port that only appears once `n` is raised at run time is reported.
 
 ### Server options
 

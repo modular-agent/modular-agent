@@ -950,6 +950,18 @@ impl ModularAgent {
         Ok(def.to_spec())
     }
 
+    /// Returns the spec a module built from `spec` ends up with, without adding
+    /// the module anywhere.
+    ///
+    /// The definition replaces the ports and drops the configs it does not
+    /// declare, and a module with numbered ports or configs then generates its
+    /// own, so this is the only way to know what a stored spec amounts to.
+    pub fn resolve_module_spec(&self, spec: ModuleSpec) -> Result<ModuleSpec> {
+        let id = spec.id.clone();
+        let module = module_new(self.base(), id, spec)?;
+        Ok(module.spec().clone())
+    }
+
     /// Add a module to the specified patch.
     ///
     /// Creates a new module instance from the given spec and adds it to the patch.
