@@ -103,19 +103,27 @@ a module type changes that with a flag:
 
 ```rust
 #[modular_agent(
-    title = "Listener",
+    title = "Watch Directory",
     category = CATEGORY,
-    always_shared,
+    shared,
 )]
 ```
 
-- `shared` — nodes are shared between instances unless the node says otherwise
-  (`ModuleSpec::shared`). For types that are usually wanted once per patch.
-- `always_shared` — nodes are always shared. Use it for a type that cannot be copied:
-  one that holds an external connection (a listener) or registers under a process-wide
-  name (Custom Tool, External In / Out).
+The flag is about where a flow goes, not about saving resources:
 
-The two are mutually exclusive. `Sharing::resolve(spec.shared)` gives the effective
+- `shared` — nodes are shared between instances unless the node says otherwise
+  (`ModuleSpec::shared`). For a type that starts flows from outside events (a file
+  watcher, a microphone, an event subscription): a copy per instance would handle every
+  event once per instance. A patch author who wants exactly that turns it off on the node.
+- `always_shared` — nodes are always shared. For a type whose node is itself a
+  process-wide endpoint, so that a copy has no meaning: one that registers under a
+  process-wide name (Custom Tool, External In / Out).
+- Neither, for a type that only holds something expensive or exclusive: a connection, a
+  client, a device, a model. Keep that in a process-wide cache keyed by its configuration
+  (see "DB connection caching") and let the nodes be copied; every node, in any patch,
+  then uses the one resource.
+
+The two flags are mutually exclusive. `Sharing::resolve(spec.shared)` gives the effective
 value. Patches run as a single instance today, so the flag is recorded but not acted on.
 
 ## UI Hints

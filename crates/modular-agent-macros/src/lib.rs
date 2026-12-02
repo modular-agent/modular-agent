@@ -38,10 +38,11 @@ use syn::{
 /// - `hide_title` - Hide the title in the UI
 /// - `hint(key = value, ...)` - UI hints (e.g., `hint(color = 3, width = 2)`)
 /// - `shared` - Nodes are shared between the instances of a patch unless the
-///   node says otherwise (default: copied for each instance)
-/// - `always_shared` - Nodes are always shared. For types that cannot be
-///   copied: ones holding an external connection, or registered under a
-///   process-wide name
+///   node says otherwise (default: copied for each instance). For types that
+///   start flows from outside events, which a copy per instance would handle
+///   once per instance
+/// - `always_shared` - Nodes are always shared. For types whose node is itself
+///   a process-wide endpoint, such as one registered under a process-wide name
 ///
 /// ## Ports
 ///

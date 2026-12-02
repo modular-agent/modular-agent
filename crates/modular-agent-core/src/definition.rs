@@ -84,12 +84,14 @@ pub enum Sharing {
     #[default]
     PerInstance,
 
-    /// Shared unless the node says otherwise.
+    /// Shared unless the node says otherwise. For types that start flows
+    /// from outside events, which a copy per instance would handle once per
+    /// instance.
     Shared,
 
-    /// Always shared, whatever the node says. For types that cannot be
-    /// copied: ones holding an external connection, or registered under a
-    /// process-wide name.
+    /// Always shared, whatever the node says. For types whose node is itself
+    /// a process-wide endpoint, such as one registered under a process-wide
+    /// name, so that a copy has no meaning.
     AlwaysShared,
 }
 

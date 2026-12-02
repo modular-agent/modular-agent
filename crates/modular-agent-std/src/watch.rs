@@ -45,6 +45,7 @@ const DEBOUNCE_DEFAULT: &str = "500ms";
 #[modular_agent(
     title = "Watch Directory",
     category = CATEGORY,
+    shared,
     outputs = [PORT_EVENT],
     string_config(name = CONFIG_PATH, default = ""),
     boolean_config(name = CONFIG_RECURSIVE, default = true),
