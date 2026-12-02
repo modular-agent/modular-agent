@@ -22,6 +22,8 @@ export type ModuleDefinition = {
   configs?: ModuleConfigSpecs | null;
   global_configs?: ModuleGlobalConfigs | null;
   hints?: Record<string, any>;
+  // Absent means "per_instance".
+  sharing?: "per_instance" | "shared" | "always_shared";
 };
 
 export type ModuleConfigSpecs = Record<string, ModuleConfigSpec>;
@@ -54,13 +56,18 @@ export type ModuleConfigs = Record<string, any>;
 export type ModuleSpecExtensions = Record<string, any>;
 
 export type ModuleSpec = {
+  // Runtime id: assigned anew every time the patch is loaded.
   id?: string | null;
+  // Id of the node within its patch, the same across loads.
+  node_id?: string | null;
   def_name: string;
   inputs?: string[] | null;
   outputs?: string[] | null;
   configs?: ModuleConfigs | null;
   config_specs?: ModuleConfigSpecs | null;
   disabled?: boolean | null;
+  // Absent or null follows the definition's `sharing`.
+  shared?: boolean | null;
 } & ModuleSpecExtensions;
 
 export type ConnectionSpec = {

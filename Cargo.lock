@@ -3543,6 +3543,7 @@ dependencies = [
  "env_logger",
  "fnv",
  "futures-util",
+ "getrandom 0.4.3",
  "http",
  "im",
  "indexmap 2.14.2",

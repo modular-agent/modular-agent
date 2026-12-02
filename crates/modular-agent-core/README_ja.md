@@ -85,6 +85,10 @@ async fn main() -> Result<(), Error> {
 
 **`ModuleDefinition`** は `#[modular_agent]` マクロが生成・登録する設計図です: kind、title、description、category、UI ヒント、ポート一覧、config spec（各 config キーの型とデフォルト値）。**`ModuleSpec`** はパッチ内の定義のインスタンス 1 つです: id、定義を参照する `def_name`、そのインスタンスのポートと config 値、位置などのエディタメタデータ。
 
+モジュールには id が 2 つあります。パッチファイルの `id` は**ノード id** です: 保存と読み込みをまたいで変わらず、connections はこれを参照します。読み込んだパッチに追加したモジュールには、ランダムな 16 桁の hex のノード id が付きます。手で書いた id はそのまま使われます。読み込んだパッチの `id` は**実行時 id** です: プロセス内で一意で、読み込みのたびに振り直され、ノード id は `node_id` に入ります。`PatchSpec::to_json` はファイルの形で書き出します。
+
+spec の `shared` は、そのノードをパッチの全インスタンスで共有するか、インスタンスごとに複製するかを表します。指定がなければ定義の `sharing` に従います（既定の `per_instance`、`shared`、ノードから変更できない `always_shared`）。現在パッチは 1 つのインスタンスで動くので、この指定は保存されるだけで、動作にはまだ影響しません。
+
 古い定義に対して書かれたパッチを開くと、`reconcile_spec()` が各 spec を移行します: 欠けている config キーは現在のデフォルト値で埋められ、定義に存在しなくなったキーは `_` 接頭辞にリネームされ（モジュールは `new()` の中で一度だけ読み取れるため lazy migration が可能。その後は取り除かれる）、ポートと config spec は現在の定義で上書きされます。
 
 ### Patch の JSON 形式
@@ -97,7 +101,7 @@ async fn main() -> Result<(), Error> {
   "name": "Echo",
   "modules": [
     {
-      "id": "in", // パッチ内ローカルなモジュール id。connections から参照される
+      "id": "in", // ノード id。読み込みをまたいで変わらず、connections から参照される
       "def_name": "modular_agent_core::external_module::ExternalInputModule",
       "outputs": ["value"], // このモジュールの出力ポート
       "configs": { "name": "input" } // このインスタンスの config 値

@@ -96,6 +96,28 @@ Policy only — not implemented yet. Do not restructure descriptions in anticipa
 - Translations will ship as package-bundled `locales/<lang>.json` catalogs (module name → title / description / config descriptions), resolved by core as an overlay in `get_module_definitions`. The `ModuleDefinition` data model is unchanged; untranslated keys fall back to English.
 - A catalog format (same shape as Node-RED / VS Code extensions) rather than per-module markdown files, because the translation targets include `title` and config descriptions, not just `description`.
 
+## Sharing
+
+A patch can run as several instances. By default a node is copied for each instance;
+a module type changes that with a flag:
+
+```rust
+#[modular_agent(
+    title = "Listener",
+    category = CATEGORY,
+    always_shared,
+)]
+```
+
+- `shared` — nodes are shared between instances unless the node says otherwise
+  (`ModuleSpec::shared`). For types that are usually wanted once per patch.
+- `always_shared` — nodes are always shared. Use it for a type that cannot be copied:
+  one that holds an external connection (a listener) or registers under a process-wide
+  name (Custom Tool, External In / Out).
+
+The two are mutually exclusive. `Sharing::resolve(spec.shared)` gives the effective
+value. Patches run as a single instance today, so the flag is recorded but not acted on.
+
 ## UI Hints
 
 Use `hint(...)` to attach UI presentation metadata at the definition level:

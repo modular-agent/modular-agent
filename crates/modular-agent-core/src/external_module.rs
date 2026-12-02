@@ -103,6 +103,7 @@ const CONFIG_NAME: &str = "name";
 #[modular_agent(
     kind = "External",
     title = "->ExtOut",
+    always_shared,
     category = CATEGORY,
     inputs = [PORT_VALUE],
     string_config(
@@ -165,6 +166,7 @@ impl AsModule for ExternalOutputModule {
 #[modular_agent(
     kind = "External",
     title = "ExtIn->",
+    always_shared,
     category = CATEGORY,
     outputs = [PORT_VALUE],
     string_config(

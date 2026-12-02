@@ -14,7 +14,7 @@ use crate::config::{ModuleConfigs, ModuleConfigsMap};
 use crate::context::ModuleContext;
 use crate::definition::{ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 use crate::error::{Error, Result};
-use crate::id::{new_id, update_ids};
+use crate::id::{assign_node_id, new_id, update_ids};
 use crate::message::{self, ModuleEventMessage};
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
 use crate::patch::{Patch, PatchInfo};
@@ -974,11 +974,14 @@ impl ModularAgent {
 
         let id = new_id();
         spec.id = id.clone();
+
+        // Held from choosing the node id until the module is in the patch,
+        // so two concurrent adds cannot pick the same one.
+        let mut patch = patch.lock().await;
+        assign_node_id(&mut spec, &mut patch.node_ids());
         // Register the constructed spec: new() may have generated dynamic
         // configs/ports via update_spec, and the patch must reflect them.
         let constructed = self.add_module_internal(patch_id.clone(), spec)?;
-
-        let mut patch = patch.lock().await;
         patch.add_module(constructed);
         drop(patch);
 
@@ -1094,6 +1097,8 @@ impl ModularAgent {
     /// Add modules and connections to the specified patch.
     ///
     /// The ids of the given modules and connections are changed to new unique ids.
+    /// A module keeps its node id when the patch has no module with that id
+    /// (re-adding a removed module) and gets a new one otherwise (pasting a copy).
     /// The modules are not started automatically, even if the patch is running.
     pub async fn add_modules_and_connections(
         &self,
@@ -1101,12 +1106,12 @@ impl ModularAgent {
         modules: &Vec<ModuleSpec>,
         connections: &Vec<ConnectionSpec>,
     ) -> Result<(Vec<ModuleSpec>, Vec<ConnectionSpec>)> {
-        let (modules, connections) = update_ids(modules, connections);
-
         let patch = self
             .get_patch(patch_id)
             .ok_or_else(|| Error::PatchNotFound(patch_id.to_string()))?;
         let mut patch = patch.lock().await;
+
+        let (modules, connections) = update_ids(modules, connections, &mut patch.node_ids());
 
         // Track progress so a mid-batch failure can be rolled back: a
         // partial batch must not leave modules in the spec (or the runtime
