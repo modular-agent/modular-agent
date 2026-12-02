@@ -44,8 +44,6 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/text-embedding-3-small";
 )]
 pub struct EmbeddingsModule {
     data: ModuleData,
-    #[cfg(feature = "openai")]
-    openai_manager: openai_client::OpenAIManager,
 }
 
 #[async_trait]
@@ -53,8 +51,6 @@ impl AsModule for EmbeddingsModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            #[cfg(feature = "openai")]
-            openai_manager: openai_client::OpenAIManager::new(),
         })
     }
 
@@ -101,7 +97,7 @@ impl EmbeddingsModule {
         model_id: &ModelIdentifier,
         config_options: ValueMap<String, Value>,
     ) -> Result<()> {
-        let client = self.openai_manager.get_client(&model_id.config)?;
+        let client = openai_client::get_client(&model_id.config)?;
         let model_name = model_id.model_name.as_str();
 
         if port == PORT_STRING {

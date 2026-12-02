@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use modular_agent_core::tool;
 use modular_agent_core::{
     ContentBlock, Error, Message, MessageContent, Result, ToolCall, ToolCallFunction, Usage, Value,
@@ -19,39 +21,24 @@ pub(crate) struct OpenAIClient {
     api_base: String,
 }
 
-pub struct OpenAIManager {
-    clients: ClientCache<OpenAIClient>,
-}
+static CLIENTS: LazyLock<ClientCache<OpenAIClient>> = LazyLock::new(ClientCache::new);
 
-impl OpenAIManager {
-    pub fn new() -> Self {
-        Self {
-            clients: ClientCache::new(),
-        }
-    }
-
-    pub(crate) fn get_client(&self, provider: &Provider) -> Result<OpenAIClient> {
-        self.clients.get_or_build(provider, |provider| {
-            // Timeouts keep a hung server from blocking process() forever;
-            // read_timeout is idle time between reads, so streaming is safe.
-            let http = reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .read_timeout(std::time::Duration::from_secs(120))
-                .build()
-                .map_err(|e| Error::IoError(format!("OpenAI client build error: {}", e)))?;
-            Ok(OpenAIClient {
-                http,
-                api_key: provider.api_key()?,
-                api_base: provider.base_url().to_string(),
-            })
+/// The process-wide client for a provider, built on first use.
+pub(crate) fn get_client(provider: &Provider) -> Result<OpenAIClient> {
+    CLIENTS.get_or_build(provider, |provider| {
+        // Timeouts keep a hung server from blocking process() forever;
+        // read_timeout is idle time between reads, so streaming is safe.
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(120))
+            .build()
+            .map_err(|e| Error::IoError(format!("OpenAI client build error: {}", e)))?;
+        Ok(OpenAIClient {
+            http,
+            api_key: provider.api_key()?,
+            api_base: provider.base_url().to_string(),
         })
-    }
-}
-
-impl Default for OpenAIManager {
-    fn default() -> Self {
-        Self::new()
-    }
+    })
 }
 
 // ============================================================================
@@ -1508,6 +1495,23 @@ mod tests {
         assert!(key.len() <= 64, "key len was {}", key.len());
         // Round-trips as valid UTF-8 (would panic on a bad boundary slice).
         assert!(!key.is_empty());
+    }
+
+    #[test]
+    fn test_get_client_is_shared_process_wide() {
+        let config = crate::models_config::test_support::config_from_json(
+            r#"{ "providers": { "openai-shared-client-test": {
+                "baseUrl": "http://localhost:1/v1", "api": "openai-completions"
+            } } }"#,
+        );
+        let provider = config.provider("openai-shared-client-test").unwrap();
+        get_client(provider).unwrap();
+
+        // No module owns a cache, so any later caller, including a module
+        // created afterwards, gets the client built above instead of a new one.
+        CLIENTS
+            .get_or_build(provider, |_| Err(Error::IoError("rebuilt".into())))
+            .unwrap();
     }
 
     #[test]

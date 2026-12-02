@@ -110,8 +110,11 @@ impl ModelIdentifier {
     }
 }
 
-/// Per-module cache of provider clients, one per provider ID, since a
-/// module's `model` config can move between providers while it runs.
+/// Cache of provider clients, one per provider ID. Each client type keeps a
+/// single process-wide instance, so modules share connections and a module
+/// created per call does not open new ones. Entries are never replaced:
+/// `models.json` is read once per process, so a provider ID always means the
+/// same connection settings.
 #[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
 pub(crate) struct ClientCache<C> {
     clients: Mutex<HashMap<String, C>>,

@@ -21,121 +21,98 @@ use crate::openai_client;
 pub(crate) const SUMMARY_RETRY_BASE_DELAY_MS: i64 = 1000;
 pub(crate) const SUMMARY_TIMEOUT_SECS: i64 = 300;
 
-/// The provider client caches an LLM-calling module holds. Each manager
-/// resolves credentials from the `Chat` module's global configs (falling back
-/// to environment variables), so any module embedding this bundle gets
-/// provider access without registering global configs of its own.
-pub(crate) struct ProviderManagers {
-    #[cfg(feature = "claude")]
-    claude: claude_client::ClaudeManager,
-    #[cfg(feature = "openai")]
-    openai: openai_client::OpenAIManager,
-}
-
-impl ProviderManagers {
-    pub(crate) fn new() -> Self {
-        Self {
-            #[cfg(feature = "claude")]
-            claude: claude_client::ClaudeManager::new(),
-            #[cfg(feature = "openai")]
-            openai: openai_client::OpenAIManager::new(),
+/// One non-streaming summarization request against the given model: no
+/// tools, no thinking, provider defaults for sampling. Runs under the
+/// retry policy and the flow's cancellation token. `max_output_tokens`
+/// caps the response length when set; `None` keeps each provider's
+/// default behavior.
+#[cfg_attr(
+    not(any(feature = "openai", feature = "claude")),
+    allow(unused_variables)
+)]
+pub(crate) async fn summarize(
+    ctx: &ModuleContext,
+    model_id: &ModelIdentifier,
+    prompt: String,
+    retry: RetryPolicy,
+    max_output_tokens: Option<u32>,
+) -> Result<String> {
+    // Annotated: with no provider feature enabled only the diverging
+    // fallback arm remains, and the binding's type cannot be inferred.
+    let message: Message = match model_id.provider {
+        #[cfg(feature = "openai")]
+        crate::provider::ProviderKind::OpenAI => {
+            let client = openai_client::get_client(&model_id.config)?;
+            let mut request = serde_json::json!({
+                "model": model_id.model_name,
+                "messages": [openai_client::message_to_chat_json(&Message::user(prompt))],
+                "stream": false,
+            });
+            if let Some(n) = max_output_tokens {
+                request["max_tokens"] = serde_json::json!(n);
+            }
+            let url = client.chat_completions_url();
+            let res: openai_client::ChatCompletionResponse = request_or_cancelled(
+                ctx.cancel_token(),
+                retry.run(|| client.post_json(&url, &request)),
+            )
+            .await?;
+            let choice = res.choices.first().ok_or_else(|| {
+                Error::IoError("Summarization response has no choices".to_string())
+            })?;
+            openai_client::message_from_chat_response(&choice.message)
         }
-    }
-
-    /// One non-streaming summarization request against the given model: no
-    /// tools, no thinking, provider defaults for sampling. Runs under the
-    /// retry policy and the flow's cancellation token. `max_output_tokens`
-    /// caps the response length when set; `None` keeps each provider's
-    /// default behavior.
-    #[cfg_attr(
-        not(any(feature = "openai", feature = "claude")),
-        allow(unused_variables)
-    )]
-    pub(crate) async fn summarize(
-        &self,
-        ctx: &ModuleContext,
-        model_id: &ModelIdentifier,
-        prompt: String,
-        retry: RetryPolicy,
-        max_output_tokens: Option<u32>,
-    ) -> Result<String> {
-        // Annotated: with no provider feature enabled only the diverging
-        // fallback arm remains, and the binding's type cannot be inferred.
-        let message: Message = match model_id.provider {
-            #[cfg(feature = "openai")]
-            crate::provider::ProviderKind::OpenAI => {
-                let client = self.openai.get_client(&model_id.config)?;
-                let mut request = serde_json::json!({
-                    "model": model_id.model_name,
-                    "messages": [openai_client::message_to_chat_json(&Message::user(prompt))],
-                    "stream": false,
-                });
-                if let Some(n) = max_output_tokens {
-                    request["max_tokens"] = serde_json::json!(n);
-                }
-                let url = client.chat_completions_url();
-                let res: openai_client::ChatCompletionResponse = request_or_cancelled(
-                    ctx.cancel_token(),
-                    retry.run(|| client.post_json(&url, &request)),
-                )
-                .await?;
-                let choice = res.choices.first().ok_or_else(|| {
-                    Error::IoError("Summarization response has no choices".to_string())
-                })?;
-                openai_client::message_from_chat_response(&choice.message)
-            }
-            #[cfg(feature = "claude")]
-            crate::provider::ProviderKind::Claude => {
-                let client = self.claude.get_client(&model_id.config)?;
-                // Same non-streaming default as ChatModule: cap at 8192 so a
-                // runaway generation cannot outlive the per-attempt timeout.
-                let default_cap = crate::capabilities::resolve_entry(model_id)
-                    .max_tokens
-                    .unwrap_or(crate::capabilities::DEFAULT_MAX_TOKENS)
-                    .min(crate::capabilities::DEFAULT_MAX_TOKENS);
-                let max_tokens = match max_output_tokens {
-                    Some(n) => n.min(default_cap),
-                    None => default_cap,
-                };
-                let prompt_messages =
-                    im::vector![modular_agent_core::Value::from(Message::user(prompt))];
-                let (system, claude_messages) = claude_client::messages_to_claude(&prompt_messages);
-                let request = claude_client::ClaudeRequest {
-                    model: model_id.model_name.clone(),
-                    max_tokens,
-                    messages: claude_messages,
-                    system: system.map(claude_client::ClaudeContent::Text),
-                    stream: None,
-                    tools: None,
-                    thinking: None,
-                    output_config: None,
-                    temperature: None,
-                    top_p: None,
-                };
-                let response = request_or_cancelled(
-                    ctx.cancel_token(),
-                    retry.run(|| client.create_message(&request)),
-                )
-                .await?;
-                claude_client::message_from_claude_response(&response)
-            }
-            #[allow(unreachable_patterns)]
-            _ => {
-                return Err(Error::InvalidConfig(format!(
-                    "Provider {:?} not enabled. Enable the corresponding feature.",
-                    model_id.provider
-                )));
-            }
-        };
-
-        let summary = message.text().trim().to_string();
-        if summary.is_empty() {
-            return Err(Error::IoError(
-                "Summarization returned an empty response".to_string(),
-            ));
+        #[cfg(feature = "claude")]
+        crate::provider::ProviderKind::Claude => {
+            let client = claude_client::get_client(&model_id.config)?;
+            // Same non-streaming default as ChatModule: cap at 8192 so a
+            // runaway generation cannot outlive the per-attempt timeout.
+            let default_cap = crate::capabilities::resolve_entry(model_id)
+                .max_tokens
+                .unwrap_or(crate::capabilities::DEFAULT_MAX_TOKENS)
+                .min(crate::capabilities::DEFAULT_MAX_TOKENS);
+            let max_tokens = match max_output_tokens {
+                Some(n) => n.min(default_cap),
+                None => default_cap,
+            };
+            let prompt_messages =
+                im::vector![modular_agent_core::Value::from(Message::user(prompt))];
+            let (system, claude_messages) = claude_client::messages_to_claude(&prompt_messages);
+            let request = claude_client::ClaudeRequest {
+                model: model_id.model_name.clone(),
+                max_tokens,
+                messages: claude_messages,
+                system: system.map(claude_client::ClaudeContent::Text),
+                stream: None,
+                tools: None,
+                thinking: None,
+                output_config: None,
+                temperature: None,
+                top_p: None,
+            };
+            let response = request_or_cancelled(
+                ctx.cancel_token(),
+                retry.run(|| client.create_message(&request)),
+            )
+            .await?;
+            claude_client::message_from_claude_response(&response)
         }
-        Ok(summary)
+        #[allow(unreachable_patterns)]
+        _ => {
+            return Err(Error::InvalidConfig(format!(
+                "Provider {:?} not enabled. Enable the corresponding feature.",
+                model_id.provider
+            )));
+        }
+    };
+
+    let summary = message.text().trim().to_string();
+    if summary.is_empty() {
+        return Err(Error::IoError(
+            "Summarization returned an empty response".to_string(),
+        ));
     }
+    Ok(summary)
 }
 
 /// The structured summarization prompt. With a previous summary the prompt
