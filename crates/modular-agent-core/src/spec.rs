@@ -56,11 +56,38 @@ impl PatchSpec {
         Some(self.connections.remove(index))
     }
 
-    /// Serializes this patch to a pretty-printed JSON string.
+    /// Serializes this patch to the pretty-printed JSON stored in a patch file.
+    ///
+    /// A patch file identifies modules by node id: each module's `id` is
+    /// written as its node id and the connections are rewritten to match, so
+    /// the file does not change from one load to the next. A spec that is
+    /// already in that form is written unchanged.
     pub fn to_json(&self) -> Result<String> {
-        let json = serde_json::to_string_pretty(self)
+        let json = serde_json::to_string_pretty(&self.to_definition())
             .map_err(|e| Error::SerializationError(e.to_string()))?;
         Ok(json)
+    }
+
+    fn to_definition(&self) -> PatchSpec {
+        let mut spec = self.clone();
+        let mut node_ids = FnvIndexMap::default();
+        for module in &mut spec.modules {
+            if module.node_id.is_empty() {
+                continue;
+            }
+            let node_id = std::mem::take(&mut module.node_id);
+            let runtime_id = std::mem::replace(&mut module.id, node_id.clone());
+            node_ids.insert(runtime_id, node_id);
+        }
+        for connection in &mut spec.connections {
+            if let Some(node_id) = node_ids.get(&connection.source) {
+                connection.source = node_id.clone();
+            }
+            if let Some(node_id) = node_ids.get(&connection.target) {
+                connection.target = node_id.clone();
+            }
+        }
+        spec
     }
 
     /// Deserializes a patch from a JSON string.
@@ -77,9 +104,20 @@ impl PatchSpec {
 /// including its ID, definition reference, ports, and configuration values.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModuleSpec {
-    /// Unique identifier for this module instance.
+    /// Identifier of this module.
+    ///
+    /// In a loaded patch this is the runtime id: unique in the process and
+    /// assigned anew on every load. In a patch file it is the node id (see
+    /// [`node_id`](Self::node_id)), and connections in the file refer to it.
     #[serde(skip_serializing_if = "String::is_empty", default)]
     pub id: String,
+
+    /// Identifier of this module within its patch, the same across loads.
+    ///
+    /// Set on every module of a loaded patch. A patch file stores it as `id`
+    /// instead, so it is empty in a spec read from one.
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub node_id: String,
 
     /// Name of the ModuleDefinition this module is based on.
     #[serde(skip_serializing_if = "String::is_empty", default)]
@@ -105,6 +143,12 @@ pub struct ModuleSpec {
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     pub disabled: bool,
 
+    /// Whether this node is shared by every instance of the patch (`true`)
+    /// or copied for each instance (`false`). `None` follows the module
+    /// type's default; see [`Sharing`](crate::Sharing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
+
     /// Extension fields for custom data.
     #[serde(flatten)]
     pub extensions: FnvIndexMap<String, serde_json::Value>,
@@ -113,10 +157,10 @@ pub struct ModuleSpec {
 impl ModuleSpec {
     /// Updates this module spec from a JSON value.
     ///
-    /// Known fields (id, def_name, inputs, outputs, configs, disabled) are parsed
-    /// and applied. `configs` is merged key by key into the current values;
-    /// the other fields are replaced. Unknown fields are stored in the
-    /// extensions map.
+    /// Known fields (id, def_name, inputs, outputs, configs, disabled, shared)
+    /// are parsed and applied. `configs` is merged key by key into the current
+    /// values; the other fields are replaced. `node_id` cannot be changed and
+    /// is ignored. Unknown fields are stored in the extensions map.
     pub fn update(&mut self, value: &JsonValue) -> Result<()> {
         let update_map = value
             .as_object()
@@ -128,6 +172,11 @@ impl ModuleSpec {
                     if let Some(id_str) = v.as_str() {
                         self.id = id_str.to_string();
                     }
+                }
+                "node_id" => {
+                    // Fixed for the life of the node. Named here so it does
+                    // not fall through to the extensions, where it would be
+                    // serialized as a second `node_id` key.
                 }
                 "def_name" => {
                     if let Some(def_name_str) = v.as_str() {
@@ -174,6 +223,14 @@ impl ModuleSpec {
                 "disabled" => {
                     if let Some(disabled_bool) = v.as_bool() {
                         self.disabled = disabled_bool;
+                    }
+                }
+                "shared" => {
+                    // null goes back to the module type's default
+                    if v.is_null() {
+                        self.shared = None;
+                    } else if let Some(shared_bool) = v.as_bool() {
+                        self.shared = Some(shared_bool);
                     }
                 }
                 _ => {

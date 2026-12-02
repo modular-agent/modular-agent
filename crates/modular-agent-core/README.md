@@ -85,6 +85,10 @@ async fn main() -> Result<(), Error> {
 
 An **`ModuleDefinition`** is the blueprint the `#[modular_agent]` macro generates and registers: kind, title, description, category, UI hints, port lists, and config specs (each config key with its type and default). An **`ModuleSpec`** is one instance of a definition inside a patch: an id, the `def_name` referencing the definition, the instance's ports and config values, and editor metadata such as position.
 
+A module has two ids. In a patch file, `id` is the **node id**: it stays the same across saves and loads, and connections refer to it. A module added to a loaded patch gets a random 16-digit hex node id; ids written by hand are kept as they are. In a loaded patch, `id` is the **runtime id**, unique in the process and assigned anew on every load, and the node id is carried in `node_id`. `PatchSpec::to_json` writes the file form.
+
+`shared` on a spec says whether the node is shared by every instance of the patch or copied for each one; when absent, the definition's `sharing` decides (`per_instance` by default, `shared`, or `always_shared`, which a node cannot override). Patches run as a single instance today, so the setting is stored but has no effect yet.
+
 When a patch written against older definitions is opened, `reconcile_spec()` migrates each spec: missing config keys are filled with the current defaults, keys that no longer exist in the definition are renamed with a `_` prefix (a module can still read them once in `new()` for lazy migration before they are stripped), and ports and config specs are overwritten from the current definition.
 
 ### Patch JSON
@@ -97,7 +101,7 @@ A patch is a JSON file with `modules` and `connections`. This is [`examples/patc
   "name": "Echo",
   "modules": [
     {
-      "id": "in", // patch-local module id, referenced by connections
+      "id": "in", // node id: stable across loads, referenced by connections
       "def_name": "modular_agent_core::external_module::ExternalInputModule",
       "outputs": ["value"], // this module's output ports
       "configs": { "name": "input" } // config values for this instance

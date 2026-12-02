@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
@@ -29,9 +31,17 @@ pub struct Patch {
 impl Patch {
     /// Creates a new patch with the given specification.
     ///
-    /// All IDs in the spec (modules and connections) are regenerated to ensure uniqueness.
+    /// Every module gets a new runtime id, and the connections are rewritten
+    /// to match. The id a module had in the spec becomes its node id, unless
+    /// the spec already carries one (a spec taken from a loaded patch does).
     pub fn new(mut spec: PatchSpec) -> Self {
-        let (modules, connections) = update_ids(&spec.modules, &spec.connections);
+        for module in &mut spec.modules {
+            if module.node_id.is_empty() {
+                module.node_id = module.id.clone();
+            }
+        }
+        let (modules, connections) =
+            update_ids(&spec.modules, &spec.connections, &mut HashSet::new());
         spec.modules = modules;
         spec.connections = connections;
 
@@ -51,6 +61,15 @@ impl Patch {
     /// Returns a reference to the patch specification.
     pub fn spec(&self) -> &PatchSpec {
         &self.spec
+    }
+
+    /// Returns the node ids of the modules in this patch.
+    pub(crate) fn node_ids(&self) -> HashSet<String> {
+        self.spec
+            .modules
+            .iter()
+            .map(|module| module.node_id.clone())
+            .collect()
     }
 
     /// Updates the patch specification from a JSON value.

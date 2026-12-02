@@ -10,6 +10,7 @@ mod suites {
     mod event_test;
     mod external_test;
     mod modular_agent_test;
+    mod node_id_test;
     mod patch_name_test;
     mod patch_test;
     mod run_tool_calls_test;

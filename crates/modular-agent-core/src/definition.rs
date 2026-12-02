@@ -64,9 +64,49 @@ pub struct ModuleDefinition {
     #[serde(default, skip_serializing_if = "FnvIndexMap::is_empty")]
     pub hints: FnvIndexMap<String, JsonValue>,
 
+    /// Whether nodes of this type are shared between the instances of a patch.
+    #[serde(default, skip_serializing_if = "Sharing::is_per_instance")]
+    pub sharing: Sharing,
+
     /// Factory function to create new module instances.
     #[serde(skip)]
     pub new_boxed: Option<ModuleNewBoxedFn>,
+}
+
+/// How nodes of a module type behave when a patch runs as several instances.
+///
+/// A shared node exists once and serves every instance; any other node is
+/// copied for each instance.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sharing {
+    /// Copied for each instance unless the node says otherwise.
+    #[default]
+    PerInstance,
+
+    /// Shared unless the node says otherwise.
+    Shared,
+
+    /// Always shared, whatever the node says. For types that cannot be
+    /// copied: ones holding an external connection, or registered under a
+    /// process-wide name.
+    AlwaysShared,
+}
+
+impl Sharing {
+    /// Returns whether a node of this type is shared, given the node's own
+    /// setting ([`ModuleSpec::shared`]).
+    pub fn resolve(self, node: Option<bool>) -> bool {
+        match self {
+            Sharing::PerInstance => node.unwrap_or(false),
+            Sharing::Shared => node.unwrap_or(true),
+            Sharing::AlwaysShared => true,
+        }
+    }
+
+    fn is_per_instance(&self) -> bool {
+        *self == Sharing::PerInstance
+    }
 }
 
 /// A map of configuration keys to their specifications.
@@ -519,13 +559,22 @@ impl ModuleDefinition {
         self
     }
 
+    /// Sets how nodes of this type are shared between the instances of a
+    /// patch. Returns self for method chaining.
+    pub fn sharing(mut self, sharing: Sharing) -> Self {
+        self.sharing = sharing;
+        self
+    }
+
     /// Creates a new module specification from this definition.
     ///
     /// Generates a unique ID and copies the definition's ports and configs
-    /// to create a new instance specification.
+    /// to create a new instance specification. The node id is left empty;
+    /// it is assigned when the spec is added to a patch.
     pub fn to_spec(&self) -> ModuleSpec {
         ModuleSpec {
             id: new_id(),
+            node_id: String::new(),
             def_name: self.name.clone(),
             inputs: self.inputs.clone(),
             outputs: self.outputs.clone(),
@@ -536,6 +585,9 @@ impl ModuleDefinition {
             }),
             config_specs: self.configs.clone(),
             disabled: false,
+            // None follows `sharing`, so a later change of the type's
+            // default reaches nodes that never chose.
+            shared: None,
             extensions: FnvIndexMap::default(),
         }
     }
@@ -548,6 +600,7 @@ impl ModuleDefinition {
     /// - Renames stale keys (not in definition) with `_` prefix for lazy migration
     /// - Overwrites `config_specs` with current definition metadata
     /// - Overwrites ports with current definition ports
+    /// - Clears `shared` when the type is always shared
     ///
     /// Keys already starting with `_` are skipped during rename (idempotency).
     /// `_`-prefixed keys are cleaned up by `ModuleData::new()`.
@@ -564,6 +617,10 @@ impl ModuleDefinition {
 
         // config_specs
         spec.config_specs = self.configs.clone();
+
+        if self.sharing == Sharing::AlwaysShared {
+            spec.shared = None;
+        }
 
         // Configs
         let def_keys: Option<std::collections::HashSet<&str>> = self
@@ -1056,6 +1113,34 @@ mod tests {
         assert!(specs.contains_key("count"));
         assert!(specs.contains_key("enabled"));
         assert_eq!(specs.len(), 3);
+    }
+
+    #[test]
+    fn test_sharing_resolve() {
+        assert!(!Sharing::PerInstance.resolve(None));
+        assert!(Sharing::PerInstance.resolve(Some(true)));
+        assert!(Sharing::Shared.resolve(None));
+        assert!(!Sharing::Shared.resolve(Some(false)));
+        assert!(Sharing::AlwaysShared.resolve(None));
+        assert!(Sharing::AlwaysShared.resolve(Some(false)));
+    }
+
+    #[test]
+    fn test_reconcile_clears_shared_only_when_always_shared() {
+        let mut spec = ModuleSpec {
+            shared: Some(false),
+            ..Default::default()
+        };
+
+        reconcile_def()
+            .sharing(Sharing::Shared)
+            .reconcile_spec(&mut spec);
+        assert_eq!(spec.shared, Some(false));
+
+        reconcile_def()
+            .sharing(Sharing::AlwaysShared)
+            .reconcile_spec(&mut spec);
+        assert_eq!(spec.shared, None);
     }
 
     #[test]

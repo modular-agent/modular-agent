@@ -21,6 +21,9 @@ fnv = "1"
 # default-features = false + alloc: only the order-preserving stream
 # combinators (buffered) are needed for parallel tool execution.
 futures-util = { version = "0.3", optional = true, default-features = false, features = ["alloc"] }
+# Random node ids for patch files. Same version uuid resolves to, so the
+# default build gains no crate.
+getrandom = "0.4"
 # mcp-http-client only: HeaderName/HeaderValue for custom request headers
 # (rmcp does not re-export the http crate).
 http = { version = "1", optional = true }
