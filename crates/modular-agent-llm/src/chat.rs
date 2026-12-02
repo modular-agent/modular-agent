@@ -138,10 +138,6 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
 )]
 pub struct ChatModule {
     data: ModuleData,
-    #[cfg(feature = "claude")]
-    claude_manager: claude_client::ClaudeManager,
-    #[cfg(feature = "openai")]
-    openai_manager: openai_client::OpenAIManager,
 }
 
 #[async_trait]
@@ -149,10 +145,6 @@ impl AsModule for ChatModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            #[cfg(feature = "claude")]
-            claude_manager: claude_client::ClaudeManager::new(),
-            #[cfg(feature = "openai")]
-            openai_manager: openai_client::OpenAIManager::new(),
         })
     }
 
@@ -325,7 +317,7 @@ impl ChatModule {
         let prompt_cache_key = (cache_retention != CacheRetention::None)
             .then(|| openai_client::prompt_cache_key(self.patch_id(), self.id()));
 
-        let client = self.openai_manager.get_client(&model_id.config)?;
+        let client = openai_client::get_client(&model_id.config)?;
         let model_name = model_id.model_name.as_str();
 
         let tools_json: Vec<serde_json::Value> = if config_tools.is_empty() {
@@ -705,7 +697,7 @@ impl ChatModule {
     ) -> Result<()> {
         use modular_agent_core::tool::list_tool_infos_patterns;
 
-        let client = self.claude_manager.get_client(&model_id.config)?;
+        let client = claude_client::get_client(&model_id.config)?;
         let model_name = model_id.model_name.as_str();
 
         // Convert messages (separate system)

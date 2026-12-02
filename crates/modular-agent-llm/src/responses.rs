@@ -95,7 +95,6 @@ const DEFAULT_MODEL: &str = "openai/gpt-5-mini";
 )]
 pub struct ResponsesModule {
     data: ModuleData,
-    openai_manager: openai_client::OpenAIManager,
     last_response_id: Option<String>,
     /// Provider that issued `last_response_id`.
     last_response_provider: Option<String>,
@@ -106,7 +105,6 @@ impl AsModule for ResponsesModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            openai_manager: openai_client::OpenAIManager::new(),
             last_response_id: None,
             last_response_provider: None,
         })
@@ -247,7 +245,7 @@ impl ResponsesModule {
     ) -> Result<()> {
         use modular_agent_core::tool::list_tool_infos_patterns;
 
-        let client = self.openai_manager.get_client(&model_id.config)?;
+        let client = openai_client::get_client(&model_id.config)?;
         let model_name = model_id.model_name.as_str();
         self.scope_state_to_provider(&model_id.config.id);
 
