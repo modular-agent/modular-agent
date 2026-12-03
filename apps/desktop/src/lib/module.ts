@@ -158,8 +158,7 @@ export const NODE_COLOR_VALUES: Record<number, string> = {
 // Kind-based default color: module kind → CSS color variable
 export const KIND_COLOR_VALUES: Record<string, string> = {
   default: "var(--color-module-4)",
-  External: "var(--color-module-5)",
-  Local: "var(--color-module-5)",
+  Channel: "var(--color-module-5)",
   Display: "var(--color-module-3)",
   Input: "var(--color-module-6)",
   UI: "var(--color-module-2)",
@@ -168,8 +167,7 @@ export const KIND_COLOR_VALUES: Record<string, string> = {
 // Kind-based default color: module kind → palette index (numeric)
 export const KIND_COLOR_DEFAULTS: Record<string, number> = {
   default: 4,
-  External: 5,
-  Local: 5,
+  Channel: 5,
   Display: 3,
   Input: 6,
   UI: 2,

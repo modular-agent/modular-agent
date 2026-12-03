@@ -30,7 +30,7 @@
     },
     {
       "id": "302",
-      "def_name": "modular_agent_core::external_module::LocalInputModule",
+      "def_name": "modular_agent_core::channel_module::LocalChannelInModule",
       "outputs": [
         "value"
       ],
@@ -48,7 +48,7 @@
     },
     {
       "id": "303",
-      "def_name": "modular_agent_core::external_module::LocalOutputModule",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
       "inputs": [
         "value"
       ],

@@ -42,13 +42,13 @@
 //! - `test-utils` - Testing utilities including TestProbeModule
 
 mod channel;
+mod channel_module;
 mod config;
 mod context;
 mod definition;
 mod edge;
 mod env;
 mod error;
-mod external_module;
 mod id;
 mod message;
 mod modular_agent;

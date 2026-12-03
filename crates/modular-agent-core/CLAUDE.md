@@ -104,19 +104,17 @@ leaving the port (`message.rs`), in the emitting module's own task.
 - `StreamEvent` (`stream.rs`) is the value form of a stream that ends: `item` / `done` /
   `error`. Type and conversions only; no module emits it yet.
 
-## Built-in External I/O Modules
+## Built-in Channel Modules
 
 External modules use the process-wide channels, where a host talks to a patch:
 
-- **ExternalInputModule** (`ExtIn->`): Subscribes to the channel named by its `name` config and outputs what is written to it.
-- **ExternalOutputModule** (`->ExtOut`): Writes what it receives to the channel named by its `name` config.
+- **ExternalChannelInModule** (`ExtIn->`): Subscribes to the channel named by its `name` config and outputs what is written to it.
+- **ExternalChannelOutModule** (`->ExtOut`): Writes what it receives to the channel named by its `name` config.
 
 Local modules do the same on the channels of their own patch:
 
-- **LocalInputModule** (`LocalIn->`)
-- **LocalOutputModule** (`->LocalOut`)
-
-The def names contain the file name (`external_module`), and saved patches refer to them: do not rename the file.
+- **LocalChannelInModule** (`LocalIn->`)
+- **LocalChannelOutModule** (`->LocalOut`)
 
 ## Usage Example
 
@@ -168,7 +166,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `edge.rs` | `EdgeQueue` (one connection's bounded queue) and `Inlet` (a module's incoming queues), `EdgePolicy` |
 | `message.rs` | Delivery of module outputs into the connection queues |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
-| `external_module.rs` | ExternalInputModule, ExternalOutputModule, LocalInputModule, LocalOutputModule: the modules that read and write channels |
+| `channel_module.rs` | ExternalChannelInModule, ExternalChannelOutModule, LocalChannelInModule, LocalChannelOutModule: the modules that read and write channels |
 | `value.rs` | Value type system and serialization |
 | `definition.rs` | Module metadata and configuration specs |
 | `tool.rs` | Tool trait and registry for LLM tool calling |

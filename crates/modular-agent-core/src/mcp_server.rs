@@ -134,7 +134,7 @@ TYPICAL WORKFLOW
 VERIFYING A FLOW
 1. start_patch to run the workflow.
 2. write_channel to feed a test value into a channel (an
-   ExternalInputModule's configured name), or wait for a real event source
+   ExternalChannelInModule's configured name), or wait for a real event source
    (e.g. a Slack message).
 3. Poll get_external_outputs and get_module_errors. Both return latest_seq;
    pass it back as since_seq on the next call to receive only new records.
@@ -805,7 +805,7 @@ struct SavePatchParams {
 
 #[derive(Deserialize, JsonSchema)]
 struct WriteChannelParams {
-    /// Channel name (the name configured on an ExternalInputModule in a
+    /// Channel name (the name configured on an ExternalChannelInModule in a
     /// running patch).
     channel: String,
     /// JSON value to send into the channel.
@@ -1330,7 +1330,7 @@ impl McpServer {
         }
     }
 
-    /// Write a test value to a channel that an ExternalInputModule of a
+    /// Write a test value to a channel that an ExternalChannelInModule of a
     /// running patch listens to. Use get_external_outputs /
     /// get_module_errors afterwards to observe the result.
     #[tool]

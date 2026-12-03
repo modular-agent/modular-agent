@@ -4,7 +4,7 @@
   "modules": [
     {
       "id": "430",
-      "def_name": "modular_agent_core::external_module::ExternalOutputModule",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
       "inputs": [
         "value"
       ],
@@ -22,7 +22,7 @@
     },
     {
       "id": "431",
-      "def_name": "modular_agent_core::external_module::ExternalInputModule",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
       "outputs": [
         "value"
       ],

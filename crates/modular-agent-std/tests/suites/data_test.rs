@@ -9,8 +9,8 @@ const PATCH: &str = "tests/patches/Std_Data_test.json";
 
 const ZIP_OBJ_DEF: &str = "modular_agent_std::data::ZipToObjectModule";
 const SET_VALUE_DEF: &str = "modular_agent_std::data::SetValueModule";
-const LOCAL_IN_DEF: &str = "modular_agent_core::external_module::LocalInputModule";
-const LOCAL_OUT_DEF: &str = "modular_agent_core::external_module::LocalOutputModule";
+const LOCAL_IN_DEF: &str = "modular_agent_core::channel_module::LocalChannelInModule";
+const LOCAL_OUT_DEF: &str = "modular_agent_core::channel_module::LocalChannelOutModule";
 const PROBE_DEF: &str = "modular_agent_core::test_utils::TestProbeModule";
 
 /// Add one module (configs adjusted by `configure`) wired to a probe, start the

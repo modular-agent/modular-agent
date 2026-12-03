@@ -12,7 +12,7 @@ use ma::{
 use crate::common;
 use common::modules::{CancelWaitModule, StuckSleepModule};
 
-const EXT_IN_DEF: &str = "modular_agent_core::external_module::ExternalInputModule";
+const EXT_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
 const CUSTOM_TOOL_DEF: &str = "modular_agent_core::tool::CustomToolModule";
 
 fn set_config(spec: &mut ModuleSpec, key: &str, value: Value) {

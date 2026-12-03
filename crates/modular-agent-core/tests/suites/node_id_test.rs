@@ -5,10 +5,10 @@ use ma::{ConnectionSpec, ModularAgent, ModuleSpec, PatchSpec, Sharing};
 use crate::common;
 
 const COUNTER_DEF: &str = common::modules::CounterModule::DEF_NAME;
-const EXTERNAL_IN_DEF: &str = "modular_agent_core::external_module::ExternalInputModule";
-const EXTERNAL_OUT_DEF: &str = "modular_agent_core::external_module::ExternalOutputModule";
-const LOCAL_IN_DEF: &str = "modular_agent_core::external_module::LocalInputModule";
-const LOCAL_OUT_DEF: &str = "modular_agent_core::external_module::LocalOutputModule";
+const EXTERNAL_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
+const EXTERNAL_OUT_DEF: &str = "modular_agent_core::channel_module::ExternalChannelOutModule";
+const LOCAL_IN_DEF: &str = "modular_agent_core::channel_module::LocalChannelInModule";
+const LOCAL_OUT_DEF: &str = "modular_agent_core::channel_module::LocalChannelOutModule";
 
 fn counter(id: &str) -> ModuleSpec {
     ModuleSpec {

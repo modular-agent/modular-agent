@@ -8,8 +8,8 @@ use ma::{ChannelKey, ConnectionSpec, ModularAgent, ModularAgentEvent, ModuleCont
 use crate::common;
 use common::modules::{AnnounceStartModule, BlockingStartModule, FailStartModule, PORT_OUT};
 
-const EXT_IN_DEF: &str = "modular_agent_core::external_module::ExternalInputModule";
-const LOCAL_IN_DEF: &str = "modular_agent_core::external_module::LocalInputModule";
+const EXT_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
+const LOCAL_IN_DEF: &str = "modular_agent_core::channel_module::LocalChannelInModule";
 
 /// How long to wait before concluding that nothing arrives.
 const QUIET: Duration = Duration::from_millis(200);
