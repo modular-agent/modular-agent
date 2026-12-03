@@ -1238,7 +1238,7 @@ impl ModularAgent {
         Ok((constructed_modules, connections))
     }
 
-    /// Remove a module from the specified patch.
+    /// Remove a module from the specified patch, along with its connections.
     ///
     /// If the module is running, it will be stopped first.
     pub async fn remove_module(&self, patch_id: &str, module_id: &str) -> Result<()> {
@@ -1260,7 +1260,12 @@ impl ModularAgent {
         let spec_removed = {
             let mut patch = patch.lock().await;
             let count_before = patch.spec().modules.len();
-            patch.remove_module(module_id);
+            // A module without a runtime instance never reached the
+            // connection cleanup above, yet its connections were registered
+            // when the patch was added.
+            for connection in &patch.remove_module(module_id) {
+                self.remove_connection_internal(connection);
+            }
             patch.spec().modules.len() != count_before
         };
 

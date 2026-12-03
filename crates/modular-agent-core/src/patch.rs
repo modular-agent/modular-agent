@@ -123,9 +123,10 @@ impl Patch {
         self.spec.add_module(module);
     }
 
-    /// Removes a module from this patch by its ID.
-    pub fn remove_module(&mut self, module_id: &str) {
-        self.spec.remove_module(module_id);
+    /// Removes a module from this patch by its ID, along with its
+    /// connections, which are returned.
+    pub fn remove_module(&mut self, module_id: &str) -> Vec<ConnectionSpec> {
+        self.spec.remove_module(module_id)
     }
 
     /// Applies a JSON patch to the stored spec entry of a module.
