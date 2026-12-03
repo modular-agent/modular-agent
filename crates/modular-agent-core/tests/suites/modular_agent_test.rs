@@ -11,16 +11,20 @@ fn test_init() {
     let ma = ModularAgent::init().unwrap();
 
     let defs = ma.get_module_definitions();
-    assert_eq!(defs.len(), 17);
+    assert_eq!(defs.len(), 21);
     let mut keys: Vec<_> = defs.keys().cloned().collect();
     keys.sort();
     let expected = vec![
+        "main_test::common::modules::AddModule",
         "main_test::common::modules::CancelWaitModule",
+        "main_test::common::modules::CountdownModule",
         "main_test::common::modules::CounterModule",
         "main_test::common::modules::DynSpecModule",
         "main_test::common::modules::FailStartModule",
+        "main_test::common::modules::LatestSlowForwardModule",
         "main_test::common::modules::NumberedConfigModule",
         "main_test::common::modules::PendingStopModule",
+        "main_test::common::modules::SlowForwardModule",
         "main_test::common::modules::StuckSleepModule",
         "modular_agent_core::external_module::ExternalInputModule",
         "modular_agent_core::external_module::ExternalOutputModule",
@@ -130,6 +134,7 @@ async fn test_remove_after_connect_module() {
         source_handle: "count".into(),
         target: agent2_id.clone(),
         target_handle: "in".into(),
+        ..Default::default()
     };
 
     ma.add_connection(&patch_id, connection_spec).await.unwrap();
@@ -162,6 +167,7 @@ async fn test_duplicate_connection_leaves_spec_unchanged() {
         source_handle: "count".into(),
         target: agent2_id.clone(),
         target_handle: "in".into(),
+        ..Default::default()
     };
     ma.add_connection(&patch_id, connection.clone())
         .await
@@ -241,6 +247,7 @@ async fn test_spec_only_module_survives_patch_spec_and_updates() {
             source_handle: "message".into(),
             target: "counter".into(),
             target_handle: "in".into(),
+            ..Default::default()
         }],
         ..Default::default()
     };

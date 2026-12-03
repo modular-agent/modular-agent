@@ -17,6 +17,10 @@ cargo test --all-features                              # Run all tests
 cargo test --all-features --package modular-agent-core # Test core library only
 cargo test --all-features --package modular-agent-macros # Test macros only
 cargo run --example cli -- <patch.json> [-i input] [-o output] # Run CLI example
+
+# Delivery under load (full queues, cycles, merges). `cargo test` skips this
+# target; run it by name after touching edge.rs, message.rs or the module loop.
+cargo test -p modular-agent-core --features test-utils --test stress_test
 ```
 
 ## Core Concepts
@@ -51,11 +55,41 @@ cargo run --example cli -- <patch.json> [-i input] [-o output] # Run CLI example
 
 ## Message Flow
 
-```
-External Input → ModularAgent → Routes via connections → Module processes → Broadcasts to connected modules
-                                                                        ↓
-                                                         External outputs (special handling via external_values + external_input_modules)
-```
+There is no central router. Every connection has its own bounded queue (`edge.rs`), and
+a module's `output().await` puts the value straight into the queue of each connection
+leaving the port (`message.rs`), in the emitting module's own task.
+
+- **Policy and capacity** (`ConnectionSpec::policy` / `capacity`, both optional in a
+  patch file): `wait` (default) makes the producer wait for room, `drop_new` discards the
+  new value, `drop_old` discards the oldest queued one. "Latest only" is `drop_old` with
+  capacity 1. A connection that sets none takes the default its target port declares
+  (`input_policy(...)` in `#[modular_agent]`), then `wait` / 256
+  (`ModularAgent::set_edge_capacity`). Neither is part of a connection's identity:
+  `ConnectionSpec` compares the four endpoints only.
+- **Receiving**: a module takes one value at a time, round-robin over its incoming
+  connections. Order is kept per connection only; values from different connections
+  have no order between them.
+- **Configs**: a connection into `config:<key>` has no queue. Configs, like `Stop`,
+  travel on the module's control channel, which the loop empties before each value it
+  takes and again right after taking it — a config sent before a value is applied before
+  that value is processed.
+- **Back-pressure**: a slow consumer makes the modules that feed it wait, and nothing
+  else. A wait longer than the stall threshold (5 s, `set_stall_threshold`) is logged and
+  emitted as `ModularAgentEvent::DeliveryStalled`; `QueueDepths` reports, once a second,
+  the connections whose depth changed. Cycles are allowed and not checked: a cycle of
+  `wait` connections that fills up stalls, and shows up through those two events.
+- **Stopping** a module closes its incoming queues: what is queued is discarded and
+  producers waiting on them are released. Values sent to a module that is not running
+  are discarded.
+- **Aborted flows**: after `abort_context`, a flow's values are discarded when a module
+  takes them from a queue. A value emitted with `ctx.with_wind_down()` is the exception
+  and is processed to the end of the graph; the LLM modules mark the final message of an
+  aborted stream and `RunToolCalls` marks the results that answer pending tool calls.
+- **Channels**: `write_external_input` / `write_local_input` store the value, deliver it
+  through the connections of the input modules registered under the name — in the
+  caller's task, so they wait on a full `wait` connection too — and emit `ExternalOutput`.
+- `StreamEvent` (`stream.rs`) is the value form of a stream that ends: `item` / `done` /
+  `error`. Type and conversions only; no module emits it yet.
 
 ## Built-in External I/O Modules
 
@@ -114,7 +148,9 @@ Default features: `["file", "image", "llm", "mcp"]`
 
 | File | Purpose |
 |------|---------|
-| `modular_agent.rs` | Core orchestrator, ModularAgentEvent handling |
+| `modular_agent.rs` | Core orchestrator, module loop, ModularAgentEvent handling |
+| `edge.rs` | `EdgeQueue` (one connection's bounded queue) and `Inlet` (a module's incoming queues), `EdgePolicy` |
+| `message.rs` | Delivery of module outputs and channel writes into the connection queues |
 | `external_module.rs` | ExternalInputModule, ExternalOutputModule, LocalInputModule, LocalOutputModule for I/O |
 | `value.rs` | Value type system and serialization |
 | `definition.rs` | Module metadata and configuration specs |

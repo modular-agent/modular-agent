@@ -32,6 +32,7 @@ async fn test_counter_counts_and_resets() {
             source_handle: "count".into(),
             target: probe_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await

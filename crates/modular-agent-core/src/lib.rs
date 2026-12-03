@@ -5,19 +5,21 @@
 //!
 //! This crate provides tools and abstractions to create, configure, and run modules
 //! in a stream-based architecture. It supports defining module behaviors, managing
-//! module flows, and handling module input/output through a channel-based messaging system.
+//! module flows, and handling module input/output through per-connection queues.
 //!
 //! ## Core Concepts
 //!
 //! ### ModularAgent
 //!
-//! [`ModularAgent`] is the central orchestrator that manages module lifecycle, connections,
-//! and message routing. It maintains module instances, connection maps, and handles events.
+//! [`ModularAgent`] is the central orchestrator that manages module lifecycle and
+//! connections. It maintains module instances, connection maps, and handles events.
 //!
 //! ### Modules
 //!
-//! Modules are processing units that receive messages via channels and process them
-//! asynchronously. Implement the [`AsModule`] trait to create custom modules, or use the
+//! Modules are processing units that take values from the queues of their incoming
+//! connections and process them one at a time. A module's output goes straight into the
+//! queues of the connections leaving the port; a full queue makes the producer wait.
+//! Implement the [`AsModule`] trait to create custom modules, or use the
 //! `#[modular_agent]` macro for declarative module definitions.
 //!
 //! ### Patches
@@ -42,6 +44,7 @@
 mod config;
 mod context;
 mod definition;
+mod edge;
 mod env;
 mod error;
 mod external_module;
@@ -54,6 +57,7 @@ mod patch;
 mod registry;
 mod runtime;
 mod spec;
+mod stream;
 mod value;
 
 #[cfg(feature = "llm")]
@@ -107,6 +111,7 @@ pub use context::ModuleContext;
 pub use definition::{
     ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions, Sharing,
 };
+pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
 #[cfg(feature = "llm")]
@@ -114,7 +119,7 @@ pub use llm::{
     ContentBlock, Message, MessageContent, MessageEvent, ToolCall, ToolCallFunction, Usage,
     estimate_context_tokens, estimate_message_tokens,
 };
-pub use modular_agent::{EventEnvelope, ModularAgent, ModularAgentEvent, SharedModule};
+pub use modular_agent::{EventEnvelope, ModularAgent, ModularAgentEvent, QueueDepth, SharedModule};
 pub use module::{
     AsModule, HasModuleData, Module, ModuleData, ModuleLogLevel, ModuleStatus, new_module_boxed,
 };
@@ -127,4 +132,5 @@ pub use session::{
     build_context, build_context_with_ids,
 };
 pub use spec::{ConnectionSpec, ModuleSpec, PatchSpec, PatchSpecs};
+pub use stream::StreamEvent;
 pub use value::{Value, ValueMap, parse_index};

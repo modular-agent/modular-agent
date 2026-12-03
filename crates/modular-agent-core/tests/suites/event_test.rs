@@ -82,6 +82,7 @@ async fn test_origin_stamped_on_tagged_handle_and_stripped_at_runtime() {
             source_handle: "value".into(),
             target: out_id,
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await
@@ -332,6 +333,7 @@ async fn test_wire_delivery_to_config_port_emits_config_updated() {
             source_handle: "value".into(),
             target: target_id.clone(),
             target_handle: "config:n".into(),
+            ..Default::default()
         },
     )
     .await
@@ -386,6 +388,7 @@ async fn test_ext_in_renamed_while_stopped_delivers_once() {
             source_handle: "value".into(),
             target: out_id,
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await

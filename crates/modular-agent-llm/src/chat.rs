@@ -460,6 +460,9 @@ impl ChatModule {
         let Some(message) = stream_error_final(message, error) else {
             return;
         };
+        // Inputs of an aborted flow are discarded, and this message is what
+        // closes the partial already in the history: mark it to get through.
+        let ctx = &ctx.with_wind_down();
         let _ = self
             .output(
                 ctx.clone(),
@@ -1306,6 +1309,7 @@ mod tests {
                 source_handle: source_port.into(),
                 target: probe_id.clone(),
                 target_handle: "value".into(),
+                ..Default::default()
             },
         )
         .await

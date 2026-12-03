@@ -1569,6 +1569,7 @@ mod tests {
                 source_handle: PORT_MESSAGES.into(),
                 target: probe_id.clone(),
                 target_handle: "value".into(),
+                ..Default::default()
             },
         )
         .await
@@ -1585,6 +1586,7 @@ mod tests {
                 source_handle: PORT_SESSION_ID.into(),
                 target: session_probe_id.clone(),
                 target_handle: "value".into(),
+                ..Default::default()
             },
         )
         .await
@@ -3294,6 +3296,7 @@ mod tests {
                 source_handle: PORT_MESSAGES.into(),
                 target: probe_id.clone(),
                 target_handle: "value".into(),
+                ..Default::default()
             },
         )
         .await

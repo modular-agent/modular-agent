@@ -54,15 +54,9 @@ impl std::str::FromStr for ModuleLogLevel {
     }
 }
 
-/// Internal messages sent to modules.
+/// Control messages sent to a running module's loop. Input values do not
+/// travel here: they are queued on the module's incoming connections.
 pub(crate) enum ModuleMessage {
-    /// Input value received on a port.
-    Input {
-        ctx: ModuleContext,
-        port: String,
-        value: Value,
-    },
-
     /// Configuration value update.
     Config { key: String, value: Value },
 
@@ -227,16 +221,21 @@ pub trait HasModuleData {
 /// entries in a pending map) may be left behind; keep such state consistent
 /// at every await point or clean it up in [`stop()`](Self::stop).
 ///
-/// Flow-level aborts ([`ModularAgent::abort_context`](crate::ModularAgent::abort_context))
-/// are cooperative: the context's token fires, but messages carrying it are
-/// still delivered so that wind-down outputs (e.g. an aborted final message
-/// replacing a dangling partial in history) can traverse the graph.
-/// Implementations that initiate external work (network requests, DB writes,
-/// message posts) must therefore check
-/// [`ctx.is_cancelled()`](crate::ModuleContext::is_cancelled) before starting
-/// it, and may select on
+/// A flow-level abort ([`ModularAgent::abort_context`](crate::ModularAgent::abort_context))
+/// fires the context's token. From then on the flow's inputs are discarded
+/// when a module takes them from its queue, so `process()` is not called for
+/// them. A `process()` already running is not interrupted: select on
 /// [`ctx.cancel_token()`](crate::ModuleContext::cancel_token) at long awaits
-/// to wind down gracefully.
+/// to wind down promptly.
+///
+/// What a module emits to close an aborted flow — the final message that
+/// replaces a dangling partial in history, the results that answer pending
+/// tool calls — has to reach the end of the graph all the same. Emit it with
+/// [`ctx.with_wind_down()`](crate::ModuleContext::with_wind_down): values
+/// carrying the mark are processed, and the mark stays on whatever
+/// downstream modules emit from them. A module that receives one and starts
+/// external work (network requests, DB writes, message posts) should check
+/// [`ctx.is_cancelled()`](crate::ModuleContext::is_cancelled) first.
 #[async_trait]
 pub trait AsModule: HasModuleData + Send + Sync + 'static {
     /// Constructs a new module instance.

@@ -136,6 +136,7 @@ async fn setup_ctx_sync_with_probes(ma: &ModularAgent) -> (String, ProbeReceiver
                 source_handle: port.into(),
                 target: probe_id.clone(),
                 target_handle: "value".into(),
+                ..Default::default()
             },
         )
         .await

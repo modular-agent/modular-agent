@@ -6,6 +6,7 @@ use serde_json::Value as JsonValue;
 use crate::FnvIndexMap;
 use crate::config::ModuleConfigs;
 use crate::definition::ModuleConfigSpecs;
+use crate::edge::EdgePolicy;
 use crate::error::{Error, Result};
 
 /// A map of patch names to their specifications.
@@ -252,7 +253,10 @@ impl ModuleSpec {
 ///
 /// Defines a directed edge in the module graph, connecting an output port
 /// of a source module to an input port of a target module.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+///
+/// Two specs are equal when they name the same four endpoints: `policy` and
+/// `capacity` say how the connection delivers, not which connection it is.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ConnectionSpec {
     /// ID of the source module.
     pub source: String,
@@ -265,4 +269,27 @@ pub struct ConnectionSpec {
 
     /// Input port name on the target module.
     pub target_handle: String,
+
+    /// What happens to a value that arrives while the connection's queue is
+    /// full. `None` follows the target port's default, which is
+    /// [`EdgePolicy::Wait`] unless the module type says otherwise. "Latest
+    /// only" is `drop_old` with a capacity of 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<EdgePolicy>,
+
+    /// Number of values the connection's queue holds. `None` means
+    /// [`DEFAULT_EDGE_CAPACITY`](crate::DEFAULT_EDGE_CAPACITY).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<usize>,
 }
+
+impl PartialEq for ConnectionSpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.source_handle == other.source_handle
+            && self.target == other.target
+            && self.target_handle == other.target_handle
+    }
+}
+
+impl Eq for ConnectionSpec {}

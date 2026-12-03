@@ -112,10 +112,6 @@ pub enum Error {
     #[error("Failed to serialize/deserialize: {0}")]
     SerializationError(String),
 
-    /// Message sender is not initialized.
-    #[error("Message sender not initialized")]
-    TxNotInitialized,
-
     /// I/O error.
     #[error("IO error: {0}")]
     IoError(String),

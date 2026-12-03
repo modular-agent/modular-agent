@@ -48,6 +48,10 @@ use syn::{
 ///
 /// - `inputs = ["port1", "port2", ...]` - Input port names
 /// - `outputs = ["port1", "port2", ...]` - Output port names
+/// - `input_policy(port = "port1", policy = drop_old, capacity = 1)` - Queue
+///   settings for connections into an input port, for ports where waiting with
+///   the default capacity is the wrong default. `policy` is `wait`, `drop_new`
+///   or `drop_old`; `capacity` is optional. A connection's own settings win
 ///
 /// ## Configuration
 ///
@@ -157,6 +161,7 @@ struct ModuleArgs {
     category: Option<Expr>,
     inputs: Vec<Expr>,
     outputs: Vec<Expr>,
+    input_policies: Vec<proc_macro2::TokenStream>,
     configs: Vec<ConfigSpec>,
     global_configs: Vec<ConfigSpec>,
     hints: Vec<(Expr, Expr)>,
@@ -230,6 +235,7 @@ fn expand_modular_agent(
         category: None,
         inputs: Vec::new(),
         outputs: Vec::new(),
+        input_policies: Vec::new(),
         configs: Vec::new(),
         global_configs: Vec::new(),
         hints: Vec::new(),
@@ -268,6 +274,9 @@ fn expand_modular_agent(
             }
             Meta::List(ml) if ml.path.is_ident("outputs") => {
                 parsed.outputs = collect_exprs(ml)?;
+            }
+            Meta::List(ml) if ml.path.is_ident("input_policy") => {
+                parsed.input_policies.push(parse_input_policy(ml)?);
             }
             Meta::List(ml) if ml.path.is_ident("string_config") => {
                 parsed
@@ -444,6 +453,8 @@ fn expand_modular_agent(
         let values = parsed.outputs;
         quote! { .outputs(vec![#(#values),*]) }
     };
+
+    let input_policies = parsed.input_policies;
 
     let config_calls = parsed
         .configs
@@ -1159,6 +1170,7 @@ fn expand_modular_agent(
         #category
         #inputs
         #outputs
+        #(#input_policies)*
         #(#config_calls)*
         #(#global_config_calls)*
         #(#hint_calls)*
@@ -1371,6 +1383,45 @@ fn parse_common_config(list: MetaList) -> syn::Result<CommonConfig> {
         return Err(syn::Error::new(list.span(), "config missing `name`"));
     }
     Ok(cfg)
+}
+
+fn parse_input_policy(list: MetaList) -> syn::Result<proc_macro2::TokenStream> {
+    const USAGE: &str = "input_policy expects `port = ...`, `policy = wait | drop_new | drop_old` and optionally `capacity = ...`";
+
+    let span = list.span();
+    let nested = list.parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)?;
+    let mut port = None;
+    let mut policy = None;
+    let mut capacity = None;
+    for meta in nested {
+        match meta {
+            Meta::NameValue(nv) if nv.path.is_ident("port") => {
+                port = Some(nv.value);
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("policy") => {
+                let variant = match &nv.value {
+                    Expr::Path(p) if p.path.is_ident("wait") => "Wait",
+                    Expr::Path(p) if p.path.is_ident("drop_new") => "DropNew",
+                    Expr::Path(p) if p.path.is_ident("drop_old") => "DropOld",
+                    other => return Err(syn::Error::new_spanned(other, USAGE)),
+                };
+                policy = Some(syn::Ident::new(variant, nv.value.span()));
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("capacity") => {
+                capacity = Some(nv.value);
+            }
+            other => return Err(syn::Error::new_spanned(other, USAGE)),
+        }
+    }
+    let port = port.ok_or_else(|| syn::Error::new(span, USAGE))?;
+    let policy = policy.ok_or_else(|| syn::Error::new(span, USAGE))?;
+    let capacity = match capacity {
+        Some(capacity) => quote! { ::core::option::Option::Some(#capacity) },
+        None => quote! { ::core::option::Option::None },
+    };
+    Ok(quote! {
+        .input_policy(#port, ::modular_agent_core::EdgePolicy::#policy, #capacity)
+    })
 }
 
 fn parse_hint_pairs(list: MetaList) -> syn::Result<Vec<(Expr, Expr)>> {

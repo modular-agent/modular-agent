@@ -24,6 +24,7 @@ async fn add_probe(ma: &ModularAgent, patch_id: &str, source: &str, out_port: &s
             source_handle: out_port.into(),
             target: probe_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await
@@ -101,6 +102,7 @@ async fn test_map_collect_roundtrip() {
             source_handle: "value".into(),
             target: collect_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await
@@ -242,6 +244,7 @@ async fn setup_ctx_zip_with_probe(ma: &ModularAgent) -> (String, ProbeReceiver) 
             source_handle: "array".into(),
             target: probe_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await

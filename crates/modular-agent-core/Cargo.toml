@@ -101,6 +101,14 @@ name = "main_test"
 path = "tests/main_test.rs"
 required-features = ["test-utils", "workspace"]
 
+# test = false: load tests take a while, so `cargo test` skips this target.
+# Run it by name: cargo test -p modular-agent-core --features test-utils --test stress_test
+[[test]]
+name = "stress_test"
+path = "tests/stress_test.rs"
+test = false
+required-features = ["test-utils"]
+
 # harness = false: the binary re-executes itself as a mock MCP stdio server
 # (see tests/mcp_lifecycle_test.rs), which needs control over main().
 [[test]]
