@@ -166,11 +166,11 @@ pub struct ModuleSpec {
 impl ModuleSpec {
     /// Updates this module spec from a JSON value.
     ///
-    /// Known fields (def_name, inputs, outputs, configs, disabled, shared) are
-    /// parsed and applied. `configs` is merged key by key into the current
-    /// values; the other fields are replaced. `id` and `node_id` cannot be
-    /// changed and are ignored. Unknown fields are stored in the extensions
-    /// map.
+    /// Known fields (inputs, outputs, configs, disabled, shared) are parsed
+    /// and applied. `configs` is merged key by key into the current values;
+    /// the other fields are replaced. `id`, `node_id` and `def_name` cannot
+    /// be changed and are ignored. Unknown fields are stored in the
+    /// extensions map.
     pub fn update(&mut self, value: &JsonValue) -> Result<()> {
         let update_map = value
             .as_object()
@@ -178,17 +178,14 @@ impl ModuleSpec {
 
         for (k, v) in update_map {
             match k.as_str() {
-                "id" | "node_id" => {
+                "id" | "node_id" | "def_name" => {
                     // Fixed for the life of the node: the runtime id is the
-                    // key of every runtime map, and connections refer to it.
-                    // Named here so they do not fall through to the
+                    // key of every runtime map, and connections refer to it;
+                    // the instance keeps the type it was built from, so a new
+                    // definition name would only make the spec disagree with
+                    // it. Named here so they do not fall through to the
                     // extensions, where each would be serialized as a second
                     // key of the same name.
-                }
-                "def_name" => {
-                    if let Some(def_name_str) = v.as_str() {
-                        self.def_name = def_name_str.to_string();
-                    }
                 }
                 "inputs" => {
                     if let Some(inputs_array) = v.as_array() {

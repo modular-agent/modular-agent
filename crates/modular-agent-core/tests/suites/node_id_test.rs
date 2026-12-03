@@ -202,6 +202,18 @@ async fn added_modules_get_node_ids() {
     assert!(!spec.extensions.contains_key("id"));
     assert!(ma.get_module_spec("other").await.is_none());
 
+    // Nor the definition name: the instance stays the type it was built as.
+    ma.update_module_spec(
+        &restored[0].id,
+        &serde_json::json!({ "def_name": "other::Def", "y": 2 }),
+    )
+    .await
+    .unwrap();
+    let spec = ma.get_module_spec(&restored[0].id).await.unwrap();
+    assert_eq!(spec.def_name, COUNTER_DEF);
+    assert_eq!(spec.extensions.get("y"), Some(&serde_json::json!(2)));
+    assert!(!spec.extensions.contains_key("def_name"));
+
     ma.quit();
 }
 
