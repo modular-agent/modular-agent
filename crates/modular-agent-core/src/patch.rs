@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::error::{Error, Result};
-use crate::id::{new_id, update_ids};
+use crate::id::{UnresolvedConnection, new_id, update_ids};
 use crate::modular_agent::ModularAgent;
 use crate::spec::PatchSpec;
 use crate::{ConnectionSpec, ModuleSpec};
@@ -34,23 +34,34 @@ impl Patch {
     /// Every module gets a new runtime id, and the connections are rewritten
     /// to match. The id a module had in the spec becomes its node id, unless
     /// the spec already carries one (a spec taken from a loaded patch does).
-    pub fn new(mut spec: PatchSpec) -> Self {
+    /// A connection to a module the spec does not have is dropped.
+    pub fn new(spec: PatchSpec) -> Self {
+        Self::from_spec(spec).0
+    }
+
+    /// [`Patch::new`], also returning the connections it dropped.
+    pub(crate) fn from_spec(mut spec: PatchSpec) -> (Self, Vec<UnresolvedConnection>) {
         for module in &mut spec.modules {
             if module.node_id.is_empty() {
                 module.node_id = module.id.clone();
             }
         }
-        let (modules, connections) =
-            update_ids(&spec.modules, &spec.connections, &mut HashSet::new());
+        let (modules, connections, dropped) = update_ids(
+            &spec.modules,
+            &spec.connections,
+            &mut HashSet::new(),
+            &HashSet::new(),
+        );
         spec.modules = modules;
         spec.connections = connections;
 
-        Self {
+        let patch = Self {
             id: new_id(),
             name: None,
             running: false,
             spec,
-        }
+        };
+        (patch, dropped)
     }
 
     /// Returns the unique identifier of this patch.

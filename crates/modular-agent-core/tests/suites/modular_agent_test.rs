@@ -317,6 +317,12 @@ async fn test_spec_only_module_survives_patch_spec_and_updates() {
     let orphan_id = patch_spec.modules[0].id.clone();
     assert_eq!(patch_spec.modules[0].def_name, "no_such::Definition");
 
+    // Its connection is written back too, on the ids the file had.
+    let saved = ma::PatchSpec::from_json(&patch_spec.to_json().unwrap()).unwrap();
+    assert_eq!(saved.connections.len(), 1);
+    assert_eq!(saved.connections[0].source, "orphan");
+    assert_eq!(saved.connections[0].target, "counter");
+
     ma.update_module_spec(&orphan_id, &serde_json::json!({ "x": 42, "color": 3 }))
         .await
         .unwrap();
@@ -369,6 +375,149 @@ async fn test_spec_only_module_survives_patch_spec_and_updates() {
         .await
         .unwrap_err();
     assert!(matches!(err, ma::Error::ModuleNotFound(_)));
+
+    ma.quit();
+}
+
+fn counter_connection(source: &str, target: &str) -> ma::ConnectionSpec {
+    ma::ConnectionSpec {
+        source: source.into(),
+        source_handle: "count".into(),
+        target: target.into(),
+        target_handle: "in".into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn test_add_connection_rejects_modules_of_another_patch() {
+    let ma = ModularAgent::init().unwrap();
+    ma.ready().await.unwrap();
+    let def = ma.get_module_definition(COUNTER_DEF).unwrap();
+
+    let patch_a = ma.new_patch().unwrap();
+    let patch_b = ma.new_patch().unwrap();
+    let a = ma.add_module(patch_a.clone(), def.to_spec()).await.unwrap();
+    let b1 = ma.add_module(patch_b.clone(), def.to_spec()).await.unwrap();
+    let b2 = ma.add_module(patch_b.clone(), def.to_spec()).await.unwrap();
+
+    // Whichever end is outside the patch, and whichever patch is named.
+    for (patch_id, source, target) in [
+        (&patch_a, &a, &b1),
+        (&patch_a, &b1, &a),
+        (&patch_b, &a, &b1),
+        (&patch_b, &b1, &a),
+        (&patch_a, &b1, &b2),
+    ] {
+        let err = ma
+            .add_connection(patch_id, counter_connection(source, target))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ma::Error::ModuleNotInPatch(_)), "{err}");
+    }
+
+    for patch_id in [&patch_a, &patch_b] {
+        let patch_spec = ma.get_patch_spec(patch_id).await.unwrap();
+        assert!(patch_spec.connections.is_empty());
+    }
+    for module_id in [&a, &b1, &b2] {
+        assert!(!ma.has_connections(module_id, "count"));
+    }
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_load_drops_connections_to_modules_outside_the_patch() {
+    let ma = ModularAgent::init().unwrap();
+    ma.ready().await.unwrap();
+    let def = ma.get_module_definition(COUNTER_DEF).unwrap();
+
+    let other_patch = ma.new_patch().unwrap();
+    let outsider = ma
+        .add_module(other_patch.clone(), def.to_spec())
+        .await
+        .unwrap();
+
+    // A patch file with connections to an id none of its modules has. The id
+    // is the runtime id of a module in another patch: what a stale id in a
+    // file can turn out to be.
+    let spec = ma::PatchSpec {
+        modules: vec![ma::ModuleSpec {
+            id: "counter".into(),
+            def_name: COUNTER_DEF.into(),
+            ..Default::default()
+        }],
+        connections: vec![
+            counter_connection("counter", &outsider),
+            counter_connection(&outsider, "counter"),
+        ],
+        ..Default::default()
+    };
+    let patch_id = ma.add_patch(spec).unwrap();
+
+    let patch_spec = ma.get_patch_spec(&patch_id).await.unwrap();
+    assert!(patch_spec.connections.is_empty());
+    assert!(!ma.has_connections(&patch_spec.modules[0].id, "count"));
+    assert!(!ma.has_connections(&outsider, "count"));
+
+    // Dropped from the patch, so a save does not write them back.
+    let saved = ma::PatchSpec::from_json(&patch_spec.to_json().unwrap()).unwrap();
+    assert!(saved.connections.is_empty());
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_add_modules_and_connections_stays_in_the_patch() {
+    let ma = ModularAgent::init().unwrap();
+    ma.ready().await.unwrap();
+    let def = ma.get_module_definition(COUNTER_DEF).unwrap();
+
+    let patch_id = ma.new_patch().unwrap();
+    let neighbor = ma
+        .add_module(patch_id.clone(), def.to_spec())
+        .await
+        .unwrap();
+    let other_patch = ma.new_patch().unwrap();
+    let outsider = ma
+        .add_module(other_patch.clone(), def.to_spec())
+        .await
+        .unwrap();
+
+    let mut restored = def.to_spec();
+    restored.id = "gone".into();
+
+    // An undone delete: the module comes back with its connection to a
+    // module that stayed in the patch, named by its current id.
+    let (modules, connections) = ma
+        .add_modules_and_connections(
+            &patch_id,
+            &vec![restored.clone()],
+            &vec![counter_connection("gone", &neighbor)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        connections,
+        vec![counter_connection(&modules[0].id, &neighbor)]
+    );
+    assert!(ma.has_connections(&modules[0].id, "count"));
+
+    let err = ma
+        .add_modules_and_connections(
+            &patch_id,
+            &vec![restored],
+            &vec![counter_connection("gone", &outsider)],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ma::Error::ModuleNotInPatch(id) if id == outsider));
+
+    // Nothing of the rejected batch was added.
+    let patch_spec = ma.get_patch_spec(&patch_id).await.unwrap();
+    assert_eq!(patch_spec.modules.len(), 2);
+    assert_eq!(patch_spec.connections.len(), 1);
 
     ma.quit();
 }

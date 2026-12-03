@@ -31,17 +31,32 @@ pub(crate) fn new_node_id(used: &HashSet<String>) -> String {
     }
 }
 
+/// A connection [`update_ids`] could not resolve, as it was given, with the
+/// endpoint id that names no module.
+pub(crate) type UnresolvedConnection = (ConnectionSpec, String);
+
 /// Gives the modules new runtime ids and rewrites the connections to match.
 ///
 /// Each module keeps its node id unless that is empty or already in `used`,
 /// in which case it gets a new one. `used` holds the node ids already taken
 /// in the patch the modules are going into, and receives the ones assigned
 /// here.
+///
+/// A connection endpoint is one of `modules`, or a module already in the
+/// target patch, whose runtime ids are in `existing` and are kept as they
+/// are. A connection with any other endpoint is returned apart, unchanged:
+/// its id means nothing here, and left in place it could equal the runtime
+/// id of an unrelated module, in this patch or in another one.
 pub(crate) fn update_ids(
     modules: &Vec<ModuleSpec>,
     connections: &Vec<ConnectionSpec>,
     used: &mut HashSet<String>,
-) -> (Vec<ModuleSpec>, Vec<ConnectionSpec>) {
+    existing: &HashSet<String>,
+) -> (
+    Vec<ModuleSpec>,
+    Vec<ConnectionSpec>,
+    Vec<UnresolvedConnection>,
+) {
     let mut new_modules = Vec::new();
     let mut module_id_map = FnvIndexMap::default();
     for module in modules {
@@ -53,23 +68,30 @@ pub(crate) fn update_ids(
         new_modules.push(new_module);
     }
 
+    let resolve = |id: &String| {
+        module_id_map
+            .get(id)
+            .cloned()
+            .or_else(|| existing.contains(id).then(|| id.clone()))
+            .ok_or_else(|| id.clone())
+    };
+
     let mut new_connections = Vec::new();
+    let mut unresolved = Vec::new();
     for connection in connections {
-        let source = module_id_map
-            .get(&connection.source)
-            .cloned()
-            .unwrap_or_else(|| connection.source.clone());
-        let target = module_id_map
-            .get(&connection.target)
-            .cloned()
-            .unwrap_or_else(|| connection.target.clone());
-        let mut new_connection = connection.clone();
-        new_connection.source = source.clone();
-        new_connection.target = target.clone();
-        new_connections.push(new_connection);
+        match (resolve(&connection.source), resolve(&connection.target)) {
+            (Ok(source), Ok(target)) => new_connections.push(ConnectionSpec {
+                source,
+                target,
+                ..connection.clone()
+            }),
+            (Err(missing), _) | (_, Err(missing)) => {
+                unresolved.push((connection.clone(), missing));
+            }
+        }
     }
 
-    (new_modules, new_connections)
+    (new_modules, new_connections, unresolved)
 }
 
 /// Keeps the module's node id if it is set and free, otherwise assigns a new
@@ -79,4 +101,50 @@ pub(crate) fn assign_node_id(module: &mut ModuleSpec, used: &mut HashSet<String>
         module.node_id = new_node_id(used);
     }
     used.insert(module.node_id.clone());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module(id: &str) -> ModuleSpec {
+        ModuleSpec {
+            id: id.into(),
+            ..Default::default()
+        }
+    }
+
+    fn connection(source: &str, target: &str) -> ConnectionSpec {
+        ConnectionSpec {
+            source: source.into(),
+            target: target.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn connections_to_unknown_modules_are_set_apart() {
+        let existing = HashSet::from(["kept".to_string()]);
+        let (modules, connections, unresolved) = update_ids(
+            &vec![module("a"), module("b")],
+            &vec![
+                connection("a", "b"),
+                connection("a", "kept"),
+                connection("stale", "b"),
+                connection("a", "stale"),
+            ],
+            &mut HashSet::new(),
+            &existing,
+        );
+
+        let (a, b) = (&modules[0].id, &modules[1].id);
+        assert_eq!(connections, vec![connection(a, b), connection(a, "kept")]);
+        assert_eq!(
+            unresolved,
+            vec![
+                (connection("stale", "b"), "stale".to_string()),
+                (connection("a", "stale"), "stale".to_string()),
+            ]
+        );
+    }
 }
