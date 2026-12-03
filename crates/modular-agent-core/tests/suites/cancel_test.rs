@@ -42,6 +42,7 @@ async fn start_chain(ma: &ModularAgent, channel: &str, module_def: &str) -> (Str
             source_handle: "value".into(),
             target: module_id.clone(),
             target_handle: "in".into(),
+            ..Default::default()
         },
     )
     .await
@@ -53,15 +54,13 @@ async fn start_chain(ma: &ModularAgent, channel: &str, module_def: &str) -> (Str
             source_handle: "out".into(),
             target: probe_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await
     .unwrap();
 
     ma.start_patch(&patch_id).await.unwrap();
-    // Module start() runs inside the spawned module loop; give the external
-    // input module a moment to register its channel.
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     (module_id, probe_id)
 }
@@ -119,22 +118,29 @@ async fn abort_context_cancels_running_flow() {
     assert!(ma.abort_context(ctx.id()));
     assert!(ctx.is_cancelled());
 
-    // Cancellation must not block delivery: the module's "aborted" wind-down
-    // emit and any later message carrying the fired token still reach
-    // downstream modules — history repair depends on this. Suppressing
-    // external work after abort is the responsibility of the modules that
-    // initiate it (see the AsModule cancellation contract), not of routing.
-    let (_ctx, value) = probe
+    // The module marks its "aborted" emit as wind-down, so it outlives the
+    // abort and reaches downstream modules — history repair depends on this.
+    let (aborted_ctx, value) = probe
         .recv_with_timeout(Duration::from_secs(2))
         .await
         .unwrap();
     assert_eq!(value, Value::string("aborted"));
+    assert!(aborted_ctx.is_wind_down());
 
+    // Anything else the aborted flow emits is discarded before process().
+    ma.send_module_out(
+        module_id.clone(),
+        ctx.clone(),
+        "out".into(),
+        Value::string("unmarked-after-abort"),
+    )
+    .await
+    .unwrap();
     ma.send_module_out(
         module_id,
-        ctx,
+        ctx.with_wind_down(),
         "out".into(),
-        Value::string("queued-after-abort"),
+        Value::string("marked-after-abort"),
     )
     .await
     .unwrap();
@@ -142,7 +148,7 @@ async fn abort_context_cancels_running_flow() {
         .recv_with_timeout(Duration::from_secs(2))
         .await
         .unwrap();
-    assert_eq!(value, Value::string("queued-after-abort"));
+    assert_eq!(value, Value::string("marked-after-abort"));
 
     ma.quit();
 }
@@ -166,6 +172,7 @@ async fn start_module_after_stop_patch_processes_inputs() {
             source_handle: "value".into(),
             target: probe_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await
@@ -215,6 +222,7 @@ async fn already_cancelled_custom_tool_does_not_emit_tool_in() {
             source_handle: "tool_in".into(),
             target: probe_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await

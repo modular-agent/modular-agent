@@ -1,12 +1,12 @@
 use modular_agent_core::{
-    AsModule, Error, ModularAgent, ModuleConfigSpec, ModuleConfigSpecs, ModuleConfigs,
+    AsModule, Error, ModularAgent, Module, ModuleConfigSpec, ModuleConfigSpecs, ModuleConfigs,
     ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait, modular_agent,
 };
 
 const CATEGORY: &str = "Core/Utils";
 
-const PORT_IN: &str = "in";
-const PORT_OUT: &str = "out";
+pub const PORT_IN: &str = "in";
+pub const PORT_OUT: &str = "out";
 const PORT_RESET: &str = "reset";
 const PORT_COUNT: &str = "count";
 const CONFIG_INITIAL_COUNT: &str = "initial_count";
@@ -96,7 +96,8 @@ impl AsModule for FailStartModule {
 }
 
 /// Emits "started", then waits on the context cancel token. Emits "aborted"
-/// when the flow is cancelled, "done" if it times out after a long sleep.
+/// (marked as wind-down) when the flow is cancelled, "done" if it times out
+/// after a long sleep.
 #[modular_agent(
     title = "Cancel Wait",
     category = CATEGORY,
@@ -123,7 +124,7 @@ impl AsModule for CancelWaitModule {
         };
         tokio::select! {
             _ = token.cancelled() => {
-                self.output(ctx, PORT_OUT, Value::string("aborted")).await
+                self.output(ctx.with_wind_down(), PORT_OUT, Value::string("aborted")).await
             }
             _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {
                 self.output(ctx, PORT_OUT, Value::string("done")).await
@@ -326,5 +327,132 @@ impl AsModule for CounterModule {
             .await?;
         // self.emit_display(DISPLAY_COUNT, Value::integer(self.count))?;
         Ok(())
+    }
+}
+
+pub const CONFIG_DELAY_MS: &str = "delay_ms";
+pub const CONFIG_ADD: &str = "add";
+pub const PORT_LOOP: &str = "loop";
+pub const PORT_DONE: &str = "done";
+
+/// Forwards each input after sleeping `delay_ms`: a consumer as slow as a
+/// test needs, or a plain pass-through at 0.
+#[modular_agent(
+    title = "Slow Forward",
+    category = CATEGORY,
+    inputs = [PORT_IN],
+    outputs = [PORT_OUT],
+    integer_config(name = CONFIG_DELAY_MS, default = 0),
+)]
+pub struct SlowForwardModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for SlowForwardModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        let delay_ms = self.configs()?.get_integer_or(CONFIG_DELAY_MS, 0);
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
+        }
+        self.output(ctx, PORT_OUT, value).await
+    }
+}
+
+/// [`SlowForwardModule`] whose input port declares "latest only" as the
+/// default for its connections.
+#[modular_agent(
+    title = "Latest Slow Forward",
+    category = CATEGORY,
+    inputs = [PORT_IN],
+    outputs = [PORT_OUT],
+    input_policy(port = PORT_IN, policy = drop_old, capacity = 1),
+    integer_config(name = CONFIG_DELAY_MS, default = 0),
+)]
+pub struct LatestSlowForwardModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for LatestSlowForwardModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        let delay_ms = self.configs()?.get_integer_or(CONFIG_DELAY_MS, 0);
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
+        }
+        self.output(ctx, PORT_OUT, value).await
+    }
+}
+
+/// Adds the `add` config to each integer input.
+#[modular_agent(
+    title = "Add",
+    category = CATEGORY,
+    inputs = [PORT_IN],
+    outputs = [PORT_OUT],
+    integer_config(name = CONFIG_ADD, default = 0),
+)]
+pub struct AddModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for AddModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        let add = self.configs()?.get_integer_or(CONFIG_ADD, 0);
+        let n = value
+            .as_i64()
+            .ok_or_else(|| Error::InvalidValue("expected an integer".into()))?;
+        self.output(ctx, PORT_OUT, Value::integer(n + add)).await
+    }
+}
+
+/// Counts an integer down around a cycle: a positive input goes out
+/// decremented on `loop`, zero goes out on `done`.
+#[modular_agent(
+    title = "Countdown",
+    category = CATEGORY,
+    inputs = [PORT_IN],
+    outputs = [PORT_LOOP, PORT_DONE],
+)]
+pub struct CountdownModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for CountdownModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        let n = value
+            .as_i64()
+            .ok_or_else(|| Error::InvalidValue("expected an integer".into()))?;
+        if n > 0 {
+            self.output(ctx, PORT_LOOP, Value::integer(n - 1)).await
+        } else {
+            self.output(ctx, PORT_DONE, value).await
+        }
     }
 }

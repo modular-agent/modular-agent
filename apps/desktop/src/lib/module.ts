@@ -251,6 +251,13 @@ export function connectionSpecToEdge(
     color = resolveColorCss(sourcePortColors[connection.source_handle]);
   }
   if (!color) color = getEdgeColor(connection.source_handle);
+  // The editor has no control for these yet; the edge carries them so that
+  // undoing a delete or pasting a copy puts the connection back as it was.
+  const { policy, capacity } = connection;
+  const data = {
+    ...(policy != null ? { policy } : {}),
+    ...(capacity != null ? { capacity } : {}),
+  };
   return {
     id: crypto.randomUUID(),
     source: connection.source,
@@ -258,15 +265,19 @@ export function connectionSpecToEdge(
     target: connection.target,
     targetHandle: connection.target_handle,
     ...(color ? { style: `stroke: ${color};` } : {}),
+    ...(Object.keys(data).length > 0 ? { data } : {}),
   };
 }
 
 export function edgeToConnectionSpec(edge: PatchEdge): ConnectionSpec {
+  const { policy, capacity } = (edge.data ?? {}) as Pick<ConnectionSpec, "policy" | "capacity">;
   return {
     source: edge.source,
     source_handle: edge.sourceHandle ?? null,
     target: edge.target,
     target_handle: edge.targetHandle ?? null,
+    ...(policy != null ? { policy } : {}),
+    ...(capacity != null ? { capacity } : {}),
   };
 }
 

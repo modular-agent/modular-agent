@@ -44,6 +44,7 @@ async fn start_ext_patch(ma: &ModularAgent, channel_in: &str, channel_out: &str)
             source_handle: "value".into(),
             target: out_id,
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await

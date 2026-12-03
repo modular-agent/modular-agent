@@ -24,6 +24,7 @@ fn connection(source: &str, target: &str) -> ConnectionSpec {
         source_handle: "count".into(),
         target: target.into(),
         target_handle: "in".into(),
+        ..Default::default()
     }
 }
 

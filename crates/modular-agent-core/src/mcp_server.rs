@@ -1211,6 +1211,7 @@ impl McpServer {
             source_handle: p.source_handle,
             target: p.target,
             target_handle: p.target_handle,
+            ..Default::default()
         };
         match self.ma.add_connection(&p.patch_id, connection).await {
             Ok(()) => ok_text("Connection added"),
@@ -1230,6 +1231,7 @@ impl McpServer {
             source_handle: p.source_handle,
             target: p.target,
             target_handle: p.target_handle,
+            ..Default::default()
         };
         match self.ma.remove_connection(&p.patch_id, &connection).await {
             Ok(()) => ok_text("Connection removed"),

@@ -114,13 +114,17 @@ impl IntervalTimerModule {
                     break;
                 }
 
-                // Create a unit output
-                if let Err(e) = ma.try_send_module_out(
-                    module_id.clone(),
-                    ModuleContext::new(),
-                    PORT_UNIT.to_string(),
-                    Value::unit(),
-                ) {
+                // Create a unit output. A full connection makes the timer
+                // wait here, so ticks do not pile up behind a slow consumer.
+                if let Err(e) = ma
+                    .send_module_out(
+                        module_id.clone(),
+                        ModuleContext::new(),
+                        PORT_UNIT.to_string(),
+                        Value::unit(),
+                    )
+                    .await
+                {
                     log::error!("Failed to send interval timer output: {}", e);
                 }
             }
@@ -216,12 +220,15 @@ impl AsModule for OnStartModule {
         self.runtime()?.spawn(async move {
             tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
 
-            if let Err(e) = ma.try_send_module_out(
-                module_id,
-                ModuleContext::new(),
-                PORT_UNIT.to_string(),
-                Value::unit(),
-            ) {
+            if let Err(e) = ma
+                .send_module_out(
+                    module_id,
+                    ModuleContext::new(),
+                    PORT_UNIT.to_string(),
+                    Value::unit(),
+                )
+                .await
+            {
                 log::error!("Failed to send delayed output: {}", e);
             }
         });
@@ -300,12 +307,15 @@ impl ScheduleTimerModule {
                 let current_local_time = Local::now().timestamp();
 
                 // Output the timestamp as an integer
-                if let Err(e) = ma.try_send_module_out(
-                    module_id.clone(),
-                    ModuleContext::new(),
-                    PORT_TIME.to_string(),
-                    Value::integer(current_local_time),
-                ) {
+                if let Err(e) = ma
+                    .send_module_out(
+                        module_id.clone(),
+                        ModuleContext::new(),
+                        PORT_TIME.to_string(),
+                        Value::integer(current_local_time),
+                    )
+                    .await
+                {
                     log::error!("Failed to send schedule timer output: {}", e);
                 }
             }
@@ -427,24 +437,28 @@ impl ThrottleTimeModule {
                 tokio::time::sleep(tokio::time::Duration::from_millis(interval_ms)).await;
 
                 // Check if we've been stopped
-                let mut handle = timer_handle.lock().unwrap();
-                if handle.is_none() {
+                if timer_handle.lock().unwrap().is_none() {
                     break;
                 }
 
-                // process the waiting data
-                let mut wd = waiting_data.lock().unwrap();
-                if !wd.is_empty() {
-                    // If there are data waiting, output the first one
-                    let (ctx, port, data) = wd.remove(0);
-                    ma.try_send_module_out(module_id.clone(), ctx, port, data)
+                // If there are data waiting, output the first one. The locks
+                // are released first: the send waits while the connection
+                // is full.
+                let next = {
+                    let mut wd = waiting_data.lock().unwrap();
+                    (!wd.is_empty()).then(|| wd.remove(0))
+                };
+                if let Some((ctx, port, data)) = next {
+                    ma.send_module_out(module_id.clone(), ctx, port, data)
+                        .await
                         .unwrap_or_else(|e| {
                             log::error!("Failed to send delayed output: {}", e);
                         });
                 }
 
                 // If there are no data waiting, we stop the timer
-                if wd.is_empty() {
+                let mut handle = timer_handle.lock().unwrap();
+                if waiting_data.lock().unwrap().is_empty() {
                     handle.take();
                     break;
                 }

@@ -955,27 +955,15 @@ pub struct CustomToolModule {
 }
 
 impl CustomToolModule {
-    /// Initiates a tool call and returns a receiver for the result.
+    /// Registers a tool call and returns the receiver for its result, which
+    /// is fulfilled when the result arrives on the input port.
     ///
-    /// Emits the arguments to the workflow and registers a pending receiver
-    /// that will be fulfilled when the result arrives on the input port.
-    fn start_tool_call(
-        &mut self,
-        ctx: ModuleContext,
-        args: Value,
-    ) -> Result<oneshot::Receiver<Value>> {
+    /// The caller emits the arguments on `tool_in` afterwards: registering
+    /// first means the result finds its receiver however fast it comes back.
+    fn register_tool_call(&mut self, ctx_id: usize) -> oneshot::Receiver<Value> {
         let (tx, rx) = oneshot::channel();
-
-        self.pending.lock().insert(ctx.id(), tx);
-        if let Err(e) = self.try_output(ctx.clone(), PORT_TOOL_IN, args) {
-            // Nothing was emitted, so no result can ever arrive; drop the entry
-            // now or it would linger until stop() and could swallow the result
-            // of a later call reusing this context id.
-            self.pending.lock().remove(&ctx.id());
-            return Err(e);
-        }
-
-        Ok(rx)
+        self.pending.lock().insert(ctx_id, tx);
+        rx
     }
 }
 
@@ -1125,10 +1113,11 @@ impl CustomTool {
             return Err(Error::Cancelled);
         }
 
-        // Kick off the tool call while holding the lock, then drop it before awaiting the result
+        // Register the tool call while holding the lock, then drop it before
+        // emitting the arguments and awaiting the result
         let ctx_id = ctx.id();
         let cancel = ctx.cancel_token().cloned();
-        let (rx, timeout_secs, pending) = {
+        let (rx, timeout_secs, pending, ma, module_id) = {
             let mut guard = self.module.lock().await;
             let Some(custom_tool_module) = guard.as_module_mut::<CustomToolModule>() else {
                 return Err(Error::Other("Module is not CustomToolModule".to_string()));
@@ -1144,8 +1133,10 @@ impl CustomTool {
                 .map(|c| c.get_integer_or(CONFIG_TIMEOUT_SECS, DEFAULT_TIMEOUT_SECS))
                 .unwrap_or(DEFAULT_TIMEOUT_SECS);
             let pending = custom_tool_module.pending.clone();
-            let rx = custom_tool_module.start_tool_call(ctx, args)?;
-            (rx, timeout_secs, pending)
+            let rx = custom_tool_module.register_tool_call(ctx_id);
+            let ma = custom_tool_module.ma().clone();
+            let module_id = custom_tool_module.id().to_string();
+            (rx, timeout_secs, pending, ma, module_id)
         };
 
         // Deregister the pending sender however this future ends — including
@@ -1173,6 +1164,11 @@ impl CustomTool {
 
         let wait = async {
             let rx = async {
+                // Emitted without the module lock: while a full `tool_in`
+                // connection makes this wait, the module can still take the
+                // results of earlier calls.
+                ma.send_module_out(module_id, ctx, PORT_TOOL_IN.to_string(), args)
+                    .await?;
                 rx.await
                     .map_err(|_| Error::Other("tool_out dropped".to_string()))
             };
@@ -1359,6 +1355,13 @@ impl AsModule for RunToolCallsModule {
             .max(1) as usize;
 
         let resp_messages = call_tools(&ctx, &tool_calls, max_concurrency).await?;
+        // An aborted flow still owes the history one result per tool call,
+        // or the conversation is left with calls that were never answered.
+        let ctx = if ctx.is_cancelled() {
+            ctx.with_wind_down()
+        } else {
+            ctx
+        };
         for resp_msg in resp_messages {
             self.output(ctx.clone(), PORT_MESSAGE, Value::message(resp_msg))
                 .await?;
@@ -2075,6 +2078,7 @@ mod tests {
                         source_handle: source_handle.to_string(),
                         target,
                         target_handle: PROBE_PORT.to_string(),
+                        ..Default::default()
                     },
                 )
                 .await

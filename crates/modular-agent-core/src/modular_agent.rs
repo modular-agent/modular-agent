@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -13,18 +15,20 @@ use crate::FnvIndexMap;
 use crate::config::{ModuleConfigs, ModuleConfigsMap};
 use crate::context::ModuleContext;
 use crate::definition::{ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
+use crate::edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, EdgeQueue, Inlet};
 use crate::error::{Error, Result};
 use crate::id::{assign_node_id, new_id, update_ids};
-use crate::message::{self, ModuleEventMessage};
+use crate::message;
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
 use crate::patch::{Patch, PatchInfo};
 use crate::registry;
 use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
 use crate::value::Value;
 
-/// Message queues are unbounded, so instead of backpressure a queue that
-/// crosses this depth logs escalating warnings (at 1024, 2048, 4096, ...).
-const QUEUE_HIGH_WATER: usize = 1024;
+/// How long a producer waits for room on a connection before the wait is
+/// reported as [`ModularAgentEvent::DeliveryStalled`].
+const DEFAULT_STALL_THRESHOLD: Duration = Duration::from_secs(5);
+const QUEUE_DEPTH_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 /// Registry size at which dead context-token entries are pruned. Entries are
@@ -41,61 +45,21 @@ static MODULE_TOKEN_GENERATION: AtomicU64 = AtomicU64::new(1);
 /// Shared, lockable handle to a running module instance.
 pub type SharedModule = Arc<AsyncMutex<Box<dyn Module>>>;
 
-// target module id / source handle / target handle
-pub(crate) type ConnectionTarget = (String, String, String);
-
-/// Sender half of a module's inbox. The channel is unbounded, so the queue
-/// depth is tracked alongside the sender and runaway growth is surfaced with
-/// escalating warnings instead of backpressure.
 #[derive(Clone)]
-pub(crate) struct ModuleInbox {
-    tx: mpsc::UnboundedSender<ModuleMessage>,
-    depth: Arc<AtomicUsize>,
-    warn_at: Arc<AtomicUsize>,
+pub(crate) struct ConnectionTarget {
+    pub(crate) target: String,
+    pub(crate) source_handle: String,
+    pub(crate) target_handle: String,
+    /// `None` for a `config:<key>` target: config values travel through the
+    /// module's control channel instead of a queue.
+    pub(crate) edge: Option<Arc<EdgeQueue>>,
 }
 
-impl ModuleInbox {
-    fn new(tx: mpsc::UnboundedSender<ModuleMessage>) -> Self {
-        Self {
-            tx,
-            depth: Arc::new(AtomicUsize::new(0)),
-            warn_at: Arc::new(AtomicUsize::new(QUEUE_HIGH_WATER)),
-        }
-    }
-
-    /// Send a message, counting it toward the queue depth. The module loop
-    /// decrements the depth as it dequeues, so the check runs on the sender
-    /// side — a receiver-side check would stay silent exactly when it
-    /// matters, while the loop is stuck inside a slow `process()`.
-    fn send(&self, module_id: &str, message: ModuleMessage) -> Result<()> {
-        // Count before sending: once the message is in the channel the loop may
-        // dequeue it and decrement at any moment, and a decrement that beats the
-        // increment would wrap the counter below zero.
-        let depth = self.depth.fetch_add(1, Ordering::Relaxed) + 1;
-        if self.tx.send(message).is_err() {
-            self.depth.fetch_sub(1, Ordering::Relaxed);
-            return Err(Error::SendMessageFailed(
-                "Failed to send input message".to_string(),
-            ));
-        }
-        // Depth races with concurrent sends and dequeues; the worst case is
-        // a duplicated or skipped log line, so Relaxed everywhere is fine.
-        let warn_at = self.warn_at.load(Ordering::Relaxed);
-        if depth >= warn_at {
-            log::warn!(
-                "Module {} inbox depth reached {} (unbounded queue, consumer falling behind)",
-                module_id,
-                depth
-            );
-            let mut next = warn_at;
-            while next <= depth {
-                next *= 2;
-            }
-            self.warn_at.store(next, Ordering::Relaxed);
-        } else if depth < QUEUE_HIGH_WATER / 2 && warn_at > QUEUE_HIGH_WATER {
-            self.warn_at.store(QUEUE_HIGH_WATER, Ordering::Relaxed);
-        }
-        Ok(())
+impl ConnectionTarget {
+    fn is(&self, connection: &ConnectionSpec) -> bool {
+        self.target == connection.target
+            && self.source_handle == connection.source_handle
+            && self.target_handle == connection.target_handle
     }
 }
 
@@ -107,7 +71,7 @@ impl ModuleInbox {
 /// # Lifecycle
 ///
 /// 1. [`init()`](Self::init) - Create instance and register module definitions
-/// 2. [`ready()`](Self::ready) - Start the internal message loop
+/// 2. [`ready()`](Self::ready) - Start reporting queue depths
 /// 3. Load patches with [`open_patch_from_file()`](Self::open_patch_from_file) or [`add_patch()`](Self::add_patch)
 /// 4. [`start_patch()`](Self::start_patch) - Start modules in a patch
 /// 5. Interact via [`write_external_input()`](Self::write_external_input) and [`subscribe()`](Self::subscribe)
@@ -148,8 +112,14 @@ pub struct ModularAgent {
     // module id -> module
     pub(crate) modules: Arc<Mutex<FnvIndexMap<String, SharedModule>>>,
 
-    // module id -> inbox sender
-    pub(crate) module_txs: Arc<Mutex<FnvIndexMap<String, ModuleInbox>>>,
+    // module id -> control channel of its running loop (configs and stop)
+    pub(crate) module_txs: Arc<Mutex<FnvIndexMap<String, mpsc::UnboundedSender<ModuleMessage>>>>,
+
+    /// module id -> the queues of its incoming connections.
+    ///
+    /// Lock order: `connections` and `module_txs` may be held while taking
+    /// this lock, never the reverse.
+    pub(crate) inlets: Arc<Mutex<FnvIndexMap<String, Arc<Inlet>>>>,
 
     // channel name -> [external input module id]
     pub(crate) external_input_modules: Arc<Mutex<FnvIndexMap<String, Vec<String>>>>,
@@ -194,13 +164,19 @@ pub struct ModularAgent {
     // context id -> cancellation token (weak: dies with the flow's contexts)
     pub(crate) context_tokens: Arc<Mutex<FnvIndexMap<usize, Weak<CancellationToken>>>>,
 
-    // message sender
-    pub(crate) tx: Arc<Mutex<Option<mpsc::UnboundedSender<ModuleEventMessage>>>>,
+    // capacity of a connection that sets none and whose target port declares none
+    pub(crate) edge_capacity: Arc<AtomicUsize>,
+
+    // DeliveryStalled threshold, in milliseconds
+    pub(crate) stall_threshold: Arc<AtomicU64>,
+
+    // stops the queue depth sampler started by `ready`
+    pub(crate) depth_sampler: Arc<Mutex<Option<CancellationToken>>>,
 
     // observers
     pub(crate) observers: broadcast::Sender<EventEnvelope>,
 
-    /// Tracks the message loop, module loops, and event forwarders so
+    /// Tracks the module loops, the depth sampler and event forwarders so
     /// `shutdown` can wait for them.
     pub(crate) tasks: TaskTracker,
 
@@ -229,6 +205,7 @@ impl ModularAgent {
         Self {
             modules: Default::default(),
             module_txs: Default::default(),
+            inlets: Default::default(),
             external_input_modules: Default::default(),
             external_values: Default::default(),
             connections: Default::default(),
@@ -240,7 +217,9 @@ impl ModularAgent {
             module_tokens: Default::default(),
             module_statuses: Default::default(),
             context_tokens: Default::default(),
-            tx: Arc::new(Mutex::new(None)),
+            edge_capacity: Arc::new(AtomicUsize::new(DEFAULT_EDGE_CAPACITY)),
+            stall_threshold: Arc::new(AtomicU64::new(DEFAULT_STALL_THRESHOLD.as_millis() as u64)),
+            depth_sampler: Default::default(),
             observers: tx,
             tasks: TaskTracker::new(),
             shutdown_token: CancellationToken::new(),
@@ -274,14 +253,28 @@ impl ModularAgent {
         }
     }
 
-    pub(crate) fn tx(&self) -> Result<mpsc::UnboundedSender<ModuleEventMessage>> {
-        self.tx.lock().clone().ok_or(Error::TxNotInitialized)
+    /// Sets the queue capacity of connections that set none and whose target
+    /// port declares none (default: [`DEFAULT_EDGE_CAPACITY`]). Applies to
+    /// connections added afterwards.
+    pub fn set_edge_capacity(&self, capacity: usize) {
+        self.edge_capacity.store(capacity, Ordering::Relaxed);
+    }
+
+    /// Sets how long a producer waits for room on a connection before
+    /// [`ModularAgentEvent::DeliveryStalled`] is emitted (default: 5 seconds).
+    pub fn set_stall_threshold(&self, threshold: Duration) {
+        self.stall_threshold
+            .store(threshold.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn stall_threshold(&self) -> Duration {
+        Duration::from_millis(self.stall_threshold.load(Ordering::Relaxed))
     }
 
     /// Initialize a new `ModularAgent` instance.
     ///
     /// This creates a new `ModularAgent` and registers all available module definitions
-    /// from the inventory. Call [`ready`](Self::ready) after this to start the message loop.
+    /// from the inventory. Call [`ready`](Self::ready) after this.
     ///
     /// # Example
     ///
@@ -300,10 +293,12 @@ impl ModularAgent {
         registry::register_inventory_modules(self);
     }
 
-    /// Start the internal message loop.
+    /// Start the background task that reports queue depths.
     ///
-    /// This must be called after [`init`](Self::init) before loading patches or sending messages.
-    /// The message loop handles routing between modules and external output events.
+    /// Call this after [`init`](Self::init), before loading patches. Values
+    /// are delivered by the modules that emit them, so there is no central
+    /// loop to start; without this call only
+    /// [`ModularAgentEvent::QueueDepths`] is missing.
     ///
     /// # Example
     ///
@@ -313,15 +308,36 @@ impl ModularAgent {
     /// #[tokio::main]
     /// async fn main() {
     ///     let ma = ModularAgent::init().unwrap();
-    ///     ma.ready().await.unwrap(); // Start the message loop
+    ///     ma.ready().await.unwrap();
     /// }
     /// ```
     pub async fn ready(&self) -> Result<()> {
-        self.spawn_message_loop().await?;
+        let token = self.shutdown_token.child_token();
+        {
+            let mut sampler = self.depth_sampler.lock();
+            if sampler.is_some() {
+                return Ok(());
+            }
+            *sampler = Some(token.clone());
+        }
+
+        // base(): the sampler outlives this call, so its events must not be
+        // attributed to the caller of ready().
+        let ma = self.base();
+        self.tasks.spawn(async move {
+            let mut interval = tokio::time::interval(QUEUE_DEPTH_SAMPLE_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = interval.tick() => ma.report_queue_depths(),
+                }
+            }
+        });
         Ok(())
     }
 
-    /// Stop the internal message loop without waiting for anything.
+    /// Stop the queue depth sampler without waiting for anything.
     ///
     /// Intended for tests and simple programs. Call [`stop_patch`](Self::stop_patch)
     /// for each running patch before calling this method.
@@ -342,14 +358,15 @@ impl ModularAgent {
     /// # }
     /// ```
     pub fn quit(&self) {
-        let mut tx_lock = self.tx.lock();
-        *tx_lock = None;
+        if let Some(token) = self.depth_sampler.lock().take() {
+            token.cancel();
+        }
     }
 
     /// Gracefully shut down the `ModularAgent` and release external resources.
     ///
     /// Within `timeout`, this stops every running patch (calling each module's
-    /// [`stop()`](crate::AsModule::stop)), stops the internal message loop, cancels
+    /// [`stop()`](crate::AsModule::stop)), stops the queue depth sampler, cancels
     /// event forwarders created by [`subscribe_to_event`](Self::subscribe_to_event),
     /// and waits for all of those tasks to finish. Afterwards, whether or not the
     /// timeout elapsed, pooled MCP server connections are closed so their child
@@ -478,7 +495,7 @@ impl ModularAgent {
 
         // add connections
         for connection in &patch.spec().connections {
-            self.add_connection_internal(connection.clone())
+            self.add_connection_internal(connection.clone(), patch.spec())
                 .unwrap_or_else(|e| {
                     log::error!("Failed to add_connection {}: {}", connection.source, e);
                 });
@@ -1042,42 +1059,95 @@ impl ModularAgent {
         // Register the routing entry first: it is the fallible step
         // (duplicate detection), and a failure must leave the patch spec
         // untouched so no spec change ever goes unannounced.
-        self.add_connection_internal(connection.clone())?;
+        self.add_connection_internal(connection.clone(), patch.spec())?;
         patch.add_connection(connection);
         drop(patch);
         self.emit_patch_structure_changed(patch_id.to_string());
         Ok(())
     }
 
-    fn add_connection_internal(&self, connection: ConnectionSpec) -> Result<()> {
+    fn add_connection_internal(&self, connection: ConnectionSpec, patch: &PatchSpec) -> Result<()> {
+        let (policy, capacity) = self.edge_settings(&connection, patch);
+
         let mut connections = self.connections.lock();
-        if let Some(targets) = connections.get_mut(&connection.source) {
-            if targets
-                .iter()
-                .any(|(target, source_handle, target_handle)| {
-                    *target == connection.target
-                        && *source_handle == connection.source_handle
-                        && *target_handle == connection.target_handle
-                })
-            {
-                return Err(Error::ConnectionAlreadyExists);
-            }
-            targets.push((
-                connection.target,
-                connection.source_handle,
-                connection.target_handle,
-            ));
-        } else {
-            connections.insert(
-                connection.source,
-                vec![(
-                    connection.target,
-                    connection.source_handle,
-                    connection.target_handle,
-                )],
-            );
+        let targets = connections.entry(connection.source.clone()).or_default();
+        if targets.iter().any(|target| target.is(&connection)) {
+            return Err(Error::ConnectionAlreadyExists);
         }
+        let edge = (!connection.target_handle.starts_with("config:")).then(|| {
+            // Looked up and attached under the map lock, so a concurrent
+            // removal of the last queue cannot discard the inlet in between.
+            let mut inlets = self.inlets.lock();
+            inlets
+                .entry(connection.target.clone())
+                .or_insert_with(|| Arc::new(Inlet::new()))
+                .attach(connection.target_handle.clone(), policy, capacity)
+        });
+        targets.push(ConnectionTarget {
+            target: connection.target,
+            source_handle: connection.source_handle,
+            target_handle: connection.target_handle,
+            edge,
+        });
         Ok(())
+    }
+
+    /// Resolves a connection's queue settings: its own, then the target
+    /// port's default from the module definition, then the global default.
+    fn edge_settings(&self, connection: &ConnectionSpec, patch: &PatchSpec) -> (EdgePolicy, usize) {
+        let port_default = patch
+            .modules
+            .iter()
+            .find(|module| module.id == connection.target)
+            .and_then(|module| {
+                self.defs
+                    .lock()
+                    .get(&module.def_name)
+                    .and_then(|def| def.input_policies.get(&connection.target_handle).copied())
+            });
+        let policy = connection
+            .policy
+            .or(port_default.map(|default| default.policy))
+            .unwrap_or_default();
+        let capacity = connection
+            .capacity
+            .or(port_default.and_then(|default| default.capacity))
+            .unwrap_or_else(|| self.edge_capacity.load(Ordering::Relaxed));
+        (policy, capacity)
+    }
+
+    /// Removes a connection's queue from its target's inlet. An inlet left
+    /// with no queue and no running module (a target whose definition is not
+    /// registered never starts) is dropped with it.
+    fn detach_edge(&self, target: &ConnectionTarget) {
+        let Some(edge) = &target.edge else {
+            return;
+        };
+        let mut inlets = self.inlets.lock();
+        if let Some(inlet) = inlets.get(&target.target) {
+            inlet.detach(edge);
+            if inlet.is_idle() {
+                inlets.swap_remove(&target.target);
+            }
+        }
+    }
+
+    /// The connections leaving `source`, limited to one output port unless
+    /// `port` is `None`.
+    pub(crate) fn connection_targets(
+        &self,
+        source: &str,
+        port: Option<&str>,
+    ) -> Vec<ConnectionTarget> {
+        let connections = self.connections.lock();
+        let Some(targets) = connections.get(source) else {
+            return Vec::new();
+        };
+        targets
+            .iter()
+            .filter(|target| port.is_none_or(|port| target.source_handle == port))
+            .cloned()
+            .collect()
     }
 
     /// Returns true if any connection originates from `source_module`'s `port`.
@@ -1087,11 +1157,9 @@ impl ModularAgent {
     /// conversion cost has already been paid.
     pub fn has_connections(&self, source_module: &str, port: &str) -> bool {
         let connections = self.connections.lock();
-        connections.get(source_module).is_some_and(|targets| {
-            targets
-                .iter()
-                .any(|(_, source_port, _)| source_port == port)
-        })
+        connections
+            .get(source_module)
+            .is_some_and(|targets| targets.iter().any(|target| target.source_handle == port))
     }
 
     /// Add modules and connections to the specified patch.
@@ -1139,7 +1207,7 @@ impl ModularAgent {
 
         if result.is_ok() {
             for connection in &connections {
-                if let Err(e) = self.add_connection_internal(connection.clone()) {
+                if let Err(e) = self.add_connection_internal(connection.clone(), patch.spec()) {
                     result = Err(e);
                     break;
                 }
@@ -1207,11 +1275,11 @@ impl ModularAgent {
         self.stop_module(module_id).await?;
 
         // remove from connections
-        {
+        let outgoing = {
             let mut connections = self.connections.lock();
             let mut sources_to_remove = Vec::new();
             for (source, targets) in connections.iter_mut() {
-                targets.retain(|(target, _, _)| target != module_id);
+                targets.retain(|target| target.target != module_id);
                 if targets.is_empty() {
                     sources_to_remove.push(source.clone());
                 }
@@ -1219,7 +1287,13 @@ impl ModularAgent {
             for source in sources_to_remove {
                 connections.swap_remove(&source);
             }
-            connections.swap_remove(module_id);
+            connections.swap_remove(module_id).unwrap_or_default()
+        };
+        for target in &outgoing {
+            self.detach_edge(target);
+        }
+        if let Some(inlet) = self.inlets.lock().swap_remove(module_id) {
+            inlet.close();
         }
 
         // remove from modules
@@ -1258,16 +1332,25 @@ impl ModularAgent {
     }
 
     fn remove_connection_internal(&self, connection: &ConnectionSpec) {
-        let mut connections = self.connections.lock();
-        if let Some(targets) = connections.get_mut(&connection.source) {
-            targets.retain(|(target, source_handle, target_handle)| {
-                *target != connection.target
-                    || *source_handle != connection.source_handle
-                    || *target_handle != connection.target_handle
-            });
-            if targets.is_empty() {
-                connections.swap_remove(&connection.source);
+        let mut removed = Vec::new();
+        {
+            let mut connections = self.connections.lock();
+            if let Some(targets) = connections.get_mut(&connection.source) {
+                targets.retain(|target| {
+                    if target.is(connection) {
+                        removed.push(target.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if targets.is_empty() {
+                    connections.swap_remove(&connection.source);
+                }
             }
+        }
+        for target in &removed {
+            self.detach_edge(target);
         }
     }
 
@@ -1308,44 +1391,59 @@ impl ModularAgent {
         self.patch_tokens.lock().swap_remove(patch_id);
     }
 
-    /// Installs a module loop's inbox and a fresh cancellation token (a
-    /// child of its patch's parent token). The returned generation
-    /// identifies the module-loop incarnation that owns the slot.
+    /// Installs a module loop's control channel and a fresh cancellation
+    /// token (a child of its patch's parent token), and opens the module's
+    /// inlet. The returned generation identifies the module-loop incarnation
+    /// that owns the slot.
     ///
-    /// Both entries go in under one critical section so that
-    /// [`release_module_slot`](Self::release_module_slot) never sees an inbox
-    /// from one incarnation next to a token from another. Lock order is
-    /// module_txs -> module_tokens; nothing else nests these two.
+    /// Everything happens under one critical section so that
+    /// [`release_module_slot`](Self::release_module_slot) never sees a
+    /// channel from one incarnation next to a token from another, and a
+    /// stop cannot close an inlet a restart has just opened. Lock order is
+    /// module_txs -> module_tokens -> inlets.
     fn create_module_slot(
         &self,
         patch_id: &str,
         module_id: &str,
-        inbox: ModuleInbox,
-    ) -> (u64, CancellationToken) {
+        control: mpsc::UnboundedSender<ModuleMessage>,
+    ) -> (u64, CancellationToken, Arc<Inlet>) {
         let generation = MODULE_TOKEN_GENERATION.fetch_add(1, Ordering::Relaxed);
         let token = self.patch_token(patch_id).child_token();
         let mut module_txs = self.module_txs.lock();
         let mut tokens = self.module_tokens.lock();
-        module_txs.insert(module_id.to_string(), inbox);
+        module_txs.insert(module_id.to_string(), control);
         tokens.insert(module_id.to_string(), (generation, token.clone()));
-        (generation, token)
+        // Opened under the map lock: until then the inlet may look idle to
+        // a connection being removed, which would drop it from the map.
+        let mut inlets = self.inlets.lock();
+        let inlet = inlets
+            .entry(module_id.to_string())
+            .or_insert_with(|| Arc::new(Inlet::new()))
+            .clone();
+        inlet.open(generation);
+        (generation, token, inlet)
     }
 
-    /// Releases the inbox and token slot of a module loop whose start()
-    /// failed.
+    /// Releases the slot of a module loop whose start() failed and closes
+    /// its inlet. Returns the number of queued inputs discarded.
     ///
-    /// Both entries are removed under one critical section and only while
-    /// the token slot still belongs to `generation`: stop_module may already
-    /// have removed them, and a restarted module's new loop must keep its
-    /// own. Lock order is module_txs -> module_tokens, same as
+    /// Nothing is touched unless the token slot still belongs to
+    /// `generation`: stop_module may already have removed the entries, and a
+    /// restarted module's new loop must keep its own. Lock order as in
     /// [`create_module_slot`](Self::create_module_slot).
-    fn release_module_slot(&self, module_id: &str, generation: u64) {
+    fn release_module_slot(&self, module_id: &str, generation: u64) -> usize {
         let mut module_txs = self.module_txs.lock();
         let mut tokens = self.module_tokens.lock();
         if matches!(tokens.get(module_id), Some((g, _)) if *g == generation) {
             tokens.swap_remove(module_id);
             module_txs.swap_remove(module_id);
+            return self
+                .inlets
+                .lock()
+                .get(module_id)
+                .map_or(0, |inlet| inlet.close());
         }
+        0
     }
 
     /// Replaces a fired module token with a fresh child of the patch token.
@@ -1354,8 +1452,8 @@ impl ModularAgent {
     /// the slot no longer belongs to the calling loop — either
     /// [`stop_module`](Self::stop_module) removed the entry, a restarted
     /// module's new loop installed its own token (different generation), or
-    /// the whole patch was removed. The caller then keeps its fired token
-    /// so queued inputs are skipped until the `Stop` message arrives.
+    /// the whole patch was removed. The caller then keeps its fired token,
+    /// so it processes nothing more before the `Stop` message ends it.
     fn renew_module_token(
         &self,
         patch_id: &str,
@@ -1401,10 +1499,12 @@ impl ModularAgent {
     /// cooperative for work already in flight: modules that `select!` on the
     /// token (LLM streaming loops, [`CustomToolModule`](crate::tool::CustomToolModule)
     /// result waits) abort promptly with [`Error::Cancelled`], while
-    /// modules that ignore it run to completion. Inputs dispatched after the
-    /// token fires are skipped before `process()` is called. The cancelled
-    /// token stays alive as long as any context of the flow does, so queued
-    /// and cyclic inputs for the flow are skipped too.
+    /// modules that ignore it run to completion. Inputs of the flow are
+    /// discarded when a module takes them from its queue, so what was queued
+    /// or is still circulating in a cycle is never processed. The exception
+    /// is a value emitted with
+    /// [`ModuleContext::with_wind_down`], which closes the flow and is
+    /// processed to the end of the graph.
     ///
     /// Returns `false` when no live flow is tracked under `ctx_id` (the flow
     /// already finished, or never reached a module): nothing is cancelled.
@@ -1428,11 +1528,14 @@ impl ModularAgent {
 
     /// Start a module by id.
     ///
-    /// Creates a message channel for the module and spawns its event loop.
-    /// The module's [`start()`](crate::AsModule::start) method is called, then
-    /// the module begins processing incoming messages. A module whose
-    /// `start()` fails goes back to `Init` and its channel is removed, so
-    /// later config edits are written to it directly.
+    /// Spawns the module's loop. The module's
+    /// [`start()`](crate::AsModule::start) method is called, then the loop
+    /// takes one value at a time from the module's incoming connections in
+    /// turn. Config writes and the stop request arrive on a separate control
+    /// channel that is emptied before each value is processed, so a config a
+    /// producer sent before a value is applied before that value. A module
+    /// whose `start()` fails goes back to `Init` and its control channel is
+    /// removed, so later config edits are written to it directly.
     pub async fn start_module(&self, module_id: &str) -> Result<()> {
         let module = {
             let modules = self.modules.lock();
@@ -1456,9 +1559,7 @@ impl ModularAgent {
         if module_status == ModuleStatus::Init {
             log::info!("Starting module {}", module_id);
 
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let inbox = ModuleInbox::new(tx);
-            let inbox_depth = inbox.depth.clone();
+            let (control_tx, mut control_rx) = mpsc::unbounded_channel();
 
             let module_clone = module.clone();
             let module_id_clone = module_id.to_string();
@@ -1466,105 +1567,130 @@ impl ModularAgent {
             // stamp runtime events with the caller's origin.
             let ma = self.base();
             // Installed before spawning so stop_module can cancel it immediately.
-            let (generation, mut token) = self.create_module_slot(&patch_id, module_id, inbox);
+            let (generation, mut token, inlet) =
+                self.create_module_slot(&patch_id, module_id, control_tx);
+
+            // Run start() as far as it goes without waiting. A start() that
+            // never suspends (registering a channel name, say) is then done
+            // when this call returns, so a value written right after the
+            // patch starts finds the module ready. Anything slower finishes
+            // in the module's loop.
+            let mut start: Pin<Box<dyn Future<Output = Result<()>> + Send>> = {
+                let module = module.clone();
+                Box::pin(async move { module.lock_owned().await.start().await })
+            };
+            let started = tokio::select! {
+                biased;
+                r = &mut start => Some(r),
+                _ = std::future::ready(()) => None,
+            };
 
             let module_loop = async move {
-                // Race start() against the token too: a start() stuck on
-                // slow I/O holds the module lock, and without the race
-                // stop_module would block on that lock until start() returns
-                // on its own.
-                let start = async {
-                    let mut module_guard = module_clone.lock().await;
-                    module_guard.start().await
+                // Race the rest of start() against the token: a start()
+                // stuck on slow I/O holds the module lock, and without the
+                // race stop_module would block on that lock until start()
+                // returns on its own.
+                let started = match started {
+                    Some(r) => r,
+                    None => tokio::select! {
+                        biased;
+                        _ = token.cancelled() => {
+                            log::info!("Start cancelled: {}", module_id_clone);
+                            return;
+                        }
+                        r = start => r,
+                    },
                 };
-                let mut started = true;
-                tokio::select! {
-                    biased;
-                    _ = token.cancelled() => {
-                        log::info!("Start cancelled: {}", module_id_clone);
-                        return;
+                if let Err(e) = started {
+                    log::error!("Failed to start module {}: {}", module_id_clone, e);
+                    // Status is already back to Init (Module::start
+                    // resets it), so configs drained below cannot
+                    // re-register runtime resources in
+                    // configs_changed. Keep that ordering.
+                    let dropped = ma.release_module_slot(&module_id_clone, generation);
+                    if dropped > 0 {
+                        log::warn!(
+                            "Dropped {} inputs queued before failed start: {}",
+                            dropped,
+                            module_id_clone
+                        );
                     }
-                    r = start => {
-                        if let Err(e) = r {
-                            log::error!("Failed to start module {}: {}", module_id_clone, e);
-                            // Status is already back to Init (Module::start
-                            // resets it), so configs drained below cannot
-                            // re-register runtime resources in
-                            // configs_changed. Keep that ordering.
-                            ma.release_module_slot(&module_id_clone, generation);
-                            // Close first so later sends fail loudly; recv()
-                            // still yields everything queued before the
-                            // close, then returns None.
-                            rx.close();
-                            started = false;
-                        }
-                    }
-                }
-
-                while let Some(message) = rx.recv().await {
-                    inbox_depth.fetch_sub(1, Ordering::Relaxed);
-                    match message {
-                        ModuleMessage::Input { .. } if !started => {
-                            log::warn!(
-                                "Dropping input queued before failed start: {}",
-                                module_id_clone
-                            );
-                        }
-                        ModuleMessage::Input { ctx, port, value } => {
-                            // Attach the flow's cancellation token so
-                            // downstream awaits (tool result waits, LLM
-                            // streams) can observe per-context aborts.
-                            let ctx = if ctx.cancel_token().is_none() {
-                                ctx.with_cancel_token(ma.context_token(ctx.id()))
-                            } else {
-                                ctx
-                            };
-                            let fut =
-                                async { module_clone.lock().await.process(ctx, port, value).await };
-                            tokio::select! {
-                                biased;
-                                _ = token.cancelled() => {
-                                    log::info!("Process cancelled: {}", module_id_clone);
-                                    // Dropping the future aborts any in-flight
-                                    // I/O and releases the module lock. A fired
-                                    // token cannot be reset, so install a fresh
-                                    // one unless this loop no longer owns the
-                                    // token slot (module stopping or restarted).
-                                    if let Some(fresh) = ma.renew_module_token(
-                                        &patch_id,
-                                        &module_id_clone,
-                                        generation,
-                                    ) {
-                                        token = fresh;
-                                    }
-                                }
-                                r = fut => r.unwrap_or_else(|e| {
-                                    log::error!("Process Error {}: {}", module_id_clone, e);
-                                }),
-                            }
-                        }
-                        ModuleMessage::Config { key, value } => {
-                            module_clone
-                                .lock()
-                                .await
-                                .set_config(key, value)
-                                .unwrap_or_else(|e| {
-                                    log::error!("Config Error {}: {}", module_id_clone, e);
-                                });
-                        }
-                        ModuleMessage::Configs { configs } => {
-                            module_clone
-                                .lock()
-                                .await
-                                .set_configs(configs)
-                                .unwrap_or_else(|e| {
-                                    log::error!("Configs Error {}: {}", module_id_clone, e);
-                                });
-                        }
-                        ModuleMessage::Stop => {
-                            rx.close();
+                    // Close first so later sends fail loudly; recv()
+                    // still yields everything queued before the
+                    // close, then returns None.
+                    control_rx.close();
+                    while let Some(message) = control_rx.recv().await {
+                        if apply_control(&module_clone, &module_id_clone, message).await {
                             break;
                         }
+                    }
+                    return;
+                }
+
+                loop {
+                    if drain_control(&mut control_rx, &module_clone, &module_id_clone).await {
+                        break;
+                    }
+                    let Some((port, ctx, value)) = inlet.pop(generation) else {
+                        tokio::select! {
+                            // Control first: a loop that has been stopped
+                            // must leave without taking the wake-up, which
+                            // by then may be meant for the loop of a restart.
+                            biased;
+                            message = control_rx.recv() => {
+                                let Some(message) = message else {
+                                    break;
+                                };
+                                if apply_control(&module_clone, &module_id_clone, message).await {
+                                    break;
+                                }
+                            }
+                            _ = inlet.ready() => {}
+                        }
+                        continue;
+                    };
+                    // And again once the value is taken: a config its
+                    // producer sent just before it is in the channel by now
+                    // and has to be applied before the value is processed.
+                    if drain_control(&mut control_rx, &module_clone, &module_id_clone).await {
+                        break;
+                    }
+
+                    // Attach the flow's cancellation token so
+                    // downstream awaits (tool result waits, LLM
+                    // streams) can observe per-context aborts.
+                    let ctx = if ctx.cancel_token().is_none() {
+                        ctx.with_cancel_token(ma.context_token(ctx.id()))
+                    } else {
+                        ctx
+                    };
+                    // An aborted flow's inputs end here, except the ones
+                    // their emitter marked to outlive the abort.
+                    if ctx.is_cancelled() && !ctx.is_wind_down() {
+                        continue;
+                    }
+                    ma.emit_module_input(module_id_clone.clone(), port.clone());
+                    let fut = async { module_clone.lock().await.process(ctx, port, value).await };
+                    tokio::select! {
+                        biased;
+                        _ = token.cancelled() => {
+                            log::info!("Process cancelled: {}", module_id_clone);
+                            // Dropping the future aborts any in-flight
+                            // I/O and releases the module lock. A fired
+                            // token cannot be reset, so install a fresh
+                            // one unless this loop no longer owns the
+                            // token slot (module stopping or restarted).
+                            if let Some(fresh) = ma.renew_module_token(
+                                &patch_id,
+                                &module_id_clone,
+                                generation,
+                            ) {
+                                token = fresh;
+                            }
+                        }
+                        r = fut => r.unwrap_or_else(|e| {
+                            log::error!("Process Error {}: {}", module_id_clone, e);
+                        }),
                     }
                 }
             };
@@ -1576,26 +1702,43 @@ impl ModularAgent {
 
     /// Stop a module by id.
     ///
-    /// Sends a stop message to the module, closes its message channel,
-    /// and calls the module's [`stop()`](crate::AsModule::stop) method.
+    /// Sends a stop message to the module, discards the inputs still queued
+    /// on its incoming connections (producers waiting for room on them give
+    /// up), and calls the module's [`stop()`](crate::AsModule::stop) method.
     pub async fn stop_module(&self, module_id: &str) -> Result<()> {
-        {
+        let token = {
             // remove the sender first to prevent new messages being sent
             let mut module_txs = self.module_txs.lock();
-            if let Some(inbox) = module_txs.swap_remove(module_id)
-                && let Err(e) = inbox.send(module_id, ModuleMessage::Stop)
+            if let Some(control) = module_txs.swap_remove(module_id)
+                && control.send(ModuleMessage::Stop).is_err()
             {
-                log::warn!("Failed to send stop message to module {}: {}", module_id, e);
+                log::warn!("Failed to send stop message to module {}", module_id);
             }
-        }
+            // The token and the inlet go under the same lock as the channel:
+            // a restart installs all three together, and a stop that took
+            // them one at a time could take the token of the new loop.
+            let token = self.module_tokens.lock().swap_remove(module_id);
+            let dropped = self
+                .inlets
+                .lock()
+                .get(module_id)
+                .map_or(0, |inlet| inlet.close());
+            if dropped > 0 {
+                log::info!(
+                    "Discarded {} queued inputs of stopped module {}",
+                    dropped,
+                    module_id
+                );
+            }
+            token
+        };
 
         // Cancel BEFORE awaiting the module lock: a long-running process()
         // holds the lock, and cancelling makes the module loop drop that
         // future (releasing the lock) instead of blocking stop until it
-        // completes. Removing the entry first keeps the fired token in the
-        // loop so inputs queued ahead of Stop are skipped rather than
-        // processed with a renewed token.
-        let token = self.module_tokens.lock().swap_remove(module_id);
+        // completes. The entry is already removed, which keeps the fired
+        // token in the loop, so it cannot go on with a renewed token before
+        // it sees Stop.
         if let Some((_, token)) = token {
             token.cancel();
         }
@@ -1672,7 +1815,9 @@ impl ModularAgent {
         let message = ModuleMessage::Configs {
             configs: configs.clone(),
         };
-        inbox.send(&module_id, message)?;
+        inbox
+            .send(message)
+            .map_err(|_| Error::SendMessageFailed("Failed to send configs message".to_string()))?;
         for (key, value) in configs {
             self.emit_module_config_updated(module_id.clone(), key, value);
         }
@@ -1712,66 +1857,94 @@ impl ModularAgent {
         }
     }
 
-    /// Send input to a module.
-    pub(crate) async fn module_input(
+    /// Hands a value that arrived over a connection into a `config:<key>`
+    /// port to the target module.
+    pub(crate) async fn module_config_input(
         &self,
-        module_id: String,
-        ctx: ModuleContext,
-        port: String,
+        module_id: &str,
+        port: &str,
         value: Value,
     ) -> Result<()> {
-        let message = if let Some(config_key) = port.strip_prefix("config:") {
-            ModuleMessage::Config {
-                key: config_key.to_string(),
-                value,
-            }
-        } else {
-            ModuleMessage::Input {
-                ctx,
-                port: port.clone(),
-                value,
-            }
-        };
-
-        let inbox = {
-            let module_txs = self.module_txs.lock();
-            module_txs.get(&module_id).cloned()
-        };
-
-        let Some(inbox) = inbox else {
-            // The module is not running. If it's a config message, we can set it directly.
-            let module: SharedModule = {
-                let modules = self.modules.lock();
-                let Some(a) = modules.get(&module_id) else {
-                    return Err(Error::ModuleNotFound(module_id.to_string()));
-                };
-                a.clone()
-            };
-            if let ModuleMessage::Config { key, value } = message {
-                module.lock().await.set_config(key.clone(), value.clone())?;
-                self.emit_module_config_updated(module_id, key, value);
-            }
+        let key = port.strip_prefix("config:").unwrap_or(port);
+        let control = self.module_txs.lock().get(module_id).cloned();
+        let Some(control) = control else {
+            // The module is not running, so the config can be set directly.
+            let module = self.module_for_config(module_id)?;
+            module
+                .lock()
+                .await
+                .set_config(key.to_string(), value.clone())?;
+            self.emit_module_config_updated(module_id.to_string(), key.to_string(), value);
             return Ok(());
         };
+        self.send_config(&control, module_id, port, key, value)
+    }
+
+    /// [`module_config_input`](Self::module_config_input) for callers that
+    /// cannot wait.
+    pub(crate) fn try_module_config_input(
+        &self,
+        module_id: &str,
+        port: &str,
+        value: Value,
+    ) -> Result<()> {
+        let key = port.strip_prefix("config:").unwrap_or(port);
+        let control = self.module_txs.lock().get(module_id).cloned();
+        let Some(control) = control else {
+            let module = self.module_for_config(module_id)?;
+            // Nothing holds the lock of a stopped module for long, so a
+            // failure here is a brief overlap with another config write.
+            let Ok(mut module) = module.try_lock() else {
+                return Err(Error::SendMessageFailed(format!(
+                    "Module {} is busy",
+                    module_id
+                )));
+            };
+            module.set_config(key.to_string(), value.clone())?;
+            drop(module);
+            self.emit_module_config_updated(module_id.to_string(), key.to_string(), value);
+            return Ok(());
+        };
+        self.send_config(&control, module_id, port, key, value)
+    }
+
+    fn module_for_config(&self, module_id: &str) -> Result<SharedModule> {
+        self.modules
+            .lock()
+            .get(module_id)
+            .cloned()
+            .ok_or_else(|| Error::ModuleNotFound(module_id.to_string()))
+    }
+
+    fn send_config(
+        &self,
+        control: &mpsc::UnboundedSender<ModuleMessage>,
+        module_id: &str,
+        port: &str,
+        key: &str,
+        value: Value,
+    ) -> Result<()> {
+        control
+            .send(ModuleMessage::Config {
+                key: key.to_string(),
+                value: value.clone(),
+            })
+            .map_err(|_| Error::SendMessageFailed("Failed to send config message".to_string()))?;
         // Same delivery semantics as set_module_configs: the event reports
         // successful delivery to the module's channel, not completed
         // application. This is what lets hosts show wire-driven config
         // values live.
-        let config_update = match &message {
-            ModuleMessage::Config { key, value } => Some((key.clone(), value.clone())),
-            _ => None,
-        };
-        inbox.send(&module_id, message)?;
-        if let Some((key, value)) = config_update {
-            self.emit_module_config_updated(module_id.clone(), key, value);
-        }
-
-        self.emit_module_input(module_id.to_string(), port);
-
+        self.emit_module_config_updated(module_id.to_string(), key.to_string(), value);
+        self.emit_module_input(module_id.to_string(), port.to_string());
         Ok(())
     }
 
-    /// Send output from a module. (Async version)
+    /// Send output from a module.
+    ///
+    /// The value goes straight into the queue of every connection leaving
+    /// `port`. The call returns once all of them have taken it: a full
+    /// connection whose policy is to wait holds the caller until its
+    /// consumer makes room.
     pub async fn send_module_out(
         &self,
         module_id: String,
@@ -1779,10 +1952,15 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
-        message::send_module_out(self, module_id, ctx, port, value).await
+        message::module_out(self, &module_id, ctx, &port, value).await;
+        Ok(())
     }
 
-    /// Send output from a module.
+    /// Send output from a module without waiting.
+    ///
+    /// Best effort: a full connection whose policy is to wait does not get
+    /// the value. Prefer [`send_module_out`](Self::send_module_out) wherever
+    /// the caller can await.
     pub fn try_send_module_out(
         &self,
         module_id: String,
@@ -1790,7 +1968,8 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
-        message::try_send_module_out(self, module_id, ctx, port, value)
+        message::try_module_out(self, &module_id, ctx, &port, value);
+        Ok(())
     }
 
     /// Write a value to a named channel.
@@ -1798,7 +1977,8 @@ impl ModularAgent {
     /// This is the primary method for sending external input into the module network.
     /// The value will be delivered to all [`ExternalInputModule`](crate::external_module::ExternalInputModule)
     /// instances listening to the specified channel name, which will then forward it to
-    /// their connected modules.
+    /// their connected modules. The call waits while one of those connections
+    /// is full and set to wait.
     ///
     /// # Arguments
     ///
@@ -1835,58 +2015,7 @@ impl ModularAgent {
         ctx: ModuleContext,
         value: Value,
     ) -> Result<()> {
-        message::send_external_output(self, name, ctx, value).await
-    }
-
-    async fn spawn_message_loop(&self) -> Result<()> {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        {
-            let mut tx_lock = self.tx.lock();
-            *tx_lock = Some(tx);
-        }
-
-        // spawn the main loop; base() so events emitted while routing
-        // messages are never attributed to the caller of ready().
-        let ma = self.base();
-        self.tasks.spawn(async move {
-            // Receiver-side depth check is enough here: unlike a module loop,
-            // this loop never blocks on delivery, so it keeps returning to
-            // recv() and the check keeps running.
-            let mut warn_at = QUEUE_HIGH_WATER;
-            while let Some(message) = rx.recv().await {
-                let depth = rx.len();
-                if depth >= warn_at {
-                    log::warn!(
-                        "Router queue depth reached {} (unbounded queue, routing falling behind)",
-                        depth
-                    );
-                    while warn_at <= depth {
-                        warn_at *= 2;
-                    }
-                } else if depth < QUEUE_HIGH_WATER / 2 {
-                    warn_at = QUEUE_HIGH_WATER;
-                }
-
-                use ModuleEventMessage::*;
-
-                match message {
-                    ModuleOut {
-                        module,
-                        ctx,
-                        port,
-                        value,
-                    } => {
-                        message::module_out(&ma, module, ctx, port, value).await;
-                    }
-                    ExternalOutput { name, ctx, value } => {
-                        message::external_input(&ma, name, ctx, value).await;
-                    }
-                }
-            }
-        });
-
-        tokio::task::yield_now().await;
-
+        message::channel_write(self, name, ctx, value).await;
         Ok(())
     }
 
@@ -2013,6 +2142,42 @@ impl ModularAgent {
 
     pub(crate) fn emit_module_input(&self, module_id: String, port: String) {
         self.notify_observers(ModularAgentEvent::ModuleIn(module_id, port));
+    }
+
+    pub(crate) fn emit_delivery_stalled(&self, source: &str, target: &ConnectionTarget) {
+        self.notify_observers(ModularAgentEvent::DeliveryStalled {
+            source: source.to_string(),
+            source_handle: target.source_handle.clone(),
+            target: target.target.clone(),
+            target_handle: target.target_handle.clone(),
+        });
+    }
+
+    /// Emits the queue depths that changed since the previous call.
+    fn report_queue_depths(&self) {
+        let mut depths = Vec::new();
+        {
+            let connections = self.connections.lock();
+            for (source, targets) in connections.iter() {
+                for target in targets {
+                    if let Some(edge) = &target.edge
+                        && let Some(depth) = edge.depth_change()
+                    {
+                        depths.push(QueueDepth {
+                            source: source.clone(),
+                            source_handle: target.source_handle.clone(),
+                            target: target.target.clone(),
+                            target_handle: target.target_handle.clone(),
+                            depth,
+                            capacity: edge.capacity(),
+                        });
+                    }
+                }
+            }
+        }
+        if !depths.is_empty() {
+            self.notify_observers(ModularAgentEvent::QueueDepths(depths));
+        }
     }
 
     pub(crate) fn emit_module_spec_updated(&self, module_id: String) {
@@ -2154,10 +2319,29 @@ pub enum ModularAgentEvent {
         status: ModuleStatus,
     },
 
-    /// A module received input on a port.
+    /// A module took an input from one of its connections and is about to
+    /// process it, or a config value arrived over a connection.
     ///
     /// Fields: `(module_id, port_name)`
     ModuleIn(String, String),
+
+    /// A producer has waited longer than the stall threshold
+    /// ([`ModularAgent::set_stall_threshold`]) for room on a connection.
+    ///
+    /// Emitted once per wait; the producer keeps waiting. A cycle of full
+    /// connections shows up as one of these per connection of the cycle.
+    DeliveryStalled {
+        source: String,
+        source_handle: String,
+        target: String,
+        target_handle: String,
+    },
+
+    /// The connections whose queue depth changed since the previous report.
+    ///
+    /// Depths are sampled about once a second, so a queue that fills and
+    /// drains between two samples is not reported.
+    QueueDepths(Vec<QueueDepth>),
 
     /// A module's spec was updated.
     ///
@@ -2233,6 +2417,60 @@ pub enum ModularAgentEvent {
     ExternalOutput(String, Value),
 }
 
+/// The queue depth of one connection, as reported by
+/// [`ModularAgentEvent::QueueDepths`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueDepth {
+    pub source: String,
+    pub source_handle: String,
+    pub target: String,
+    pub target_handle: String,
+    pub depth: usize,
+    pub capacity: usize,
+}
+
+/// Applies a control message to a module. Returns `true` on a stop request.
+async fn apply_control(module: &SharedModule, module_id: &str, message: ModuleMessage) -> bool {
+    match message {
+        ModuleMessage::Config { key, value } => {
+            module
+                .lock()
+                .await
+                .set_config(key, value)
+                .unwrap_or_else(|e| {
+                    log::error!("Config Error {}: {}", module_id, e);
+                });
+            false
+        }
+        ModuleMessage::Configs { configs } => {
+            module
+                .lock()
+                .await
+                .set_configs(configs)
+                .unwrap_or_else(|e| {
+                    log::error!("Configs Error {}: {}", module_id, e);
+                });
+            false
+        }
+        ModuleMessage::Stop => true,
+    }
+}
+
+/// Applies every control message already queued. Returns `true` on a stop
+/// request.
+async fn drain_control(
+    control: &mut mpsc::UnboundedReceiver<ModuleMessage>,
+    module: &SharedModule,
+    module_id: &str,
+) -> bool {
+    while let Ok(message) = control.try_recv() {
+        if apply_control(module, module_id, message).await {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2266,24 +2504,5 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(ma.tasks.len(), before);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn inbox_depth_does_not_underflow_when_receiver_wins_the_race() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let inbox = ModuleInbox::new(tx);
-        let depth = inbox.depth.clone();
-        let receiver = tokio::spawn(async move {
-            while rx.recv().await.is_some() {
-                let prev = depth.fetch_sub(1, Ordering::Relaxed);
-                assert!(prev > 0, "inbox depth underflowed");
-            }
-        });
-        for _ in 0..100_000 {
-            inbox.send("m", ModuleMessage::Stop).unwrap();
-            tokio::task::yield_now().await;
-        }
-        drop(inbox);
-        receiver.await.unwrap();
     }
 }

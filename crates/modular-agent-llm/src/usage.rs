@@ -209,6 +209,7 @@ mod tests {
                 source_handle: PORT_USAGE.into(),
                 target: probe_id.clone(),
                 target_handle: "value".into(),
+                ..Default::default()
             },
         )
         .await

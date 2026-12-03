@@ -40,6 +40,10 @@ pub struct ModuleContext {
     /// holds the token anymore).
     #[serde(skip)]
     cancel: Option<Arc<CancellationToken>>,
+
+    /// Set by [`with_wind_down()`](Self::with_wind_down); never serialized.
+    #[serde(skip)]
+    wind_down: bool,
 }
 
 /// Frame type for map operations.
@@ -59,6 +63,7 @@ impl ModuleContext {
             vars: None,
             frames: None,
             cancel: None,
+            wind_down: false,
         }
     }
 
@@ -87,6 +92,7 @@ impl ModuleContext {
             vars: Some(vars),
             frames: self.frames.clone(),
             cancel: self.cancel.clone(),
+            wind_down: self.wind_down,
         }
     }
 
@@ -109,12 +115,36 @@ impl ModuleContext {
             vars: self.vars.clone(),
             frames: self.frames.clone(),
             cancel: Some(token.into()),
+            wind_down: self.wind_down,
         }
     }
 
     /// Returns `true` if this context carries a token that has been cancelled.
     pub fn is_cancelled(&self) -> bool {
         self.cancel.as_ref().is_some_and(|t| t.is_cancelled())
+    }
+
+    /// Returns a context whose values are still delivered after the flow is
+    /// aborted.
+    ///
+    /// An aborted flow's inputs are discarded before `process()` is called.
+    /// A module that has to tell the rest of the graph how the flow ended
+    /// (the final message of an interrupted stream, the results of tool
+    /// calls that were cut short) emits that value with a marked context.
+    /// The mark travels with the context, so modules that pass the value on
+    /// with the context they received need no change. Mark only such closing
+    /// values: everything else a cancelled flow emits is meant to be dropped.
+    pub fn with_wind_down(&self) -> Self {
+        Self {
+            wind_down: true,
+            ..self.clone()
+        }
+    }
+
+    /// Returns `true` if this context was marked by
+    /// [`with_wind_down()`](Self::with_wind_down).
+    pub fn is_wind_down(&self) -> bool {
+        self.wind_down
     }
 }
 
@@ -187,6 +217,7 @@ impl ModuleContext {
             vars: self.vars.clone(),
             frames: Some(frames),
             cancel: self.cancel.clone(),
+            wind_down: self.wind_down,
         }
     }
 
@@ -287,6 +318,7 @@ impl ModuleContext {
                     vars: self.vars.clone(),
                     frames: new_frames,
                     cancel: self.cancel.clone(),
+                    wind_down: self.wind_down,
                 },
             );
         }

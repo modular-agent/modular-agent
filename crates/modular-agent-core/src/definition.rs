@@ -5,6 +5,7 @@ use serde_json::Value as JsonValue;
 
 use crate::FnvIndexMap;
 use crate::config::ModuleConfigs;
+use crate::edge::{EdgePolicy, PortPolicy};
 use crate::error::Result;
 use crate::id::new_id;
 use crate::modular_agent::ModularAgent;
@@ -51,6 +52,12 @@ pub struct ModuleDefinition {
     /// Default output port names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outputs: Option<Vec<String>>,
+
+    /// Queue settings for connections into an input port, for ports where
+    /// waiting with the default capacity is the wrong default. A connection's
+    /// own `policy` and `capacity` win.
+    #[serde(default, skip_serializing_if = "FnvIndexMap::is_empty")]
+    pub input_policies: FnvIndexMap<String, PortPolicy>,
 
     /// Configuration specifications for this module type.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +223,14 @@ impl ModuleDefinition {
     /// Sets the output port names. Returns self for method chaining.
     pub fn outputs(mut self, outputs: Vec<&str>) -> Self {
         self.outputs = Some(outputs.into_iter().map(|x| x.into()).collect());
+        self
+    }
+
+    /// Sets the queue settings for connections into an input port. Returns
+    /// self for method chaining.
+    pub fn input_policy(mut self, port: &str, policy: EdgePolicy, capacity: Option<usize>) -> Self {
+        self.input_policies
+            .insert(port.into(), PortPolicy { policy, capacity });
         self
     }
 

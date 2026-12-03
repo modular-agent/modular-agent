@@ -78,6 +78,7 @@ impl WatchDirectoryModule {
 
         let ma = self.ma().clone();
         let module_id = self.id().to_string();
+        let runtime = self.runtime()?.handle().clone();
 
         let handler = move |result: DebounceEventResult| match result {
             Ok(events) => {
@@ -100,12 +101,15 @@ impl WatchDirectoryModule {
                         "path".to_string() => Value::string(path),
                         "paths".to_string() => Value::array(paths),
                     });
-                    if let Err(e) = ma.try_send_module_out(
+                    // This runs on the debouncer's own thread, so waiting
+                    // for room on a full connection holds back this watcher
+                    // and nothing else.
+                    if let Err(e) = runtime.block_on(ma.send_module_out(
                         module_id.clone(),
                         ModuleContext::new(),
                         PORT_EVENT.to_string(),
                         value,
-                    ) {
+                    )) {
                         log::error!("Failed to send watch event: {}", e);
                     }
                 }

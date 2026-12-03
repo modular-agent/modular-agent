@@ -1,150 +1,66 @@
 use crate::context::ModuleContext;
-use crate::error::{Error, Result};
-use crate::modular_agent::ModularAgent;
+use crate::modular_agent::{ConnectionTarget, ModularAgent};
 use crate::value::Value;
 
-/// Internal event messages passed through the module event loop.
+/// Delivers a module's output to the connections leaving `port`.
 ///
-/// These messages are used internally by the `ModularAgent` to route values
-/// between modules and to/from external inputs/outputs.
-#[derive(Clone, Debug)]
-pub enum ModuleEventMessage {
-    /// Output from a module to be routed to connected modules.
-    ModuleOut {
-        /// ID of the source module.
-        module: String,
-        /// Execution context for tracing.
-        ctx: ModuleContext,
-        /// Output port name.
-        port: String,
-        /// The value being output.
-        value: Value,
-    },
-    /// Output to an external destination (outside the module graph).
-    ExternalOutput {
-        /// Name of the external output.
-        name: String,
-        /// Execution context for tracing.
-        ctx: ModuleContext,
-        /// The value being output.
-        value: Value,
-    },
-}
-
-/// Sends a module output message asynchronously.
-///
-/// This function queues a `ModuleOut` message to be processed by the event loop,
-/// which will route the value to connected modules.
-pub async fn send_module_out(
+/// Runs in the caller's task: there is no central router. Every queue with
+/// room takes the value at once; the call then waits on each full `wait`
+/// connection, so a slow consumer holds back the modules that feed it and
+/// nothing else.
+pub(crate) async fn module_out(
     ma: &ModularAgent,
-    module: String,
+    source: &str,
     ctx: ModuleContext,
-    port: String,
-    value: Value,
-) -> Result<()> {
-    ma.tx()?
-        .send(ModuleEventMessage::ModuleOut {
-            module,
-            ctx,
-            port,
-            value,
-        })
-        .map_err(|_| Error::SendMessageFailed("Failed to send ModuleOut message".to_string()))
-}
-
-/// Sends a module output message from a synchronous context.
-///
-/// The queue is unbounded, so enqueueing always succeeds immediately;
-/// this fails only when the message loop has shut down.
-pub fn try_send_module_out(
-    ma: &ModularAgent,
-    module: String,
-    ctx: ModuleContext,
-    port: String,
-    value: Value,
-) -> Result<()> {
-    ma.tx()?
-        .send(ModuleEventMessage::ModuleOut {
-            module,
-            ctx,
-            port,
-            value,
-        })
-        .map_err(|_| Error::SendMessageFailed("Failed to try_send ModuleOut message".to_string()))
-}
-
-/// Sends an external output message asynchronously.
-///
-/// This function queues an `ExternalOutput` message to be processed by the event loop,
-/// which will emit the value to external listeners.
-pub async fn send_external_output(
-    ma: &ModularAgent,
-    name: String,
-    ctx: ModuleContext,
-    value: Value,
-) -> Result<()> {
-    ma.tx()?
-        .send(ModuleEventMessage::ExternalOutput { name, ctx, value })
-        .map_err(|_| Error::SendMessageFailed("Failed to send ExternalOutput message".to_string()))
-}
-
-/// Processes a module output by routing it to connected modules.
-///
-/// This function looks up all connections from the source module's output port
-/// and forwards the value to each connected module's input port.
-pub async fn module_out(
-    ma: &ModularAgent,
-    source_module: String,
-    ctx: ModuleContext,
-    port: String,
+    port: &str,
     value: Value,
 ) {
-    let targets;
-    {
-        let env_edges = ma.connections.lock();
-        targets = env_edges.get(&source_module).cloned();
-    }
+    let targets = ma.connection_targets(source, Some(port));
+    deliver(ma, source, targets, ctx, value).await;
+}
 
-    if targets.is_none() {
-        return;
-    }
-
-    for target in targets.unwrap() {
-        let (target_module, source_port, target_port) = target;
-
-        if source_port != port {
-            // Skip if source_handle does not match with the given port.
+/// Delivers a module's output without waiting: a full `wait` connection
+/// does not get the value.
+pub(crate) fn try_module_out(
+    ma: &ModularAgent,
+    source: &str,
+    ctx: ModuleContext,
+    port: &str,
+    value: Value,
+) {
+    for target in ma.connection_targets(source, Some(port)) {
+        let Some(edge) = &target.edge else {
+            ma.try_module_config_input(&target.target, &target.target_handle, value.clone())
+                .unwrap_or_else(|e| {
+                    log::error!("Failed to send config to {}: {}", target.target, e);
+                });
             continue;
+        };
+        if edge.try_push(ctx.clone(), value.clone()).is_err() {
+            log::warn!(
+                "Dropped a value on {}:{} -> {}:{}: the queue is full",
+                source,
+                target.source_handle,
+                target.target,
+                target.target_handle
+            );
         }
-
-        {
-            let env_modules = ma.modules.lock();
-            if !env_modules.contains_key(&target_module) {
-                continue;
-            }
-        }
-
-        ma.module_input(
-            target_module.clone(),
-            ctx.clone(),
-            target_port,
-            value.clone(),
-        )
-        .await
-        .unwrap_or_else(|e| {
-            log::error!("Failed to send message to {}: {}", target_module, e);
-        });
     }
 }
 
-/// Processes an external input by routing it to connected modules.
+/// Writes a value to a named channel.
 ///
 /// This function:
 /// 1. Stores the value in the external values map for later retrieval
 /// 2. Finds all external input modules registered for this name
-/// 3. Routes the value through their connections to target modules
+/// 3. Delivers the value through their connections to target modules
 /// 4. Emits the value as an external output event
-pub async fn external_input(ma: &ModularAgent, name: String, ctx: ModuleContext, value: Value) {
+pub(crate) async fn channel_write(
+    ma: &ModularAgent,
+    name: String,
+    ctx: ModuleContext,
+    value: Value,
+) {
     {
         let mut external_values = ma.external_values.lock();
         external_values.insert(name.clone(), value.clone());
@@ -158,29 +74,53 @@ pub async fn external_input(ma: &ModularAgent, name: String, ctx: ModuleContext,
         for node in input_nodes {
             // Perhaps we could process this by send_message_to ExternalInputModule
 
-            let edges;
-            {
-                let env_edges = ma.connections.lock();
-                edges = env_edges.get(&node).cloned();
-            }
-            let Some(edges) = edges else {
-                // edges not found
-                continue;
-            };
-            for (target_module, _source_port, target_port) in edges {
-                ma.module_input(
-                    target_module.clone(),
-                    ctx.clone(),
-                    target_port,
-                    value.clone(),
-                )
-                .await
-                .unwrap_or_else(|e| {
-                    log::error!("Failed to send message to {}: {}", target_module, e);
-                });
-            }
+            let targets = ma.connection_targets(&node, None);
+            deliver(ma, &node, targets, ctx.clone(), value.clone()).await;
         }
     }
 
     ma.emit_external_output(name, value);
+}
+
+async fn deliver(
+    ma: &ModularAgent,
+    source: &str,
+    targets: Vec<ConnectionTarget>,
+    ctx: ModuleContext,
+    value: Value,
+) {
+    // First pass without waiting, so one full queue does not delay the
+    // connections that have room.
+    let mut full = Vec::new();
+    for target in targets {
+        let Some(edge) = &target.edge else {
+            ma.module_config_input(&target.target, &target.target_handle, value.clone())
+                .await
+                .unwrap_or_else(|e| {
+                    log::error!("Failed to send config to {}: {}", target.target, e);
+                });
+            continue;
+        };
+        if let Err((ctx, value)) = edge.try_push(ctx.clone(), value.clone()) {
+            full.push((target, ctx, value));
+        }
+    }
+
+    let stall_after = ma.stall_threshold();
+    for (target, ctx, value) in full {
+        let Some(edge) = &target.edge else {
+            continue;
+        };
+        edge.push(ctx, value, stall_after, || {
+            log::warn!(
+                "Delivery stalled on {}:{} -> {}:{}",
+                source,
+                target.source_handle,
+                target.target,
+                target.target_handle
+            );
+            ma.emit_delivery_stalled(source, &target);
+        })
+        .await;
+    }
 }

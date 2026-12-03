@@ -19,6 +19,8 @@ export type ModuleDefinition = {
   category?: string | null;
   inputs?: string[] | null;
   outputs?: string[] | null;
+  // Defaults for connections into an input port, by port name.
+  input_policies?: Record<string, { policy: EdgePolicy; capacity?: number | null }>;
   configs?: ModuleConfigSpecs | null;
   global_configs?: ModuleGlobalConfigs | null;
   hints?: Record<string, any>;
@@ -70,11 +72,18 @@ export type ModuleSpec = {
   shared?: boolean | null;
 } & ModuleSpecExtensions;
 
+export type EdgePolicy = "wait" | "drop_new" | "drop_old";
+
 export type ConnectionSpec = {
   source: string;
   source_handle: string | null;
   target: string;
   target_handle: string | null;
+  // What a full queue does with a new value, and how many values the queue
+  // holds. Absent follows the target port's default, then "wait" / 256.
+  // Neither is part of the connection's identity.
+  policy?: EdgePolicy | null;
+  capacity?: number | null;
 };
 
 export type Viewport = {

@@ -187,6 +187,25 @@ impl AsModule for MyModule {
 }
 ```
 
+## Output, Back-pressure and Aborted Flows
+
+- `self.output(ctx, port, value).await` puts the value into the queue of each connection
+  leaving the port. When a queue is full the call waits for the consumer (unless the
+  connection is set to drop), so a module is paced by what it feeds. Do not work around
+  it by buffering.
+- A module's own tasks (timers, listeners, subscriptions) emit with
+  `ma.send_module_out(id, ctx, port, value).await` and wait the same way. From a plain
+  thread, `runtime.block_on(...)` it. `try_output` / `try_send_module_out` skip a full
+  connection instead of waiting and are for synchronous code only (`configs_changed`).
+- An input port that only ever needs the newest value can say so, and connections into it
+  follow unless they set their own:
+  `input_policy(port = PORT_INPUT, policy = drop_old, capacity = 1)`.
+- Once a flow is aborted its values are discarded before `process()` sees them. Select on
+  `ctx.cancel_token()` at long awaits to stop early. What a module emits to *close* an
+  aborted flow (a final message, the result of a pending tool call) must go out with
+  `ctx.with_wind_down()`, or it is discarded at the next module.
+- A stream that ends is emitted as `StreamEvent` values (`item` / `done` / `error`).
+
 ## Accessing Configs
 
 ```rust

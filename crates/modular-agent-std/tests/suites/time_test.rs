@@ -46,6 +46,7 @@ async fn setup_module_with_probe(
             source_handle: out_port.into(),
             target: probe_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await

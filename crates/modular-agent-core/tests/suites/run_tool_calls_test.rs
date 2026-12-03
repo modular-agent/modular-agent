@@ -138,6 +138,7 @@ async fn length_stop_reason_skips_execution_and_synthesizes_error_results() {
             source_handle: "message".into(),
             target: probe_module_id.clone(),
             target_handle: "value".into(),
+            ..Default::default()
         },
     )
     .await
@@ -210,6 +211,72 @@ async fn missing_call_id_is_not_deduped() {
     }
 
     assert_eq!(count.load(Ordering::SeqCst), 2);
+
+    unregister_tool(tool_name);
+    ma.quit();
+}
+
+#[tokio::test]
+async fn aborted_flow_still_delivers_a_result_for_every_tool_call() {
+    let ma = ModularAgent::init().unwrap();
+    ma.ready().await.unwrap();
+    let tool_name = "run_tool_calls_test_aborted";
+    let count = register_counting_tool(tool_name);
+
+    let patch_id = ma.new_patch().unwrap();
+    let call_def = ma.get_module_definition(RUN_TOOL_CALLS_DEF).unwrap();
+    let call_module_id = ma
+        .add_module(patch_id.clone(), call_def.to_spec())
+        .await
+        .unwrap();
+    let probe_def = ma.get_module_definition(TestProbeModule::DEF_NAME).unwrap();
+    let probe_module_id = ma
+        .add_module(patch_id.clone(), probe_def.to_spec())
+        .await
+        .unwrap();
+    ma.add_connection(
+        &patch_id,
+        ConnectionSpec {
+            source: call_module_id.clone(),
+            source_handle: "message".into(),
+            target: probe_module_id.clone(),
+            target_handle: "value".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    ma.start_patch(&patch_id).await.unwrap();
+    let probe_rx = probe_receiver(&ma, &probe_module_id).await.unwrap();
+
+    // The flow was aborted before the tool calls arrived. Inputs of an
+    // aborted flow are discarded, so the results only reach the probe
+    // because the module marks them as wind-down.
+    let token = ma::CancellationToken::new();
+    token.cancel();
+    let ctx = ModuleContext::new().with_cancel_token(token);
+
+    let module = ma.get_module(&call_module_id).unwrap();
+    module
+        .lock()
+        .await
+        .process(
+            ctx,
+            "message".into(),
+            tool_call_message(tool_name, Some("call1"), false),
+        )
+        .await
+        .unwrap();
+
+    let (ctx, value) = recv_probe(&probe_rx).await.unwrap();
+    assert!(ctx.is_cancelled());
+    assert!(ctx.is_wind_down());
+    let resp = value.as_message().unwrap();
+    assert_eq!(resp.role, "tool");
+    assert_eq!(resp.id.as_deref(), Some("call1"));
+    assert_eq!(resp.is_error, Some(true));
+    assert!(resp.text().contains("Operation aborted"));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
 
     unregister_tool(tool_name);
     ma.quit();

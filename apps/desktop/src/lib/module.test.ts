@@ -1,7 +1,7 @@
-import type { ModuleConfigSpec } from "tauri-plugin-modular-agent-api";
+import type { ConnectionSpec, ModuleConfigSpec } from "tauri-plugin-modular-agent-api";
 import { describe, expect, it } from "vitest";
 
-import { inferTypeForDisplay } from "./module";
+import { connectionSpecToEdge, edgeToConnectionSpec, inferTypeForDisplay } from "./module";
 
 describe("inferTypeForDisplay", () => {
   it("returns explicit config type when provided", () => {
@@ -53,5 +53,23 @@ describe("inferTypeForDisplay", () => {
     expect(inferTypeForDisplay({} as ModuleConfigSpec, ["line one", "line two\nline three"])).toBe(
       "text",
     );
+  });
+});
+
+describe("connection <-> edge", () => {
+  const plain: ConnectionSpec = {
+    source: "a",
+    source_handle: "out",
+    target: "b",
+    target_handle: "in",
+  };
+
+  it("keeps the queue settings of a connection", () => {
+    const latest: ConnectionSpec = { ...plain, policy: "drop_old", capacity: 1 };
+    expect(edgeToConnectionSpec(connectionSpecToEdge(latest))).toEqual(latest);
+  });
+
+  it("adds no queue settings to a connection without them", () => {
+    expect(edgeToConnectionSpec(connectionSpecToEdge(plain))).toEqual(plain);
   });
 });

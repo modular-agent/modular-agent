@@ -22,11 +22,16 @@ pub trait ModuleOutput {
         value: Value,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
 
-    /// Sends a value to an output port asynchronously.
+    /// Sends a value to an output port.
     ///
-    /// The queue is unbounded, so enqueueing always succeeds immediately;
-    /// this fails only when the orchestrator has shut down. Use
-    /// `try_output` from synchronous contexts.
+    /// The value goes into the queue of each connection leaving the port.
+    /// Where a queue is full and its connection waits (the default), this
+    /// waits until the consumer makes room: a slow consumer slows down the
+    /// modules that feed it. A wait longer than the stall threshold is
+    /// reported as [`ModularAgentEvent::DeliveryStalled`](crate::ModularAgentEvent::DeliveryStalled).
+    ///
+    /// Call it from a module's own tasks (timers, listeners) too, so they are
+    /// paced by their consumers instead of dropping values.
     fn output<S: Into<String>>(
         &self,
         ctx: ModuleContext,
@@ -36,10 +41,15 @@ pub trait ModuleOutput {
         self.output_raw(ctx, port.into(), value)
     }
 
-    /// Sends a value to an output port from a synchronous context (raw version).
+    /// Sends a value to an output port without waiting (raw version).
     fn try_output_raw(&self, ctx: ModuleContext, port: String, value: Value) -> Result<()>;
 
-    /// Sends a value to an output port from a synchronous context.
+    /// Sends a value to an output port without waiting.
+    ///
+    /// Best effort, for synchronous code that cannot await: a full
+    /// connection that would make [`output`](Self::output) wait does not
+    /// get the value, and a warning is logged. Discouraged — use `output`
+    /// wherever an await is possible.
     fn try_output<S: Into<String>>(&self, ctx: ModuleContext, port: S, value: Value) -> Result<()> {
         self.try_output_raw(ctx, port.into(), value)
     }

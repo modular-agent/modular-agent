@@ -405,6 +405,10 @@ impl ResponsesModule {
             // one. Best effort: the stream error is the more useful signal,
             // so an emit failure here must not mask it.
             if let Some(message) = crate::chat::stream_error_final(message, &e) {
+                // Inputs of an aborted flow are discarded, and this message
+                // is what closes the partial already in the history: mark it
+                // to get through.
+                let ctx = ctx.with_wind_down();
                 let _ = self
                     .output(
                         ctx.clone(),
@@ -750,6 +754,7 @@ mod tests {
                 source_handle: port.into(),
                 target: probe_id.clone(),
                 target_handle: "value".into(),
+                ..Default::default()
             },
         )
         .await
@@ -866,14 +871,20 @@ mod tests {
             assert!(matches!(err, Error::Cancelled));
 
             // Same sequence as process_streaming: the aborted-marked final
-            // replaces the dangling partial in message history.
+            // replaces the dangling partial in message history, and is
+            // emitted with the wind-down mark so the aborted flow's
+            // consumers still process it.
             let final_msg =
                 crate::chat::stream_error_final(message, &err).expect("should build final");
             assert_eq!(final_msg.stop_reason.as_deref(), Some("aborted"));
             assert_eq!(final_msg.text(), "partial");
             assert_eq!(final_msg.id.as_deref(), Some("m1"));
             responses
-                .output(ctx, PORT_MESSAGE.to_string(), final_msg.into())
+                .output(
+                    ctx.with_wind_down(),
+                    PORT_MESSAGE.to_string(),
+                    final_msg.into(),
+                )
                 .await
                 .unwrap();
         }
