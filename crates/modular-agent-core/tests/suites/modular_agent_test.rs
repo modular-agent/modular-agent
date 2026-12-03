@@ -129,19 +129,75 @@ async fn test_remove_after_connect_module() {
     let spec = def.to_spec();
     let agent2_id = ma.add_module(patch_id.clone(), spec).await.unwrap();
 
-    let connection_spec = ma::ConnectionSpec {
-        source: agent1_id.clone(),
+    let spec = def.to_spec();
+    let agent3_id = ma.add_module(patch_id.clone(), spec).await.unwrap();
+
+    let connect = |source: &str, target: &str| ma::ConnectionSpec {
+        source: source.into(),
         source_handle: "count".into(),
-        target: agent2_id.clone(),
+        target: target.into(),
         target_handle: "in".into(),
         ..Default::default()
     };
+    let bypass = connect(&agent1_id, &agent3_id);
+    for connection in [
+        connect(&agent1_id, &agent2_id),
+        connect(&agent2_id, &agent3_id),
+        bypass.clone(),
+    ] {
+        ma.add_connection(&patch_id, connection).await.unwrap();
+    }
 
-    ma.add_connection(&patch_id, connection_spec).await.unwrap();
-
-    ma.remove_module(&patch_id, &agent1_id).await.unwrap();
+    // Removing the middle module takes its incoming and outgoing connections
+    // out of the patch spec too, so a save writes no connection to a module
+    // that is gone.
+    ma.remove_module(&patch_id, &agent2_id).await.unwrap();
     let patch_spec = ma.get_patch_spec(&patch_id).await.unwrap();
-    assert!(!patch_spec.modules.iter().any(|a| a.id == agent1_id));
+    assert!(!patch_spec.modules.iter().any(|a| a.id == agent2_id));
+    assert_eq!(patch_spec.connections, vec![bypass]);
+    assert!(!patch_spec.to_json().unwrap().contains(&agent2_id));
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_remove_spec_only_module_removes_its_connections() {
+    let ma = ModularAgent::init().unwrap();
+    ma.ready().await.unwrap();
+
+    let spec = ma::PatchSpec {
+        modules: vec![
+            ma::ModuleSpec {
+                id: "orphan".into(),
+                def_name: "no_such::Definition".into(),
+                outputs: Some(vec!["message".into()]),
+                ..Default::default()
+            },
+            ma::ModuleSpec {
+                id: "counter".into(),
+                def_name: COUNTER_DEF.into(),
+                ..Default::default()
+            },
+        ],
+        connections: vec![ma::ConnectionSpec {
+            source: "orphan".into(),
+            source_handle: "message".into(),
+            target: "counter".into(),
+            target_handle: "in".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let patch_id = ma.add_patch(spec).unwrap();
+    let orphan_id = ma.get_patch_spec(&patch_id).await.unwrap().modules[0]
+        .id
+        .clone();
+    assert!(ma.has_connections(&orphan_id, "message"));
+
+    ma.remove_module(&patch_id, &orphan_id).await.unwrap();
+    let patch_spec = ma.get_patch_spec(&patch_id).await.unwrap();
+    assert!(patch_spec.connections.is_empty());
+    assert!(!ma.has_connections(&orphan_id, "message"));
 
     ma.quit();
 }

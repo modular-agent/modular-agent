@@ -54,6 +54,33 @@ fn test_patch_remove_module() {
     spec.add_module(module_spec);
     assert_eq!(spec.modules.len(), 1);
 
-    spec.remove_module(&module_id);
+    let outgoing = ma::ConnectionSpec {
+        source: module_id.clone(),
+        source_handle: "count".into(),
+        target: "other".into(),
+        target_handle: "in".into(),
+        ..Default::default()
+    };
+    let incoming = ma::ConnectionSpec {
+        source: "other".into(),
+        source_handle: "count".into(),
+        target: module_id.clone(),
+        target_handle: "in".into(),
+        ..Default::default()
+    };
+    let unrelated = ma::ConnectionSpec {
+        source: "other".into(),
+        source_handle: "count".into(),
+        target: "another".into(),
+        target_handle: "in".into(),
+        ..Default::default()
+    };
+    spec.add_connection(outgoing.clone());
+    spec.add_connection(incoming.clone());
+    spec.add_connection(unrelated.clone());
+
+    let removed = spec.remove_module(&module_id);
     assert_eq!(spec.modules.len(), 0);
+    assert_eq!(removed, vec![outgoing, incoming]);
+    assert_eq!(spec.connections, vec![unrelated]);
 }

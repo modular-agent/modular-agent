@@ -38,9 +38,17 @@ impl PatchSpec {
         self.modules.push(module);
     }
 
-    /// Removes a module from this patch by its ID.
-    pub fn remove_module(&mut self, module_id: &str) {
+    /// Removes a module from this patch by its ID, along with every
+    /// connection that starts or ends at it.
+    ///
+    /// Returns the removed connections.
+    pub fn remove_module(&mut self, module_id: &str) -> Vec<ConnectionSpec> {
         self.modules.retain(|module| module.id != module_id);
+        let (removed, kept) = std::mem::take(&mut self.connections)
+            .into_iter()
+            .partition(|c| c.source == module_id || c.target == module_id);
+        self.connections = kept;
+        removed
     }
 
     /// Adds a connection to this patch.
