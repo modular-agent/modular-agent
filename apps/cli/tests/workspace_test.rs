@@ -162,7 +162,7 @@ fn check_reports_what_loading_lets_through() {
         dir.path().join("wiring.json"),
         r#"{
           "modules": [
-            { "id": "1", "def_name": "modular_agent_core::external_module::ExternalInputModule" },
+            { "id": "1", "def_name": "modular_agent_core::channel_module::ExternalChannelInModule" },
             { "id": "2", "def_name": "modular_agent_std::string::TemplateStringModule",
               "inputs": ["text"], "configs": { "templat": "x" } },
             { "id": "3", "def_name": "modular_agent_not_linked::Module" },
@@ -199,7 +199,7 @@ fn check_reports_what_loading_lets_through() {
             "connection 1.value -> 2.text: \"text\" is not an input of \
              modular_agent_std::string::TemplateStringModule (inputs: value, config:template)",
             "connection 1.out -> 2.config:template: \"out\" is not an output of \
-             modular_agent_core::external_module::ExternalInputModule (outputs: value, err)",
+             modular_agent_core::channel_module::ExternalChannelInModule (outputs: value, err)",
             "connection 2.string -> 9.value: no module \"9\"",
             "connection 4.3 -> 2.value: \"3\" is not an output of \
              modular_agent_std::filter::SwitchModule (outputs: 0, 1, 2, _, err)",

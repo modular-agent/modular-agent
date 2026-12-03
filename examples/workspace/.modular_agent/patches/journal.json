@@ -2,7 +2,7 @@
   "modules": [
     {
       "id": "1",
-      "def_name": "modular_agent_core::external_module::ExternalInputModule",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
       "outputs": [
         "value"
       ],

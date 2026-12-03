@@ -9,8 +9,8 @@ use ma::{
 use tokio::sync::broadcast;
 use tokio::time::timeout;
 
-const EXT_IN_DEF: &str = "modular_agent_core::external_module::ExternalInputModule";
-const EXT_OUT_DEF: &str = "modular_agent_core::external_module::ExternalOutputModule";
+const EXT_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
+const EXT_OUT_DEF: &str = "modular_agent_core::channel_module::ExternalChannelOutModule";
 
 async fn next_event(rx: &mut broadcast::Receiver<EventEnvelope>) -> EventEnvelope {
     timeout(Duration::from_secs(5), rx.recv())

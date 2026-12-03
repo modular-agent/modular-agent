@@ -1,4 +1,4 @@
-//! External and local I/O modules: the modules that read and write channels.
+//! Channel modules: the modules that read and write channels.
 //!
 //! A channel holds a named value. Writing to it delivers the value to every
 //! module subscribed to it. The External modules use the process-wide
@@ -23,18 +23,18 @@
 //!
 //! ## External Modules (process-wide channels)
 //!
-//! - [`ExternalInputModule`] (`ExtIn->`): subscribes to a channel and outputs
-//!   what is written to it, by
+//! - [`ExternalChannelInModule`] (`ExtIn->`): subscribes to a channel and
+//!   outputs what is written to it, by
 //!   [`ModularAgent::write_channel`](crate::ModularAgent::write_channel) or by
 //!   an `->ExtOut` of the same name.
 //!
-//! - [`ExternalOutputModule`] (`->ExtOut`): writes what it receives to a
+//! - [`ExternalChannelOutModule`] (`->ExtOut`): writes what it receives to a
 //!   channel, which emits
 //!   [`ModularAgentEvent::ChannelUpdated`](crate::ModularAgentEvent::ChannelUpdated).
 //!
 //! ## Local Modules (channels of the patch)
 //!
-//! - [`LocalInputModule`] (`LocalIn->`) and [`LocalOutputModule`]
+//! - [`LocalChannelInModule`] (`LocalIn->`) and [`LocalChannelOutModule`]
 //!   (`->LocalOut`): the same, on a channel only the modules of their patch
 //!   share.
 //!
@@ -45,13 +45,13 @@
 //!   "modules": [
 //!     {
 //!       "id": "in",
-//!       "def_name": "modular_agent_core::external_module::ExternalInputModule",
+//!       "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
 //!       "outputs": ["value"],
 //!       "configs": { "name": "input" }
 //!     },
 //!     {
 //!       "id": "out",
-//!       "def_name": "modular_agent_core::external_module::ExternalOutputModule",
+//!       "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
 //!       "inputs": ["value"],
 //!       "configs": { "name": "output" }
 //!     }
@@ -75,7 +75,7 @@ use crate::output::ModuleOutput;
 use crate::spec::ModuleSpec;
 use crate::value::Value;
 
-const CATEGORY: &str = "Core/IO";
+const CATEGORY: &str = "Core/Channel";
 
 const PORT_VALUE: &str = "value";
 
@@ -90,14 +90,14 @@ fn configured_name(spec: &ModuleSpec) -> Option<String> {
 /// Writes the values it receives to a process-wide channel.
 ///
 /// The value becomes the channel's current value, goes to every
-/// [`ExternalInputModule`] of the same name, and is announced to the host as
-/// [`ModularAgentEvent::ChannelUpdated`](crate::ModularAgentEvent::ChannelUpdated).
+/// [`ExternalChannelInModule`] of the same name, and is announced to the host
+/// as [`ModularAgentEvent::ChannelUpdated`](crate::ModularAgentEvent::ChannelUpdated).
 ///
 /// # Configuration
 ///
 /// - `name`: The channel to write to (required)
 #[modular_agent(
-    kind = "External",
+    kind = "Channel",
     title = "->ExtOut",
     always_shared,
     category = CATEGORY,
@@ -106,12 +106,12 @@ fn configured_name(spec: &ModuleSpec) -> Option<String> {
         name = CONFIG_NAME,
     )
 )]
-struct ExternalOutputModule {
+struct ExternalChannelOutModule {
     data: ModuleData,
     channel: Option<ChannelKey>,
 }
 
-impl ExternalOutputModule {
+impl ExternalChannelOutModule {
     fn channel_of(spec: &ModuleSpec) -> Option<ChannelKey> {
         configured_name(spec)
             .filter(|name| !name.is_empty())
@@ -120,7 +120,7 @@ impl ExternalOutputModule {
 }
 
 #[async_trait]
-impl AsModule for ExternalOutputModule {
+impl AsModule for ExternalChannelOutModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let channel = Self::channel_of(&spec);
         Ok(Self {
@@ -152,7 +152,7 @@ impl AsModule for ExternalOutputModule {
 ///
 /// - `name`: The channel to listen to (required)
 #[modular_agent(
-    kind = "External",
+    kind = "Channel",
     title = "ExtIn->",
     always_shared,
     category = CATEGORY,
@@ -161,19 +161,19 @@ impl AsModule for ExternalOutputModule {
         name = CONFIG_NAME,
     )
 )]
-struct ExternalInputModule {
+struct ExternalChannelInModule {
     data: ModuleData,
     channel: Option<ChannelKey>,
 }
 
-impl ExternalInputModule {
+impl ExternalChannelInModule {
     fn channel_of(&self) -> Option<ChannelKey> {
         configured_name(&self.data.spec).map(ChannelKey::global)
     }
 }
 
 #[async_trait]
-impl AsModule for ExternalInputModule {
+impl AsModule for ExternalChannelInModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -224,14 +224,14 @@ impl AsModule for ExternalInputModule {
 
 /// Writes the values it receives to a channel of its patch.
 ///
-/// Like [`ExternalOutputModule`], but only the modules of the same patch
+/// Like [`ExternalChannelOutModule`], but only the modules of the same patch
 /// share the channel: the same name in another patch is another channel.
 ///
 /// # Configuration
 ///
 /// - `name`: The channel to write to (required)
 #[modular_agent(
-    kind = "Local",
+    kind = "Channel",
     title = "->LocalOut",
     category = CATEGORY,
     inputs = [PORT_VALUE],
@@ -239,13 +239,13 @@ impl AsModule for ExternalInputModule {
         name = CONFIG_NAME,
     )
 )]
-struct LocalOutputModule {
+struct LocalChannelOutModule {
     data: ModuleData,
     name: Option<String>,
 }
 
 #[async_trait]
-impl AsModule for LocalOutputModule {
+impl AsModule for LocalChannelOutModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let name = configured_name(&spec);
         Ok(Self {
@@ -271,14 +271,14 @@ impl AsModule for LocalOutputModule {
 
 /// Outputs the values written to a channel of its patch.
 ///
-/// Like [`ExternalInputModule`], but only the modules of the same patch
+/// Like [`ExternalChannelInModule`], but only the modules of the same patch
 /// share the channel: the same name in another patch is another channel.
 ///
 /// # Configuration
 ///
 /// - `name`: The channel to listen to (required)
 #[modular_agent(
-    kind = "Local",
+    kind = "Channel",
     title = "LocalIn->",
     category = CATEGORY,
     outputs = [PORT_VALUE],
@@ -286,19 +286,19 @@ impl AsModule for LocalOutputModule {
         name = CONFIG_NAME,
     )
 )]
-struct LocalInputModule {
+struct LocalChannelInModule {
     data: ModuleData,
     channel: Option<ChannelKey>,
 }
 
-impl LocalInputModule {
+impl LocalChannelInModule {
     fn channel_of(&self) -> Option<ChannelKey> {
         configured_name(&self.data.spec).map(|name| ChannelKey::patch(self.patch_id(), name))
     }
 }
 
 #[async_trait]
-impl AsModule for LocalInputModule {
+impl AsModule for LocalChannelInModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -323,7 +323,7 @@ impl AsModule for LocalInputModule {
     }
 
     fn configs_changed(&mut self) -> Result<()> {
-        // Same as ExternalInputModule: only a running module is subscribed.
+        // Same as ExternalChannelInModule: only a running module is subscribed.
         if self.data.status != ModuleStatus::Start {
             return Ok(());
         }

@@ -8,8 +8,8 @@ use tokio::time::timeout;
 use crate::common;
 use common::modules::PendingStopModule;
 
-const EXT_IN_DEF: &str = "modular_agent_core::external_module::ExternalInputModule";
-const EXT_OUT_DEF: &str = "modular_agent_core::external_module::ExternalOutputModule";
+const EXT_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
+const EXT_OUT_DEF: &str = "modular_agent_core::channel_module::ExternalChannelOutModule";
 
 fn ext_module_spec(ma: &ModularAgent, def_name: &str, channel: &str) -> ma::ModuleSpec {
     let mut spec = ma.new_module_spec(def_name).unwrap();

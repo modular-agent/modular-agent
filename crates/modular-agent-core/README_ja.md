@@ -106,13 +106,13 @@ spec の `shared` は、そのノードをパッチの全インスタンスで�
   "modules": [
     {
       "id": "in", // ノード id。読み込みをまたいで変わらず、connections から参照される
-      "def_name": "modular_agent_core::external_module::ExternalInputModule",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
       "outputs": ["value"], // このモジュールの出力ポート
       "configs": { "name": "input" } // このインスタンスの config 値
     },
     {
       "id": "out",
-      "def_name": "modular_agent_core::external_module::ExternalOutputModule",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
       "inputs": ["value"], // このモジュールの入力ポート
       "configs": { "name": "output" }
     }
@@ -163,16 +163,16 @@ spec の `shared` は、そのノードをパッチの全インスタンスで�
 
 外部トリガごとに `ModuleContext` が 1 つ生成され、そこから生じた値とともに移動して、モジュールをまたぐ 1 つのフローをエンドツーエンドで識別します。パッチスコープの変数、ネストした map 操作の分岐系譜を追跡するフレームスタック（フレームごとに index と length）、長時間処理をキャンセルするための任意の `CancellationToken` を運びます。
 
-### 組み込みの外部 I/O モジュール
+### 組み込みのチャネルモジュール
 
 4 つの組み込みモジュールが、モジュールネットワークと外の世界を橋渡しします:
 
 | モジュール | タイトル | 役割 |
 | --- | --- | --- |
-| `ExternalInputModule` | `ExtIn->` | 入口: プロセス全体のチャネル `name` に書き込まれた値を出力する（`write_channel()` や同名の `->ExtOut` から） |
-| `ExternalOutputModule` | `->ExtOut` | 出口: 受け取った値をプロセス全体のチャネル `name` に書き込む（`ModularAgentEvent::ChannelUpdated` が emit される） |
-| `LocalInputModule` | `LocalIn->` | `ExtIn->` と同じ。ただしチャネルはそのパッチの中だけで共有される |
-| `LocalOutputModule` | `->LocalOut` | `->ExtOut` と同じ。ただしチャネルはそのパッチの中だけで共有される |
+| `ExternalChannelInModule` | `ExtIn->` | 入口: プロセス全体のチャネル `name` に書き込まれた値を出力する（`write_channel()` や同名の `->ExtOut` から） |
+| `ExternalChannelOutModule` | `->ExtOut` | 出口: 受け取った値をプロセス全体のチャネル `name` に書き込む（`ModularAgentEvent::ChannelUpdated` が emit される） |
+| `LocalChannelInModule` | `LocalIn->` | `ExtIn->` と同じ。ただしチャネルはそのパッチの中だけで共有される |
+| `LocalChannelOutModule` | `->LocalOut` | `->ExtOut` と同じ。ただしチャネルはそのパッチの中だけで共有される |
 
 ### 登録の仕組み
 

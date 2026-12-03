@@ -106,13 +106,13 @@ A patch is a JSON file with `modules` and `connections`. This is [`examples/patc
   "modules": [
     {
       "id": "in", // node id: stable across loads, referenced by connections
-      "def_name": "modular_agent_core::external_module::ExternalInputModule",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
       "outputs": ["value"], // this module's output ports
       "configs": { "name": "input" } // config values for this instance
     },
     {
       "id": "out",
-      "def_name": "modular_agent_core::external_module::ExternalOutputModule",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
       "inputs": ["value"], // this module's input ports
       "configs": { "name": "output" }
     }
@@ -163,16 +163,16 @@ Connections normally target an input port, but a `target_handle` of the form `co
 
 Every external trigger creates a `ModuleContext` that travels with the values it produces, identifying one flow across modules end to end. It carries patch-scoped variables, a frame stack that tracks branching lineage through nested map operations (index and length per frame), and an optional `CancellationToken` for cancelling long-running work.
 
-### Built-in External I/O Modules
+### Built-in Channel Modules
 
 Four built-in modules bridge the module network with the outside world:
 
 | Module | Title | Role |
 | --- | --- | --- |
-| `ExternalInputModule` | `ExtIn->` | Entry point: outputs what is written to the process-wide channel `name`, by `write_channel()` or an `->ExtOut` of the same name |
-| `ExternalOutputModule` | `->ExtOut` | Exit point: writes what it receives to the process-wide channel `name`, which emits `ModularAgentEvent::ChannelUpdated` |
-| `LocalInputModule` | `LocalIn->` | Like `ExtIn->`, on a channel shared only within its patch |
-| `LocalOutputModule` | `->LocalOut` | Like `->ExtOut`, on a channel shared only within its patch |
+| `ExternalChannelInModule` | `ExtIn->` | Entry point: outputs what is written to the process-wide channel `name`, by `write_channel()` or an `->ExtOut` of the same name |
+| `ExternalChannelOutModule` | `->ExtOut` | Exit point: writes what it receives to the process-wide channel `name`, which emits `ModularAgentEvent::ChannelUpdated` |
+| `LocalChannelInModule` | `LocalIn->` | Like `ExtIn->`, on a channel shared only within its patch |
+| `LocalChannelOutModule` | `->LocalOut` | Like `->ExtOut`, on a channel shared only within its patch |
 
 ### Registration
 
