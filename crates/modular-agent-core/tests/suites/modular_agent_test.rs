@@ -336,6 +336,17 @@ async fn test_spec_only_module_survives_patch_spec_and_updates() {
         Some(["message".to_string()].as_slice())
     );
 
+    // An update cannot change the id, so the saved connection still finds
+    // its module.
+    ma.update_module_spec(&orphan_id, &serde_json::json!({ "id": "other" }))
+        .await
+        .unwrap();
+    let patch_spec = ma.get_patch_spec(&patch_id).await.unwrap();
+    assert_eq!(patch_spec.modules[0].id, orphan_id);
+    let saved = ma::PatchSpec::from_json(&patch_spec.to_json().unwrap()).unwrap();
+    assert_eq!(saved.modules[0].id, "orphan");
+    assert_eq!(saved.connections[0].source, "orphan");
+
     // The other half of the overlay: a live module's patch lands only on the
     // instance, never on the stored entry, so get_patch_spec must reflect
     // the instance spec for live modules.
