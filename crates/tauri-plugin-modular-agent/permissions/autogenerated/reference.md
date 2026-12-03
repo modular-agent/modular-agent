@@ -34,7 +34,7 @@ Default permissions for the plugin
 - `allow-get-global-configs-map`
 - `allow-set-global-configs`
 - `allow-set-global-configs-map`
-- `allow-write-external-input`
+- `allow-write-channel`
 
 ## Permission Table
 
@@ -828,12 +828,12 @@ Denies the update_patch_spec command without any pre-configured scope.
 <tr>
 <td>
 
-`modular-agent:allow-write-external-input`
+`modular-agent:allow-write-channel`
 
 </td>
 <td>
 
-Enables the write_external_input command without any pre-configured scope.
+Enables the write_channel command without any pre-configured scope.
 
 </td>
 </tr>
@@ -841,12 +841,12 @@ Enables the write_external_input command without any pre-configured scope.
 <tr>
 <td>
 
-`modular-agent:deny-write-external-input`
+`modular-agent:deny-write-channel`
 
 </td>
 <td>
 
-Denies the write_external_input command without any pre-configured scope.
+Denies the write_channel command without any pre-configured scope.
 
 </td>
 </tr>

@@ -93,6 +93,73 @@ impl AsModule for FailStartModule {
             "stop() must not run for a failed start".into(),
         ))
     }
+
+    async fn patch_started(&mut self) -> Result<()> {
+        self.output(
+            ModuleContext::new(),
+            PORT_OUT,
+            Value::string("patch_started"),
+        )
+        .await
+    }
+}
+
+/// Blocks its thread in start(), which holds up the start of the modules
+/// after it in the patch.
+#[modular_agent(
+    title = "Blocking Start",
+    category = CATEGORY,
+)]
+pub struct BlockingStartModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for BlockingStartModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn start(&mut self) -> Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        Ok(())
+    }
+}
+
+/// Emits "start" from start() and "patch_started" from patch_started(), so
+/// a test can tell which of the two reaches a module started after this one.
+#[modular_agent(
+    title = "Announce Start",
+    category = CATEGORY,
+    outputs = [PORT_OUT],
+)]
+pub struct AnnounceStartModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for AnnounceStartModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn start(&mut self) -> Result<()> {
+        self.output(ModuleContext::new(), PORT_OUT, Value::string("start"))
+            .await
+    }
+
+    async fn patch_started(&mut self) -> Result<()> {
+        self.output(
+            ModuleContext::new(),
+            PORT_OUT,
+            Value::string("patch_started"),
+        )
+        .await
+    }
 }
 
 /// Emits "started", then waits on the context cancel token. Emits "aborted"

@@ -11,11 +11,13 @@ fn test_init() {
     let ma = ModularAgent::init().unwrap();
 
     let defs = ma.get_module_definitions();
-    assert_eq!(defs.len(), 21);
+    assert_eq!(defs.len(), 23);
     let mut keys: Vec<_> = defs.keys().cloned().collect();
     keys.sort();
     let expected = vec![
         "main_test::common::modules::AddModule",
+        "main_test::common::modules::AnnounceStartModule",
+        "main_test::common::modules::BlockingStartModule",
         "main_test::common::modules::CancelWaitModule",
         "main_test::common::modules::CountdownModule",
         "main_test::common::modules::CounterModule",

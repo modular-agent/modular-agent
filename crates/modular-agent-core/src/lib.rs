@@ -41,6 +41,7 @@
 //! - `mcp-server` - Built-in MCP server exposing flow-editing tools over streamable HTTP
 //! - `test-utils` - Testing utilities including TestProbeModule
 
+mod channel;
 mod config;
 mod context;
 mod definition;
@@ -106,6 +107,7 @@ pub extern crate self as modular_agent_core;
 // Re-exports modular_agent_macros
 pub use modular_agent_macros::modular_agent;
 
+pub use channel::{ChannelKey, ChannelScope};
 pub use config::{ModuleConfigs, ModuleConfigsMap};
 pub use context::ModuleContext;
 pub use definition::{

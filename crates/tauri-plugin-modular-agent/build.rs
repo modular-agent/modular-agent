@@ -29,7 +29,7 @@ const COMMANDS: &[&str] = &[
     "get_global_configs_map",
     "set_global_configs",
     "set_global_configs_map",
-    "write_external_input",
+    "write_channel",
 ];
 
 fn main() {

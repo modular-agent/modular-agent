@@ -59,7 +59,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::get_global_configs_map,
             commands::set_global_configs,
             commands::set_global_configs_map,
-            commands::write_external_input,
+            commands::write_channel,
         ])
         .setup(|app, _api| {
             let ma = ModularAgent::init()?.with_origin("desktop");

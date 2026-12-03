@@ -78,7 +78,9 @@ use serde_json::Value as JsonValue;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
+use crate::channel::{ChannelKey, ChannelScope};
 use crate::config::ModuleConfigs;
+use crate::context::ModuleContext;
 use crate::definition::ModuleDefinition;
 use crate::error::{Error, Result};
 use crate::modular_agent::{ModularAgent, ModularAgentEvent};
@@ -131,9 +133,9 @@ TYPICAL WORKFLOW
 
 VERIFYING A FLOW
 1. start_patch to run the workflow.
-2. write_external_input to feed a test value into an external input channel
-   (an ExternalInputModule's configured name), or wait for a real event
-   source (e.g. a Slack message).
+2. write_channel to feed a test value into a channel (an
+   ExternalInputModule's configured name), or wait for a real event source
+   (e.g. a Slack message).
 3. Poll get_external_outputs and get_module_errors. Both return latest_seq;
    pass it back as since_seq on the next call to receive only new records.
    dropped > 0 means the collector fell behind the event stream and some
@@ -451,8 +453,12 @@ async fn run_event_collector(ma: ModularAgent, ring: Arc<EventRing>, cancel: Can
                 };
                 ring.push_error(now_ms(), patch_id, module_id, message);
             }
-            ModularAgentEvent::ExternalOutput(channel, value) => {
-                ring.push_output(now_ms(), channel, value);
+            // The channels of a patch are its own wiring: only the
+            // process-wide ones are outputs to a client.
+            ModularAgentEvent::ChannelUpdated { channel, value }
+                if channel.scope == ChannelScope::Global =>
+            {
+                ring.push_output(now_ms(), channel.name, value);
             }
             _ => {}
         }
@@ -798,9 +804,9 @@ struct SavePatchParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct WriteExternalInputParams {
-    /// External input channel name (the name configured on an
-    /// ExternalInputModule in a running patch).
+struct WriteChannelParams {
+    /// Channel name (the name configured on an ExternalInputModule in a
+    /// running patch).
     channel: String,
     /// JSON value to send into the channel.
     value: JsonValue,
@@ -1324,22 +1330,22 @@ impl McpServer {
         }
     }
 
-    /// Write a test value into an external input channel of a running
-    /// patch. Use get_external_outputs / get_module_errors afterwards to
-    /// observe the result.
+    /// Write a test value to a channel that an ExternalInputModule of a
+    /// running patch listens to. Use get_external_outputs /
+    /// get_module_errors afterwards to observe the result.
     #[tool]
-    async fn write_external_input(
+    async fn write_channel(
         &self,
-        Parameters(p): Parameters<WriteExternalInputParams>,
+        Parameters(p): Parameters<WriteChannelParams>,
     ) -> Result<CallToolResult, McpError> {
         let value: Value = match serde_json::from_value(p.value) {
             Ok(v) => v,
             Err(e) => return err_text(format!("Invalid value: {e}")),
         };
-        match self.ma.write_external_input(p.channel, value).await {
-            Ok(()) => ok_text("Input written"),
-            Err(e) => err_text(e.to_string()),
-        }
+        self.ma
+            .write_channel(&ChannelKey::global(p.channel), ModuleContext::new(), value)
+            .await;
+        ok_text("Input written")
     }
 
     /// Get recent module errors (from running patches). Poll with since_seq
@@ -1681,6 +1687,47 @@ mod tests {
 
         // Patch filter drops non-matching records.
         assert!(ring.collect_errors(Some("other"), 0, 10).is_empty());
+    }
+
+    #[tokio::test]
+    async fn collector_records_only_process_wide_channels() {
+        let ma = ModularAgent::init().unwrap();
+        let ring = Arc::new(EventRing::new());
+        let cancel = CancellationToken::new();
+        let collector = tokio::spawn(run_event_collector(
+            ma.clone(),
+            ring.clone(),
+            cancel.clone(),
+        ));
+        // Let the collector subscribe before anything is written.
+        tokio::task::yield_now().await;
+
+        let patch_id = ma.new_patch().unwrap();
+        ma.write_channel(
+            &ChannelKey::patch(&patch_id, "x"),
+            ModuleContext::new(),
+            Value::integer(1),
+        )
+        .await;
+        ma.write_channel(
+            &ChannelKey::global("x"),
+            ModuleContext::new(),
+            Value::integer(2),
+        )
+        .await;
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+        while ring.outputs.lock().is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "nothing recorded");
+            tokio::task::yield_now().await;
+        }
+        let outputs = ring.collect_outputs(None, 0, 10);
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].channel, "x");
+        assert_eq!(outputs[0].value, Value::integer(2));
+
+        cancel.cancel();
+        collector.await.unwrap();
     }
 
     /// Drives the tool handlers directly against a Switch-like module whose

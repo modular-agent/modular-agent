@@ -369,7 +369,7 @@ async fn test_if_invalid_cond() {
         .unwrap();
     // Nothing is emitted at all - not on `t`, and not on `f` either
     assert!(
-        test_utils::recv_external_output_with_timeout(test_utils::DEFAULT_OUTPUT_TIMEOUT)
+        test_utils::recv_channel_update_with_timeout(test_utils::DEFAULT_OUTPUT_TIMEOUT)
             .await
             .is_err()
     );

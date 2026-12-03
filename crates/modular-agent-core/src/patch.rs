@@ -178,14 +178,18 @@ impl Patch {
         // install a fresh one before modules derive their child tokens.
         ma.reset_patch_token(&self.id);
 
+        let mut started = Vec::new();
         for module in self.spec.modules.iter() {
             if module.disabled {
                 continue;
             }
-            ma.start_module(&module.id).await.unwrap_or_else(|e| {
-                log::error!("Failed to start module {}: {}", module.id, e);
-            });
+            match ma.start_module_loop(&module.id).await {
+                Ok(true) => started.push(module.id.as_str()),
+                Ok(false) => {}
+                Err(e) => log::error!("Failed to start module {}: {}", module.id, e),
+            }
         }
+        ma.send_patch_started(started);
 
         Ok(())
     }

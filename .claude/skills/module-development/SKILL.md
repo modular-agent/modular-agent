@@ -175,6 +175,11 @@ impl AsModule for MyModule {
     // Optional: Called when module starts
     async fn start(&mut self) -> Result<(), Error> { Ok(()) }
 
+    // Optional: Called once the modules started along with this one can all
+    // take input. Emit startup values here: from start() they are lost when
+    // the target starts later.
+    async fn patch_started(&mut self) -> Result<(), Error> { Ok(()) }
+
     // Optional: Called when module stops
     async fn stop(&mut self) -> Result<(), Error> { Ok(()) }
 

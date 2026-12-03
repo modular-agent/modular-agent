@@ -63,6 +63,9 @@ pub(crate) enum ModuleMessage {
     /// Full configuration update.
     Configs { configs: ModuleConfigs },
 
+    /// The modules started along with this one are all up.
+    PatchStarted,
+
     /// Stop the module.
     Stop,
 }
@@ -127,6 +130,9 @@ pub trait Module: Send + Sync + 'static {
 
     /// Stops the module.
     async fn stop(&mut self) -> Result<()>;
+
+    /// Called once the modules started along with this one are all up.
+    async fn patch_started(&mut self) -> Result<()>;
 
     /// Processes an input message.
     ///
@@ -268,6 +274,19 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Called after [`start()`](Self::start), once every module started
+    /// along with this one can take input: all the enabled modules of the
+    /// patch when the patch starts, the module alone when it is started by
+    /// itself.
+    ///
+    /// Override to emit values at startup. A value emitted from `start()`
+    /// is lost when its target starts later; from here it is not. The
+    /// other modules' `start()` may still be running, in which case the
+    /// value waits in their queue.
+    async fn patch_started(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Processes an input message.
     ///
     /// Override to implement the module's main logic.
@@ -391,6 +410,15 @@ impl<T: AsModule> Module for T {
         set_status(self, ModuleStatus::Stop);
         <T as AsModule>::stop(self).await?;
         set_status(self, ModuleStatus::Init);
+        Ok(())
+    }
+
+    async fn patch_started(&mut self) -> Result<()> {
+        if let Err(e) = <T as AsModule>::patch_started(self).await {
+            self.ma()
+                .emit_module_error(self.id().to_string(), e.to_string());
+            return Err(e);
+        }
         Ok(())
     }
 

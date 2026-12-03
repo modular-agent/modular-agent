@@ -12,8 +12,8 @@ use tokio::{
 };
 
 use crate::{
-    AsModule, Error, ModularAgent, ModularAgentEvent, ModuleContext, ModuleData, ModuleSpec, Value,
-    modular_agent,
+    AsModule, ChannelKey, Error, ModularAgent, ModularAgentEvent, ModuleContext, ModuleData,
+    ModuleSpec, Value, modular_agent,
 };
 
 static PORT_VALUE: &str = "value";
@@ -23,8 +23,8 @@ pub async fn setup_modular_agent() -> ModularAgent {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
 
-    // set an observer to receive external output events
-    subscribe_external_output_observer(&ma).unwrap();
+    // set an observer to receive channel updates
+    subscribe_channel_update_observer(&ma).unwrap();
 
     ma
 }
@@ -37,77 +37,81 @@ pub async fn open_and_start_patch(ma: &ModularAgent, path: &str) -> Result<Strin
     Ok(id)
 }
 
-// External Output Event Subscription
+// Channel update subscription
 
-type ExternalOutputReceiver = Arc<AsyncMutex<mpsc::UnboundedReceiver<(String, Value)>>>;
+type ChannelUpdateReceiver = Arc<AsyncMutex<mpsc::UnboundedReceiver<(ChannelKey, Value)>>>;
 
 thread_local! {
-    static EXTERNAL_OUTPUT_RX: RefCell<Option<ExternalOutputReceiver>> = const { RefCell::new(None) };
+    static CHANNEL_UPDATE_RX: RefCell<Option<ChannelUpdateReceiver>> = const { RefCell::new(None) };
 }
 
-pub fn subscribe_external_output_observer(ma: &ModularAgent) -> Result<()> {
-    let output_event_rx = ma.subscribe_to_event(|envelope| {
-        if let ModularAgentEvent::ExternalOutput(name, value) = envelope.event {
-            Some((name, value))
+pub fn subscribe_channel_update_observer(ma: &ModularAgent) -> Result<()> {
+    let update_rx = ma.subscribe_to_event(|envelope| {
+        if let ModularAgentEvent::ChannelUpdated { channel, value } = envelope.event {
+            Some((channel, value))
         } else {
             None
         }
     });
 
-    EXTERNAL_OUTPUT_RX.with(|slot| {
-        *slot.borrow_mut() = Some(Arc::new(AsyncMutex::new(output_event_rx)));
+    CHANNEL_UPDATE_RX.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::new(AsyncMutex::new(update_rx)));
     });
     Ok(())
 }
 
 pub const DEFAULT_OUTPUT_TIMEOUT: Duration = Duration::from_secs(1);
 
-fn external_output_rx() -> Result<ExternalOutputReceiver> {
-    EXTERNAL_OUTPUT_RX
+fn channel_update_rx() -> Result<ChannelUpdateReceiver> {
+    CHANNEL_UPDATE_RX
         .with(|slot| slot.borrow().clone())
-        .ok_or_else(|| Error::SendMessageFailed("external output receiver not initialized".into()))
+        .ok_or_else(|| Error::SendMessageFailed("channel update receiver not initialized".into()))
 }
 
-pub async fn recv_external_output_with_timeout(duration: Duration) -> Result<(String, Value)> {
-    let rx = external_output_rx()?;
+pub async fn recv_channel_update_with_timeout(duration: Duration) -> Result<(ChannelKey, Value)> {
+    let rx = channel_update_rx()?;
     let mut rx = rx.lock().await;
     timeout(duration, rx.recv())
         .await
-        .map_err(|_| Error::SendMessageFailed("external output receive timed out".into()))?
-        .ok_or_else(|| Error::SendMessageFailed("external output channel closed".into()))
+        .map_err(|_| Error::SendMessageFailed("channel update receive timed out".into()))?
+        .ok_or_else(|| Error::SendMessageFailed("channel update receiver closed".into()))
 }
 
-pub async fn expect_external_output(expected_name: &str, expected_value: &Value) -> Result<()> {
-    let (name, value) = recv_external_output_with_timeout(DEFAULT_OUTPUT_TIMEOUT).await?;
-    if name == expected_name && &value == expected_value {
+/// Expects the next channel update to be `expected_value` on `expected`.
+pub async fn expect_channel_update(expected: &ChannelKey, expected_value: &Value) -> Result<()> {
+    let (channel, value) = recv_channel_update_with_timeout(DEFAULT_OUTPUT_TIMEOUT).await?;
+    if &channel == expected && &value == expected_value {
         Ok(())
     } else {
         Err(Error::SendMessageFailed(format!(
-            "expected output '{}' with value {:?}, got '{}' with value {:?}",
-            expected_name, expected_value, name, value
+            "expected channel '{}' with value {:?}, got '{}' with value {:?}",
+            expected, expected_value, channel, value
         )))
     }
 }
 
 pub async fn expect_local_value(
-    flow_id: &str,
+    patch_id: &str,
     var_name: &str,
     expected_value: &Value,
 ) -> Result<()> {
-    let expected_name = format!("%{}/{}", flow_id, var_name);
-    expect_external_output(&expected_name, expected_value).await
+    expect_channel_update(&ChannelKey::patch(patch_id, var_name), expected_value).await
 }
 
-/// Write a value to a local input variable and expect the same value
-/// to appear as an external output on the same variable name.
+/// Writes a value to a channel of a patch and expects the update of that
+/// channel to come next.
 pub async fn write_and_expect_local_value(
     ma: &ModularAgent,
     patch_id: &str,
     var_name: &str,
     value: Value,
 ) -> Result<()> {
-    ma.write_local_input(patch_id, var_name, value.clone())
-        .await?;
+    ma.write_channel(
+        &ChannelKey::patch(patch_id, var_name),
+        ModuleContext::new(),
+        value.clone(),
+    )
+    .await;
     expect_local_value(patch_id, var_name, &value).await
 }
 

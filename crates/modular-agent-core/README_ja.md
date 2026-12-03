@@ -43,7 +43,9 @@ modular-agent-core = { version = "0.35", default-features = false, features = ["
 ```rust
 use std::time::Duration;
 
-use modular_agent_core::{Error, Value, ModularAgent, ModularAgentEvent};
+use modular_agent_core::{
+    ChannelKey, Error, ModularAgent, ModularAgentEvent, ModuleContext, Value,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -52,9 +54,10 @@ async fn main() -> Result<(), Error> {
     ma.ready().await?;
 
     // 2. 出力をサブスクライブ（レースコンディション回避のため開始前に行う）
-    let mut rx = ma.subscribe_to_event(|event| {
-        if let ModularAgentEvent::ExternalOutput(name, value) = event {
-            if name == "output" { return Some(value); }
+    let output = ChannelKey::global("output");
+    let mut rx = ma.subscribe_to_event(move |envelope| {
+        if let ModularAgentEvent::ChannelUpdated { channel, value } = envelope.event {
+            if channel == output { return Some(value); }
         }
         None
     });
@@ -64,7 +67,8 @@ async fn main() -> Result<(), Error> {
     ma.start_patch(&patch_id).await?;
 
     // 4. 入力を送信・出力を受信
-    ma.write_external_input("input".into(), Value::string("hello")).await?;
+    ma.write_channel(&ChannelKey::global("input"), ModuleContext::new(), Value::string("hello"))
+        .await;
     if let Some(value) = rx.recv().await {
         println!("Output: {:?}", value);
     }
@@ -79,7 +83,7 @@ async fn main() -> Result<(), Error> {
 
 ### ModularAgent
 
-`ModularAgent` はオーケストレータです。`init()` がバイナリに登録されたすべてのモジュール定義を収集し、`ready().await` でランタイムが起動します。パッチは `open_patch_from_file` で読み込み（プログラムからの構築も可能）、`start_patch` / `stop_patch` で制御します。`write_external_input` で値を投入し、`subscribe_to_event` でエンジンが emit するすべてのイベント（外部出力、モジュールエラー、構造変更）を観測し、`shutdown(timeout)` でランタイムを終了します。`shutdown` は実行中のパッチを停止し、タスクの完了を待ち、MCP 接続を閉じ、タイムアウトを超えると `Error::ShutdownTimeout` を返します。`quit()` はテストや簡易用途向けに残っています。
+`ModularAgent` はオーケストレータです。`init()` がバイナリに登録されたすべてのモジュール定義を収集し、`ready().await` でランタイムが起動します。パッチは `open_patch_from_file` で読み込み（プログラムからの構築も可能）、`start_patch` / `stop_patch` で制御します。`write_channel` でチャネルに値を書き込み、`subscribe_to_event` でエンジンが emit するすべてのイベント（チャネルの更新、モジュールエラー、構造変更）を観測し、`shutdown(timeout)` でランタイムを終了します。`shutdown` は実行中のパッチを停止し、タスクの完了を待ち、MCP 接続を閉じ、タイムアウトを超えると `Error::ShutdownTimeout` を返します。`quit()` はテストや簡易用途向けに残っています。
 
 ### 定義（Definition）とスペック（Spec）
 
@@ -165,10 +169,10 @@ spec の `shared` は、そのノードをパッチの全インスタンスで�
 
 | モジュール | タイトル | 役割 |
 | --- | --- | --- |
-| `ExternalInputModule` | `ExtIn->` | 入口: 設定した `name` 宛の `write_external_input()` の値を転送する |
-| `ExternalOutputModule` | `->ExtOut` | 出口: `ModularAgentEvent::ExternalOutput` を emit する |
-| `LocalInputModule` | `LocalIn->` | パッチスコープのローカル入力 |
-| `LocalOutputModule` | `->LocalOut` | パッチスコープのローカル出力 |
+| `ExternalInputModule` | `ExtIn->` | 入口: プロセス全体のチャネル `name` に書き込まれた値を出力する（`write_channel()` や同名の `->ExtOut` から） |
+| `ExternalOutputModule` | `->ExtOut` | 出口: 受け取った値をプロセス全体のチャネル `name` に書き込む（`ModularAgentEvent::ChannelUpdated` が emit される） |
+| `LocalInputModule` | `LocalIn->` | `ExtIn->` と同じ。ただしチャネルはそのパッチの中だけで共有される |
+| `LocalOutputModule` | `->LocalOut` | `->ExtOut` と同じ。ただしチャネルはそのパッチの中だけで共有される |
 
 ### 登録の仕組み
 
@@ -224,7 +228,7 @@ impl AsModule for RepeatModule {
 
 - struct の `///` doc コメントが定義の `description` になり、デスクトップアプリで markdown としてレンダリングされます — ワークフローを配線する人に向けて書いてください。
 - config マクロ: `string_config`、`integer_config`、`number_config`、`boolean_config`、`text_config`、`object_config`、`array_config`。
-- 任意のライフサイクルメソッド: `start()`、`stop()`、および実行時の config 変更に反応する `configs_changed()`。
+- 任意のライフサイクルメソッド: `start()`、`stop()`、一緒に起動されたモジュールがすべて入力を受け取れるようになってから呼ばれる `patch_started()`（起動時の値はここで出す）、および実行時の config 変更に反応する `configs_changed()`。
 
 参照実装: in-tree の [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) と [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm)、独立したモジュール crate の例として [SlackPostModule](https://github.com/modular-agent/modular-agent-slack/blob/main/src/modules.rs)。
 
@@ -337,9 +341,9 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 - **定義参照** — `list_module_definitions`、`get_module_definition`
 - **パッチ CRUD** — `list_patches`、`create_patch`、`get_patch_spec`、`save_patch`
 - **モジュール / 接続編集** — `add_module`、`update_module_spec`、`set_module_configs`、`remove_module`、`add_connection`、`remove_connection`
-- **実行・検証** — `start_patch`、`stop_patch`、`write_external_input`、`get_module_errors`、`get_external_outputs`
+- **実行・検証** — `start_patch`、`stop_patch`、`write_channel`、`get_module_errors`、`get_external_outputs`
 
-典型的なセッション: `list_module_definitions` でカタログを取得し、`create_patch` → `add_module` ×4（Slack Listener / Slack To Message / Chat / Slack Post）→ `add_connection` ×3 → `save_patch`。さらに `start_patch` で実行し、`write_external_input` でテスト値を投入して `get_external_outputs` / `get_module_errors` をポーリングすれば、フローをエンドツーエンドで動作確認できます。両ポーリングツールは `latest_seq`（そのレスポンスで返した最後のレコードの seq）を返し、次の呼び出しで `since_seq` として渡すと新しいレコードだけを受け取れます。`dropped > 0` はイベントコレクタが broadcast ストリームに追いつけず、一部のイベントをキャプチャできなかったことを示します。なお、キャプチャバッファ自体は種別ごとに最新 200 レコードのみ保持するため、ポーリングが間に合わなかったレコードは `dropped` に反映されずに押し出されることがあります。構造変更は `ModularAgentEvent::PatchStructureChanged` を emit するため、ホスト（modular-agent-desktop など）は UI をライブ更新できます。
+典型的なセッション: `list_module_definitions` でカタログを取得し、`create_patch` → `add_module` ×4（Slack Listener / Slack To Message / Chat / Slack Post）→ `add_connection` ×3 → `save_patch`。さらに `start_patch` で実行し、`write_channel` でテスト値を投入して `get_external_outputs` / `get_module_errors` をポーリングすれば、フローをエンドツーエンドで動作確認できます。両ポーリングツールは `latest_seq`（そのレスポンスで返した最後のレコードの seq）を返し、次の呼び出しで `since_seq` として渡すと新しいレコードだけを受け取れます。`dropped > 0` はイベントコレクタが broadcast ストリームに追いつけず、一部のイベントをキャプチャできなかったことを示します。なお、キャプチャバッファ自体は種別ごとに最新 200 レコードのみ保持するため、ポーリングが間に合わなかったレコードは `dropped` に反映されずに押し出されることがあります。構造変更は `ModularAgentEvent::PatchStructureChanged` を emit するため、ホスト（modular-agent-desktop など）は UI をライブ更新できます。
 
 `mcp_router` は Router を作るだけで、listener はホストが持ち、どこで待ち受けるかもホストが決めます。`token` を設定した場合、すべてのリクエストに `Authorization: Bearer <token>` ヘッダーが必須で、ない場合は 401 で拒否されます。トークンなしでは認証がないため、loopback での待ち受けに留めてください。`Host` が loopback でも `allowed_hosts` にも無いリクエストは拒否されます（DNS rebinding 対策）。`modular-agent-desktop` では Settings → Core から `127.0.0.1` で公開し（トークンは自動生成）、`ma` では `--listen` で公開します。`ma` はトークンを `MA_TOKEN` から読み、loopback 以外での待ち受けにはこれを必須とします。
 

@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use ma::test_utils::{self, TestProbeModule, probe_receiver};
 use ma::tool::get_tool;
 use ma::{
-    CancellationToken, ConnectionSpec, Error, ModularAgent, ModuleContext, ModuleSpec, Value,
+    CancellationToken, ChannelKey, ConnectionSpec, Error, ModularAgent, ModuleContext, ModuleSpec,
+    Value,
 };
 
 use crate::common;
@@ -72,9 +73,12 @@ async fn stop_module_returns_promptly_during_long_process() {
         start_chain(&ma, "cancel_test_stop", StuckSleepModule::DEF_NAME).await;
 
     let probe = probe_receiver(&ma, &probe_id).await.unwrap();
-    ma.write_external_input("cancel_test_stop".into(), Value::unit())
-        .await
-        .unwrap();
+    ma.write_channel(
+        &ChannelKey::global("cancel_test_stop"),
+        ModuleContext::new(),
+        Value::unit(),
+    )
+    .await;
 
     // The module is now sleeping 30s inside process(), holding its lock.
     let (_ctx, value) = probe
@@ -104,9 +108,12 @@ async fn abort_context_cancels_running_flow() {
         start_chain(&ma, "cancel_test_abort", CancelWaitModule::DEF_NAME).await;
 
     let probe = probe_receiver(&ma, &probe_id).await.unwrap();
-    ma.write_external_input("cancel_test_abort".into(), Value::unit())
-        .await
-        .unwrap();
+    ma.write_channel(
+        &ChannelKey::global("cancel_test_abort"),
+        ModuleContext::new(),
+        Value::unit(),
+    )
+    .await;
 
     // The module emitted "started" and is now waiting on its cancel token.
     let (ctx, value) = probe
@@ -190,9 +197,12 @@ async fn start_module_after_stop_patch_processes_inputs() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let probe = probe_receiver(&ma, &probe_id).await.unwrap();
-    ma.write_external_input("cancel_test_restart".into(), Value::integer(7))
-        .await
-        .unwrap();
+    ma.write_channel(
+        &ChannelKey::global("cancel_test_restart"),
+        ModuleContext::new(),
+        Value::integer(7),
+    )
+    .await;
     let (_ctx, value) = probe
         .recv_with_timeout(Duration::from_secs(2))
         .await

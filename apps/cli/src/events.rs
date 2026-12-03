@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use log::Level;
 use modular_agent_core::{
-    CancellationToken, EventEnvelope, ModularAgent, ModularAgentEvent, ModuleLogLevel, ModuleStatus,
+    CancellationToken, ChannelScope, EventEnvelope, ModularAgent, ModularAgentEvent,
+    ModuleLogLevel, ModuleStatus,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
@@ -106,10 +107,19 @@ impl EventLogger {
                     "{message}"
                 );
             }
-            ModularAgentEvent::ExternalOutput(channel, value) => {
+            ModularAgentEvent::ChannelUpdated { channel, value } => {
                 if log::log_enabled!(target: TARGET_EVENTS, Level::Debug) {
                     let value = serde_json::to_string(&value).unwrap_or_default();
-                    log::debug!(target: TARGET_EVENTS, channel = channel.as_str(); "{value}");
+                    match &channel.scope {
+                        ChannelScope::Patch(patch_id) => log::debug!(
+                            target: TARGET_EVENTS,
+                            patch = self.patch_name(patch_id), channel = channel.name.as_str();
+                            "{value}"
+                        ),
+                        _ => {
+                            log::debug!(target: TARGET_EVENTS, channel = channel.name.as_str(); "{value}")
+                        }
+                    }
                 }
             }
             ModularAgentEvent::ModuleIn(module_id, port) => {

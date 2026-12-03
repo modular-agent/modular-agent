@@ -86,23 +86,37 @@ leaving the port (`message.rs`), in the emitting module's own task.
   takes them from a queue. A value emitted with `ctx.with_wind_down()` is the exception
   and is processed to the end of the graph; the LLM modules mark the final message of an
   aborted stream and `RunToolCalls` marks the results that answer pending tool calls.
-- **Channels**: `write_external_input` / `write_local_input` store the value, deliver it
-  through the connections of the input modules registered under the name — in the
-  caller's task, so they wait on a full `wait` connection too — and emit `ExternalOutput`.
+- **Channels** (`channel.rs`): a `ChannelKey` is a name within a `ChannelScope` — `Global`
+  (External In / Out, and what a host reads and writes) or `Patch(id)` (Local In / Out).
+  The scope is part of the key, so no name crosses it. `write_channel` keeps the value as
+  the channel's current one (`get_channel_value`), puts it into the queue of every
+  subscription — in the caller's task, waiting while one is full — and emits
+  `ChannelUpdated` for every scope. `subscribe_channel` attaches a queue (`wait`, default
+  capacity) to the subscriber's inlet, so the value reaches its `process()` as an input
+  and shows up as `ModuleIn`. These queues are not in `QueueDepths` / `DeliveryStalled`; a
+  stalled write is only logged. Removing a patch drops its channels; stopping it keeps
+  their values.
+- **Startup signal**: once the modules of a patch have all been started,
+  `Patch::start` sends each of them `ModuleMessage::PatchStarted`, which calls
+  `AsModule::patch_started`. A value emitted from `start()` is lost when its target starts
+  later; from `patch_started` it is not. `start_module` on its own sends it to that one
+  module. A module whose `start()` failed does not get it.
 - `StreamEvent` (`stream.rs`) is the value form of a stream that ends: `item` / `done` /
   `error`. Type and conversions only; no module emits it yet.
 
 ## Built-in External I/O Modules
 
-External modules bridge external I/O with the module network:
+External modules use the process-wide channels, where a host talks to a patch:
 
-- **ExternalInputModule** (`ExtIn->`): Entry point for external input. Listens to `write_external_input()` and forwards values to connected modules.
-- **ExternalOutputModule** (`->ExtOut`): Exit point for external output. Receives values from modules and emits `ModularAgentEvent::ExternalOutput`.
+- **ExternalInputModule** (`ExtIn->`): Subscribes to the channel named by its `name` config and outputs what is written to it.
+- **ExternalOutputModule** (`->ExtOut`): Writes what it receives to the channel named by its `name` config.
 
-Local modules provide patch-scoped variables:
+Local modules do the same on the channels of their own patch:
 
-- **LocalInputModule** (`LocalIn->`): Entry point for patch-scoped local input.
-- **LocalOutputModule** (`->LocalOut`): Exit point for patch-scoped local output.
+- **LocalInputModule** (`LocalIn->`)
+- **LocalOutputModule** (`->LocalOut`)
+
+The def names contain the file name (`external_module`), and saved patches refer to them: do not rename the file.
 
 ## Usage Example
 
@@ -112,9 +126,10 @@ let ma = ModularAgent::init()?;
 ma.ready().await?;
 
 // 2. Subscribe to output BEFORE starting (avoid race condition)
-let mut rx = ma.subscribe_to_event(|event| {
-    if let ModularAgentEvent::ExternalOutput(name, value) = event {
-        if name == "output" { return Some(value); }
+let output = ChannelKey::global("output");
+let mut rx = ma.subscribe_to_event(move |envelope| {
+    if let ModularAgentEvent::ChannelUpdated { channel, value } = envelope.event {
+        if channel == output { return Some(value); }
     }
     None
 });
@@ -124,7 +139,7 @@ let id = ma.open_patch_from_file("patch.json", None).await?;
 ma.start_patch(&id).await?;
 
 // 4. Send input / receive output
-ma.write_external_input("input".into(), Value::string("hello")).await?;
+ma.write_channel(&ChannelKey::global("input"), ModuleContext::new(), Value::string("hello")).await;
 if let Some(value) = rx.recv().await { /* handle output */ }
 
 // 5. Cleanup: stops running patches, waits for tasks, drains MCP connections;
@@ -151,8 +166,9 @@ Default features: `["file", "image", "llm", "mcp"]`
 |------|---------|
 | `modular_agent.rs` | Core orchestrator, module loop, ModularAgentEvent handling |
 | `edge.rs` | `EdgeQueue` (one connection's bounded queue) and `Inlet` (a module's incoming queues), `EdgePolicy` |
-| `message.rs` | Delivery of module outputs and channel writes into the connection queues |
-| `external_module.rs` | ExternalInputModule, ExternalOutputModule, LocalInputModule, LocalOutputModule for I/O |
+| `message.rs` | Delivery of module outputs into the connection queues |
+| `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
+| `external_module.rs` | ExternalInputModule, ExternalOutputModule, LocalInputModule, LocalOutputModule: the modules that read and write channels |
 | `value.rs` | Value type system and serialization |
 | `definition.rs` | Module metadata and configuration specs |
 | `tool.rs` | Tool trait and registry for LLM tool calling |
