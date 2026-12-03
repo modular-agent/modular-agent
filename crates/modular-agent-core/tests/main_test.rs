@@ -5,6 +5,7 @@ pub mod common;
 mod suites {
     mod call_tools_test;
     mod cancel_test;
+    mod channel_test;
     mod connection_spec_test;
     mod counter_test;
     mod custom_tool_test;

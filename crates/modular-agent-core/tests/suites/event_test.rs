@@ -2,7 +2,10 @@ extern crate modular_agent_core as ma;
 
 use std::time::Duration;
 
-use ma::{ConnectionSpec, EventEnvelope, ModularAgent, ModularAgentEvent, Value};
+use ma::{
+    ChannelKey, ConnectionSpec, EventEnvelope, ModularAgent, ModularAgentEvent, ModuleContext,
+    Value,
+};
 use tokio::sync::broadcast;
 use tokio::time::timeout;
 
@@ -88,17 +91,20 @@ async fn test_origin_stamped_on_tagged_handle_and_stripped_at_runtime() {
     .await
     .unwrap();
 
-    // Run the flow: the resulting ExternalOutput is emitted by the module
+    // Run the flow: the resulting ChannelUpdated is emitted by the module
     // runtime through the handle stored at module creation, which must have
     // been stripped of the creator's origin.
     mcp.start_patch(&patch_id).await.unwrap();
-    mcp.write_external_input("origin_in".into(), Value::string("hello"))
-        .await
-        .unwrap();
+    mcp.write_channel(
+        &ChannelKey::global("origin_in"),
+        ModuleContext::new(),
+        Value::string("hello"),
+    )
+    .await;
 
     let envelope = expect_event(
         &mut rx,
-        |e| matches!(e, ModularAgentEvent::ExternalOutput(name, _) if name == "origin_out"),
+        |e| matches!(e, ModularAgentEvent::ChannelUpdated { channel, .. } if channel.name == "origin_out"),
     )
     .await;
     assert_eq!(
@@ -342,9 +348,12 @@ async fn test_wire_delivery_to_config_port_emits_config_updated() {
     ma.start_patch(&patch_id).await.unwrap();
     let mut rx = ma.subscribe();
 
-    ma.write_external_input("cfg_in".into(), Value::integer(7))
-        .await
-        .unwrap();
+    ma.write_channel(
+        &ChannelKey::global("cfg_in"),
+        ModuleContext::new(),
+        Value::integer(7),
+    )
+    .await;
 
     // A wire delivery to a config port announces the delivered value so
     // hosts can show it live. Same delivery semantics as set_module_configs,
@@ -406,29 +415,35 @@ async fn test_ext_in_renamed_while_stopped_delivers_once() {
     ma.start_patch(&patch_id).await.unwrap();
 
     let mut rx = ma.subscribe();
-    ma.write_external_input("renamed_in".into(), Value::string("a"))
-        .await
-        .unwrap();
+    ma.write_channel(
+        &ChannelKey::global("renamed_in"),
+        ModuleContext::new(),
+        Value::string("a"),
+    )
+    .await;
     let e = expect_event(
         &mut rx,
-        |e| matches!(e, ModularAgentEvent::ExternalOutput(name, _) if name == "renamed_out"),
+        |e| matches!(e, ModularAgentEvent::ChannelUpdated { channel, .. } if channel.name == "renamed_out"),
     )
     .await;
     assert!(
-        matches!(e.event, ModularAgentEvent::ExternalOutput(_, ref v) if v == &Value::string("a"))
+        matches!(e.event, ModularAgentEvent::ChannelUpdated { ref value, .. } if value == &Value::string("a"))
     );
 
     // A duplicate registration would deliver "a" a second time here.
-    ma.write_external_input("renamed_in".into(), Value::string("b"))
-        .await
-        .unwrap();
+    ma.write_channel(
+        &ChannelKey::global("renamed_in"),
+        ModuleContext::new(),
+        Value::string("b"),
+    )
+    .await;
     let e = expect_event(
         &mut rx,
-        |e| matches!(e, ModularAgentEvent::ExternalOutput(name, _) if name == "renamed_out"),
+        |e| matches!(e, ModularAgentEvent::ChannelUpdated { channel, .. } if channel.name == "renamed_out"),
     )
     .await;
     assert!(
-        matches!(e.event, ModularAgentEvent::ExternalOutput(_, ref v) if v == &Value::string("b")),
+        matches!(e.event, ModularAgentEvent::ChannelUpdated { ref value, .. } if value == &Value::string("b")),
         "each input must be delivered exactly once"
     );
 

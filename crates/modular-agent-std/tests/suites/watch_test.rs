@@ -3,7 +3,7 @@ extern crate modular_agent_core as ma;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ma::{Value, test_utils};
+use ma::{ChannelKey, Value, test_utils};
 
 const PATCH: &str = "tests/patches/Std_Watch_test.json";
 
@@ -27,7 +27,7 @@ fn make_test_dir(name: &str) -> PathBuf {
 // watcher is live. Keep touching a sentinel file until its event arrives;
 // from that point on the watcher is known to observe the directory.
 async fn wait_for_watcher_ready(patch_id: &str, dir: &Path) {
-    let expected_name = format!("%{}/watch_event", patch_id);
+    let expected = ChannelKey::patch(patch_id, "watch_event");
     let sentinel = dir.join("watcher_ready_sentinel");
     let sentinel_str = sentinel.to_string_lossy().to_string();
     let deadline = std::time::Instant::now() + EVENT_TIMEOUT;
@@ -40,8 +40,8 @@ async fn wait_for_watcher_ready(patch_id: &str, dir: &Path) {
         );
         std::fs::write(&sentinel, "ping").unwrap();
         let wait = remaining.min(Duration::from_millis(500));
-        if let Ok((name, value)) = test_utils::recv_external_output_with_timeout(wait).await
-            && name == expected_name
+        if let Ok((channel, value)) = test_utils::recv_channel_update_with_timeout(wait).await
+            && channel == expected
             && value.get_str("path") == Some(sentinel_str.as_str())
         {
             return;
@@ -53,7 +53,7 @@ async fn wait_for_watcher_ready(patch_id: &str, dir: &Path) {
 // events (e.g. for the parent directory) are skipped instead of failing the
 // test on an exact-match basis.
 async fn recv_event_for_path(patch_id: &str, path: &Path) -> Value {
-    let expected_name = format!("%{}/watch_event", patch_id);
+    let expected = ChannelKey::patch(patch_id, "watch_event");
     let expected_path = path.to_string_lossy().to_string();
     let deadline = std::time::Instant::now() + EVENT_TIMEOUT;
     loop {
@@ -63,10 +63,10 @@ async fn recv_event_for_path(patch_id: &str, path: &Path) -> Value {
             "timed out waiting for watch event for {}",
             expected_path
         );
-        let (name, value) = test_utils::recv_external_output_with_timeout(remaining)
+        let (channel, value) = test_utils::recv_channel_update_with_timeout(remaining)
             .await
             .expect("failed to receive watch event");
-        if name == expected_name && value.get_str("path") == Some(expected_path.as_str()) {
+        if channel == expected && value.get_str("path") == Some(expected_path.as_str()) {
             return value;
         }
     }

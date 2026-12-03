@@ -43,7 +43,9 @@ modular-agent-core = { version = "0.35", default-features = false, features = ["
 ```rust
 use std::time::Duration;
 
-use modular_agent_core::{Error, Value, ModularAgent, ModularAgentEvent};
+use modular_agent_core::{
+    ChannelKey, Error, ModularAgent, ModularAgentEvent, ModuleContext, Value,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
@@ -52,9 +54,10 @@ async fn main() -> Result<(), Error> {
     ma.ready().await?;
 
     // 2. Subscribe to output BEFORE starting (avoid race condition)
-    let mut rx = ma.subscribe_to_event(|event| {
-        if let ModularAgentEvent::ExternalOutput(name, value) = event {
-            if name == "output" { return Some(value); }
+    let output = ChannelKey::global("output");
+    let mut rx = ma.subscribe_to_event(move |envelope| {
+        if let ModularAgentEvent::ChannelUpdated { channel, value } = envelope.event {
+            if channel == output { return Some(value); }
         }
         None
     });
@@ -64,7 +67,8 @@ async fn main() -> Result<(), Error> {
     ma.start_patch(&patch_id).await?;
 
     // 4. Send input / receive output
-    ma.write_external_input("input".into(), Value::string("hello")).await?;
+    ma.write_channel(&ChannelKey::global("input"), ModuleContext::new(), Value::string("hello"))
+        .await;
     if let Some(value) = rx.recv().await {
         println!("Output: {:?}", value);
     }
@@ -79,7 +83,7 @@ async fn main() -> Result<(), Error> {
 
 ### ModularAgent
 
-`ModularAgent` is the orchestrator. `init()` collects every module definition registered in the binary; `ready().await` starts the runtime. Patches are loaded with `open_patch_from_file` (or built programmatically) and controlled with `start_patch` / `stop_patch`. `write_external_input` feeds values in, `subscribe_to_event` observes everything the engine emits (external outputs, module errors, structure changes), and `shutdown(timeout)` shuts the runtime down: it stops running patches, waits for their tasks, drains MCP connections, and errors with `Error::ShutdownTimeout` if the timeout elapses. `quit()` remains for tests and simple cases.
+`ModularAgent` is the orchestrator. `init()` collects every module definition registered in the binary; `ready().await` starts the runtime. Patches are loaded with `open_patch_from_file` (or built programmatically) and controlled with `start_patch` / `stop_patch`. `write_channel` writes a value to a channel, `subscribe_to_event` observes everything the engine emits (channel updates, module errors, structure changes), and `shutdown(timeout)` shuts the runtime down: it stops running patches, waits for their tasks, drains MCP connections, and errors with `Error::ShutdownTimeout` if the timeout elapses. `quit()` remains for tests and simple cases.
 
 ### Definitions and Specs
 
@@ -165,10 +169,10 @@ Four built-in modules bridge the module network with the outside world:
 
 | Module | Title | Role |
 | --- | --- | --- |
-| `ExternalInputModule` | `ExtIn->` | Entry point: forwards `write_external_input()` values for its configured `name` |
-| `ExternalOutputModule` | `->ExtOut` | Exit point: emits `ModularAgentEvent::ExternalOutput` |
-| `LocalInputModule` | `LocalIn->` | Patch-scoped local input |
-| `LocalOutputModule` | `->LocalOut` | Patch-scoped local output |
+| `ExternalInputModule` | `ExtIn->` | Entry point: outputs what is written to the process-wide channel `name`, by `write_channel()` or an `->ExtOut` of the same name |
+| `ExternalOutputModule` | `->ExtOut` | Exit point: writes what it receives to the process-wide channel `name`, which emits `ModularAgentEvent::ChannelUpdated` |
+| `LocalInputModule` | `LocalIn->` | Like `ExtIn->`, on a channel shared only within its patch |
+| `LocalOutputModule` | `->LocalOut` | Like `->ExtOut`, on a channel shared only within its patch |
 
 ### Registration
 
@@ -224,7 +228,7 @@ impl AsModule for RepeatModule {
 
 - The `///` doc comment becomes the definition's `description`, rendered as markdown in the desktop app — write it for the person wiring up the workflow.
 - Config macros: `string_config`, `integer_config`, `number_config`, `boolean_config`, `text_config`, `object_config`, `array_config`.
-- Optional lifecycle methods: `start()`, `stop()`, and `configs_changed()` for reacting to runtime config edits.
+- Optional lifecycle methods: `start()`, `stop()`, `patch_started()` — called once the modules started along with this one can all take input, the place to emit startup values — and `configs_changed()` for reacting to runtime config edits.
 
 Reference implementations: [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) and [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) in-tree, or [SlackPostModule](https://github.com/modular-agent/modular-agent-slack/blob/main/src/modules.rs) for a standalone module crate.
 
@@ -338,9 +342,9 @@ The server exposes 17 tools:
 - **Definitions** — `list_module_definitions`, `get_module_definition`
 - **Patch CRUD** — `list_patches`, `create_patch`, `get_patch_spec`, `save_patch`
 - **Module / connection editing** — `add_module`, `update_module_spec`, `set_module_configs`, `remove_module`, `add_connection`, `remove_connection`
-- **Run & verify** — `start_patch`, `stop_patch`, `write_external_input`, `get_module_errors`, `get_external_outputs`
+- **Run & verify** — `start_patch`, `stop_patch`, `write_channel`, `get_module_errors`, `get_external_outputs`
 
-A typical session: `list_module_definitions` to discover the catalog, then `create_patch` → `add_module` ×4 (Slack Listener, Slack To Message, Chat, Slack Post) → `add_connection` ×3 → `save_patch`. The flow can then be verified end to end: `start_patch`, feed a test value with `write_external_input`, and poll `get_external_outputs` / `get_module_errors`. Both polling tools return `latest_seq` — the seq of the last record returned — which the client passes back as `since_seq` on the next call to receive only new records; `dropped > 0` means the event collector fell behind the broadcast stream and some events were never captured. Separately, the capture buffer keeps only the most recent 200 records per kind, so records not polled in time can age out without affecting `dropped`. Structure changes emit `ModularAgentEvent::PatchStructureChanged` so hosts (e.g. modular-agent-desktop) can refresh their UI live.
+A typical session: `list_module_definitions` to discover the catalog, then `create_patch` → `add_module` ×4 (Slack Listener, Slack To Message, Chat, Slack Post) → `add_connection` ×3 → `save_patch`. The flow can then be verified end to end: `start_patch`, feed a test value with `write_channel`, and poll `get_external_outputs` / `get_module_errors`. Both polling tools return `latest_seq` — the seq of the last record returned — which the client passes back as `since_seq` on the next call to receive only new records; `dropped > 0` means the event collector fell behind the broadcast stream and some events were never captured. Separately, the capture buffer keeps only the most recent 200 records per kind, so records not polled in time can age out without affecting `dropped`. Structure changes emit `ModularAgentEvent::PatchStructureChanged` so hosts (e.g. modular-agent-desktop) can refresh their UI live.
 
 `mcp_router` only builds the router; the host owns the listener and decides where it binds. When `token` is set, every request must carry an `Authorization: Bearer <token>` header and is rejected with 401 otherwise; without a token the server is unauthenticated, so keep it on loopback. Requests whose `Host` is neither loopback nor in `allowed_hosts` are rejected (DNS rebinding protection). `modular-agent-desktop` serves it on `127.0.0.1` via Settings → Core (with an auto-generated token); `ma` via `--listen`, taking the token from `MA_TOKEN`, which it requires beyond loopback.
 

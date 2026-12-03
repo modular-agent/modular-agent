@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use modular_agent_core::workspace::Settings;
-use modular_agent_core::{ModularAgentEvent, Value};
+use modular_agent_core::{ChannelKey, ModularAgentEvent, ModuleContext, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::host::{Host, ServerArgs, parse_duration, shutdown_signal};
@@ -57,11 +57,13 @@ pub(crate) async fn run(args: RunArgs, overrides: Option<Settings>) -> Result<()
     .await?;
 
     // Subscribe before starting the patch so no output is missed.
-    let output_channel = args.output.clone();
+    let output_channel = ChannelKey::global(args.output.as_str());
     let mut outputs = host
         .ma
         .subscribe_to_event(move |envelope| match envelope.event {
-            ModularAgentEvent::ExternalOutput(name, value) if name == output_channel => Some(value),
+            ModularAgentEvent::ChannelUpdated { channel, value } if channel == output_channel => {
+                Some(value)
+            }
             _ => None,
         });
 
@@ -84,6 +86,7 @@ pub(crate) async fn run(args: RunArgs, overrides: Option<Settings>) -> Result<()
     }
     host.set_ready();
 
+    let input_channel = ChannelKey::global(args.input.as_str());
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let signal = shutdown_signal();
     tokio::pin!(signal);
@@ -97,7 +100,9 @@ pub(crate) async fn run(args: RunArgs, overrides: Option<Settings>) -> Result<()
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
                     if let Some(value) = parse_input(&line, args.json) {
-                        host.ma.write_external_input(args.input.clone(), value).await?;
+                        host.ma
+                            .write_channel(&input_channel, ModuleContext::new(), value)
+                            .await;
                     }
                 }
                 Ok(None) => break,

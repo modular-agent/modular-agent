@@ -239,10 +239,11 @@ export async function getModuleStatuses(patchId: string): Promise<Record<string,
   return await invoke<any>("plugin:modular-agent|get_module_statuses", { patchId });
 }
 
-// external input
+// channels
 
-export async function writeExternalInput(name: string, message: string): Promise<void> {
-  await invoke<void>("plugin:modular-agent|write_external_input", {
+/** Writes a string to the process-wide channel `name`. */
+export async function writeChannel(name: string, message: string): Promise<void> {
+  await invoke<void>("plugin:modular-agent|write_channel", {
     name,
     message,
   });

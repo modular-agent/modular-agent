@@ -1,5 +1,7 @@
 use clap::Parser;
-use modular_agent_core::{Error, ModularAgent, ModularAgentEvent, Result, Value};
+use modular_agent_core::{
+    ChannelKey, Error, ModularAgent, ModularAgentEvent, ModuleContext, Result, Value,
+};
 use std::path::Path;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::select;
@@ -47,11 +49,11 @@ async fn main() -> Result<()> {
     let ma = ModularAgent::init()?;
     ma.ready().await?;
 
-    // Subscribe to external output BEFORE starting patch (avoid race condition)
-    let output_channel = args.output.clone();
+    // Subscribe to the output channel BEFORE starting patch (avoid race condition)
+    let output_channel = ChannelKey::global(args.output.as_str());
     let mut output_rx = ma.subscribe_to_event(move |envelope| {
-        if let ModularAgentEvent::ExternalOutput(name, value) = envelope.event
-            && name == output_channel
+        if let ModularAgentEvent::ChannelUpdated { channel, value } = envelope.event
+            && channel == output_channel
         {
             return Some(value);
         }
@@ -87,10 +89,11 @@ async fn main() -> Result<()> {
             result = lines.next_line() => {
                 match result {
                     Ok(Some(line)) => {
-                        ma.write_external_input(
-                            args.input.clone(),
+                        ma.write_channel(
+                            &ChannelKey::global(args.input.as_str()),
+                            ModuleContext::new(),
                             Value::string(line)
-                        ).await?;
+                        ).await;
                     }
                     Ok(None) => break, // EOF
                     Err(e) => {

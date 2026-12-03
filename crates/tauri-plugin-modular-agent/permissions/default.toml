@@ -31,5 +31,5 @@ permissions = [
     "allow-get-global-configs-map",
     "allow-set-global-configs",
     "allow-set-global-configs-map",
-    "allow-write-external-input",
+    "allow-write-channel",
 ]

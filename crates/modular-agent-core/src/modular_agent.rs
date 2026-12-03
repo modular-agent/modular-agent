@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::FnvIndexMap;
+use crate::channel::{ChannelCell, ChannelKey};
 use crate::config::{ModuleConfigs, ModuleConfigsMap};
 use crate::context::ModuleContext;
 use crate::definition::{ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
@@ -74,7 +75,7 @@ impl ConnectionTarget {
 /// 2. [`ready()`](Self::ready) - Start reporting queue depths
 /// 3. Load patches with [`open_patch_from_file()`](Self::open_patch_from_file) or [`add_patch()`](Self::add_patch)
 /// 4. [`start_patch()`](Self::start_patch) - Start modules in a patch
-/// 5. Interact via [`write_external_input()`](Self::write_external_input) and [`subscribe()`](Self::subscribe)
+/// 5. Interact via [`write_channel()`](Self::write_channel) and [`subscribe()`](Self::subscribe)
 /// 6. [`stop_patch()`](Self::stop_patch) - Stop modules
 /// 7. [`shutdown()`](Self::shutdown) - Stop remaining patches, wait for the
 ///    spawned tasks to finish, and release external resources ([`quit()`](Self::quit)
@@ -87,7 +88,7 @@ impl ConnectionTarget {
 ///
 #[cfg_attr(feature = "file", doc = "```rust,no_run")]
 #[cfg_attr(not(feature = "file"), doc = "```rust,no_run,ignore")]
-/// use modular_agent_core::{ModularAgent, Value, ModularAgentEvent};
+/// use modular_agent_core::{ChannelKey, ModularAgent, ModuleContext, Value};
 ///
 /// #[tokio::main]
 /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -99,8 +100,9 @@ impl ConnectionTarget {
 ///     let patch_id = ma.open_patch_from_file("my_patch.json", None).await?;
 ///     ma.start_patch(&patch_id).await?;
 ///
-///     // Send external input
-///     ma.write_external_input("input".to_string(), Value::string("hello")).await?;
+///     // Write to the channel an External In module listens to
+///     ma.write_channel(&ChannelKey::global("input"), ModuleContext::new(), Value::string("hello"))
+///         .await;
 ///
 ///     // Cleanup
 ///     ma.shutdown(std::time::Duration::from_secs(5)).await?;
@@ -121,11 +123,10 @@ pub struct ModularAgent {
     /// this lock, never the reverse.
     pub(crate) inlets: Arc<Mutex<FnvIndexMap<String, Arc<Inlet>>>>,
 
-    // channel name -> [external input module id]
-    pub(crate) external_input_modules: Arc<Mutex<FnvIndexMap<String, Vec<String>>>>,
-
-    // channel name -> value
-    pub(crate) external_values: Arc<Mutex<FnvIndexMap<String, Value>>>,
+    /// channel -> its current value and subscribers.
+    ///
+    /// Never held together with `inlets`.
+    pub(crate) channels: Arc<Mutex<FnvIndexMap<ChannelKey, ChannelCell>>>,
 
     // source module id -> [connection targets]
     pub(crate) connections: Arc<Mutex<FnvIndexMap<String, Vec<ConnectionTarget>>>>,
@@ -206,8 +207,7 @@ impl ModularAgent {
             modules: Default::default(),
             module_txs: Default::default(),
             inlets: Default::default(),
-            external_input_modules: Default::default(),
-            external_values: Default::default(),
+            channels: Default::default(),
             connections: Default::default(),
             defs: Default::default(),
             patches: Default::default(),
@@ -621,6 +621,7 @@ impl ModularAgent {
         }
         self.patch_names.lock().retain(|_, v| v != id);
         self.remove_patch_token(id);
+        self.remove_patch_channels(id);
 
         self.emit_patch_removed(id.to_string(), name);
 
@@ -1579,7 +1580,19 @@ impl ModularAgent {
     /// producer sent before a value is applied before that value. A module
     /// whose `start()` fails goes back to `Init` and its control channel is
     /// removed, so later config edits are written to it directly.
+    ///
+    /// The module then gets [`patch_started()`](crate::AsModule::patch_started);
+    /// starting a whole patch sends it once every module has been started.
     pub async fn start_module(&self, module_id: &str) -> Result<()> {
+        if self.start_module_loop(module_id).await? {
+            self.send_patch_started([module_id]);
+        }
+        Ok(())
+    }
+
+    /// Starts a module without telling it that its patch has started.
+    /// Returns whether the module was started by this call.
+    pub(crate) async fn start_module_loop(&self, module_id: &str) -> Result<bool> {
         let module = {
             let modules = self.modules.lock();
             let Some(a) = modules.get(module_id) else {
@@ -1599,7 +1612,8 @@ impl ModularAgent {
             let module = module.lock().await;
             *module.status()
         };
-        if module_status == ModuleStatus::Init {
+        let starting = module_status == ModuleStatus::Init;
+        if starting {
             log::info!("Starting module {}", module_id);
 
             let (control_tx, mut control_rx) = mpsc::unbounded_channel();
@@ -1663,7 +1677,12 @@ impl ModularAgent {
                     // close, then returns None.
                     control_rx.close();
                     while let Some(message) = control_rx.recv().await {
-                        if apply_control(&module_clone, &module_id_clone, message).await {
+                        // The module did not start, so it has no start to
+                        // be told about.
+                        if matches!(message, ModuleMessage::PatchStarted) {
+                            continue;
+                        }
+                        if apply_control(&module_clone, &module_id_clone, &token, message).await {
                             break;
                         }
                     }
@@ -1671,7 +1690,8 @@ impl ModularAgent {
                 }
 
                 loop {
-                    if drain_control(&mut control_rx, &module_clone, &module_id_clone).await {
+                    if drain_control(&mut control_rx, &module_clone, &module_id_clone, &token).await
+                    {
                         break;
                     }
                     let Some((port, ctx, value)) = inlet.pop(generation) else {
@@ -1684,7 +1704,7 @@ impl ModularAgent {
                                 let Some(message) = message else {
                                     break;
                                 };
-                                if apply_control(&module_clone, &module_id_clone, message).await {
+                                if apply_control(&module_clone, &module_id_clone, &token, message).await {
                                     break;
                                 }
                             }
@@ -1695,7 +1715,8 @@ impl ModularAgent {
                     // And again once the value is taken: a config its
                     // producer sent just before it is in the channel by now
                     // and has to be applied before the value is processed.
-                    if drain_control(&mut control_rx, &module_clone, &module_id_clone).await {
+                    if drain_control(&mut control_rx, &module_clone, &module_id_clone, &token).await
+                    {
                         break;
                     }
 
@@ -1740,7 +1761,19 @@ impl ModularAgent {
 
             self.tasks.spawn(module_loop);
         }
-        Ok(())
+        Ok(starting)
+    }
+
+    /// Tells running modules that the modules started along with them are
+    /// all up. A module that is not running is skipped.
+    pub(crate) fn send_patch_started<'a>(&self, module_ids: impl IntoIterator<Item = &'a str>) {
+        let module_txs = self.module_txs.lock();
+        for module_id in module_ids {
+            if let Some(control) = module_txs.get(module_id) {
+                // A send fails only once the loop is gone.
+                let _ = control.send(ModuleMessage::PatchStarted);
+            }
+        }
     }
 
     /// Stop a module by id.
@@ -2015,53 +2048,6 @@ impl ModularAgent {
         Ok(())
     }
 
-    /// Write a value to a named channel.
-    ///
-    /// This is the primary method for sending external input into the module network.
-    /// The value will be delivered to all [`ExternalInputModule`](crate::external_module::ExternalInputModule)
-    /// instances listening to the specified channel name, which will then forward it to
-    /// their connected modules. The call waits while one of those connections
-    /// is full and set to wait.
-    ///
-    /// # Arguments
-    ///
-    /// * `name` - The channel name to write to. Must match the `name` config of an `ExternalInputModule`.
-    /// * `value` - The value to send.
-    ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// # use modular_agent_core::{ModularAgent, Value};
-    /// # async fn example(ma: ModularAgent) {
-    /// // Send a string to the "input" channel
-    /// ma.write_external_input("input".to_string(), Value::string("hello")).await.unwrap();
-    ///
-    /// // Send an integer
-    /// ma.write_external_input("numbers".to_string(), Value::integer(42)).await.unwrap();
-    /// # }
-    /// ```
-    pub async fn write_external_input(&self, name: String, value: Value) -> Result<()> {
-        self.send_external_output(name, ModuleContext::new(), value)
-            .await
-    }
-
-    /// Write a value to the local variable channel.
-    pub async fn write_local_input(&self, patch_id: &str, name: &str, value: Value) -> Result<()> {
-        let channel_name = format!("%{}/{}", patch_id, name);
-        self.send_external_output(channel_name, ModuleContext::new(), value)
-            .await
-    }
-
-    pub(crate) async fn send_external_output(
-        &self,
-        name: String,
-        ctx: ModuleContext,
-        value: Value,
-    ) -> Result<()> {
-        message::channel_write(self, name, ctx, value).await;
-        Ok(())
-    }
-
     /// Subscribe to all `ModularAgent` events.
     ///
     /// Returns a broadcast receiver of [`EventEnvelope`]s, each carrying a
@@ -2094,14 +2080,14 @@ impl ModularAgent {
     /// # Example
     ///
     /// ```rust,no_run
-    /// use modular_agent_core::{ModularAgent, ModularAgentEvent, Value};
+    /// use modular_agent_core::{ChannelKey, ModularAgent, ModularAgentEvent, Value};
     ///
     /// # async fn example(ma: &ModularAgent) {
-    /// // Subscribe to a specific channel's output
-    /// let output_channel = "output".to_string();
+    /// // Subscribe to the values written to one channel
+    /// let output_channel = ChannelKey::global("output");
     /// let mut output_rx = ma.subscribe_to_event(move |envelope| {
-    ///     if let ModularAgentEvent::ExternalOutput(name, value) = envelope.event {
-    ///         if name == output_channel {
+    ///     if let ModularAgentEvent::ChannelUpdated { channel, value } = envelope.event {
+    ///         if channel == output_channel {
     ///             return Some(value);
     ///         }
     ///     }
@@ -2265,12 +2251,8 @@ impl ModularAgent {
         self.notify_observers(ModularAgentEvent::PatchSaved { patch_id, name });
     }
 
-    pub(crate) fn emit_external_output(&self, name: String, value: Value) {
-        // // ignore local variables
-        // if name.starts_with('%') {
-        //     return;
-        // }
-        self.notify_observers(ModularAgentEvent::ExternalOutput(name, value));
+    pub(crate) fn emit_channel_updated(&self, channel: ChannelKey, value: Value) {
+        self.notify_observers(ModularAgentEvent::ChannelUpdated { channel, value });
     }
 
     /// The single point where events are wrapped into envelopes, so every
@@ -2316,10 +2298,10 @@ pub struct EventEnvelope {
 /// use modular_agent_core::{ModularAgent, ModularAgentEvent};
 ///
 /// # fn example(ma: &ModularAgent) {
-/// // Subscribe to all external output events
+/// // Subscribe to every channel update
 /// let mut rx = ma.subscribe_to_event(|envelope| {
-///     if let ModularAgentEvent::ExternalOutput(name, value) = envelope.event {
-///         Some((name, value))
+///     if let ModularAgentEvent::ChannelUpdated { channel, value } = envelope.event {
+///         Some((channel, value))
 ///     } else {
 ///         None
 ///     }
@@ -2450,14 +2432,12 @@ pub enum ModularAgentEvent {
     #[cfg(feature = "file")]
     PatchSaved { patch_id: String, name: String },
 
-    /// A value was written to an external output channel.
+    /// A value was written to a channel, by [`ModularAgent::write_channel`]
+    /// or by an External Out / Local Out module.
     ///
-    /// This event is emitted when:
-    /// - [`ModularAgent::write_external_input`] is called and flows through the network
-    /// - An [`ExternalOutputModule`](crate::external_module::ExternalOutputModule) receives a value
-    ///
-    /// Fields: `(channel_name, value)`
-    ExternalOutput(String, Value),
+    /// Emitted for every scope: a host that only deals with the process-wide
+    /// channels checks `channel.scope`.
+    ChannelUpdated { channel: ChannelKey, value: Value },
 }
 
 /// The queue depth of one connection, as reported by
@@ -2473,7 +2453,12 @@ pub struct QueueDepth {
 }
 
 /// Applies a control message to a module. Returns `true` on a stop request.
-async fn apply_control(module: &SharedModule, module_id: &str, message: ModuleMessage) -> bool {
+async fn apply_control(
+    module: &SharedModule,
+    module_id: &str,
+    token: &CancellationToken,
+    message: ModuleMessage,
+) -> bool {
     match message {
         ModuleMessage::Config { key, value } => {
             module
@@ -2495,6 +2480,21 @@ async fn apply_control(module: &SharedModule, module_id: &str, message: ModuleMe
                 });
             false
         }
+        ModuleMessage::PatchStarted => {
+            // Raced against the token like process(): a patch_started()
+            // waiting on a full connection holds the module lock, which
+            // stop_module needs.
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => {}
+                r = async { module.lock().await.patch_started().await } => {
+                    r.unwrap_or_else(|e| {
+                        log::error!("Patch Started Error {}: {}", module_id, e);
+                    });
+                }
+            }
+            false
+        }
         ModuleMessage::Stop => true,
     }
 }
@@ -2505,9 +2505,10 @@ async fn drain_control(
     control: &mut mpsc::UnboundedReceiver<ModuleMessage>,
     module: &SharedModule,
     module_id: &str,
+    token: &CancellationToken,
 ) -> bool {
     while let Ok(message) = control.try_recv() {
-        if apply_control(module, module_id, message).await {
+        if apply_control(module, module_id, token, message).await {
             return true;
         }
     }

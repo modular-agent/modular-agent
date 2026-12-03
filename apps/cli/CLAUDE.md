@@ -52,7 +52,7 @@ Option tables and examples are in `README.md`.
 ## Logging
 
 - stderr only; stdout is `ma run`'s output channel. Default filter `warn,modular_agent::=info` (env_filter directives are target prefixes, so this excludes `modular_agent_core::*` and rmcp); `RUST_LOG` overrides.
-- `events.rs` converts core events: `modular_agent::events` for lifecycle/errors (info/error), `ExternalOutput` (debug), `ModuleIn` (trace); `modular_agent::patch` for Log node records at the node's level. Records carry `patch` (name, or id when unnamed) and `module` (id) as `log` key-values. The module→patch index is built from patch specs under the **patch** lock only — a Log node emits while holding its module lock, so locking modules would stall the log.
+- `events.rs` converts core events: `modular_agent::events` for lifecycle/errors (info/error), `ChannelUpdated` (debug; a patch's own channels carry `patch`), `ModuleIn` (trace); `modular_agent::patch` for Log node records at the node's level. Records carry `patch` (name, or id when unnamed) and `module` (id) as `log` key-values. The module→patch index is built from patch specs under the **patch** lock only — a Log node emits while holding its module lock, so locking modules would stall the log.
 - `--log-format json` (`logging.rs`): one object per line, `timestamp` / `severity` (`WARNING`, not `WARN`, for Cloud Logging; Trace → `DEBUG`) / `message` / `target`, then key-values flattened. Written field by field because `serde_json::Map` sorts keys and enabling `preserve_order` would change map ordering workspace-wide.
 
 ## Module Selection (ma-config)

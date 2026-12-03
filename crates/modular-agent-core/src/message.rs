@@ -48,40 +48,6 @@ pub(crate) fn try_module_out(
     }
 }
 
-/// Writes a value to a named channel.
-///
-/// This function:
-/// 1. Stores the value in the external values map for later retrieval
-/// 2. Finds all external input modules registered for this name
-/// 3. Delivers the value through their connections to target modules
-/// 4. Emits the value as an external output event
-pub(crate) async fn channel_write(
-    ma: &ModularAgent,
-    name: String,
-    ctx: ModuleContext,
-    value: Value,
-) {
-    {
-        let mut external_values = ma.external_values.lock();
-        external_values.insert(name.clone(), value.clone());
-    }
-    let input_nodes;
-    {
-        let env_input_nodes = ma.external_input_modules.lock();
-        input_nodes = env_input_nodes.get(&name).cloned();
-    }
-    if let Some(input_nodes) = input_nodes {
-        for node in input_nodes {
-            // Perhaps we could process this by send_message_to ExternalInputModule
-
-            let targets = ma.connection_targets(&node, None);
-            deliver(ma, &node, targets, ctx.clone(), value.clone()).await;
-        }
-    }
-
-    ma.emit_external_output(name, value);
-}
-
 async fn deliver(
     ma: &ModularAgent,
     source: &str,

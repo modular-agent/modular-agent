@@ -62,7 +62,7 @@ async fn shutdown_stops_running_patches_and_ends_subscribers() {
 
     let mut events = ma.subscribe();
     let mut ext_out_rx = ma.subscribe_to_event(|envelope| match envelope.event {
-        ModularAgentEvent::ExternalOutput(name, value) => Some((name, value)),
+        ModularAgentEvent::ChannelUpdated { channel, value } => Some((channel, value)),
         _ => None,
     });
 

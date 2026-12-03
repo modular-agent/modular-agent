@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use modular_agent_core::{
-    ConnectionSpec, ModuleConfigs, ModuleConfigsMap, ModuleDefinition, ModuleDefinitions,
-    ModuleSpec, ModuleStatus, PatchSpec, Value,
+    ChannelKey, ConnectionSpec, ModuleConfigs, ModuleConfigsMap, ModuleContext, ModuleDefinition,
+    ModuleDefinitions, ModuleSpec, ModuleStatus, PatchSpec, Value,
 };
 use serde_json::Value as JsonValue;
 use tauri::{AppHandle, Runtime};
@@ -264,16 +264,16 @@ pub fn set_global_configs_map<R: Runtime>(app: AppHandle<R>, configs: ModuleConf
     app.ma().set_global_configs_map(configs)
 }
 
-// external input commands
+// channel commands
 
+/// Writes a string to the process-wide channel `name`.
 #[tauri::command]
-pub async fn write_external_input<R: Runtime>(
-    app: AppHandle<R>,
-    name: String,
-    message: String,
-) -> Result<()> {
+pub async fn write_channel<R: Runtime>(app: AppHandle<R>, name: String, message: String) {
     app.ma()
-        .write_external_input(name, Value::string(message))
-        .await
-        .map_err(Into::into)
+        .write_channel(
+            &ChannelKey::global(name),
+            ModuleContext::new(),
+            Value::string(message),
+        )
+        .await;
 }
