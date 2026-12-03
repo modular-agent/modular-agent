@@ -189,6 +189,19 @@ async fn added_modules_get_node_ids() {
     assert_eq!(spec.node_id, added.node_id);
     assert!(!spec.extensions.contains_key("node_id"));
 
+    // Nor the runtime id; the rest of the update still applies.
+    ma.update_module_spec(
+        &restored[0].id,
+        &serde_json::json!({ "id": "other", "x": 1 }),
+    )
+    .await
+    .unwrap();
+    let spec = ma.get_module_spec(&restored[0].id).await.unwrap();
+    assert_eq!(spec.id, restored[0].id);
+    assert_eq!(spec.extensions.get("x"), Some(&serde_json::json!(1)));
+    assert!(!spec.extensions.contains_key("id"));
+    assert!(ma.get_module_spec("other").await.is_none());
+
     ma.quit();
 }
 

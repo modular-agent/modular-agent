@@ -166,10 +166,11 @@ pub struct ModuleSpec {
 impl ModuleSpec {
     /// Updates this module spec from a JSON value.
     ///
-    /// Known fields (id, def_name, inputs, outputs, configs, disabled, shared)
-    /// are parsed and applied. `configs` is merged key by key into the current
-    /// values; the other fields are replaced. `node_id` cannot be changed and
-    /// is ignored. Unknown fields are stored in the extensions map.
+    /// Known fields (def_name, inputs, outputs, configs, disabled, shared) are
+    /// parsed and applied. `configs` is merged key by key into the current
+    /// values; the other fields are replaced. `id` and `node_id` cannot be
+    /// changed and are ignored. Unknown fields are stored in the extensions
+    /// map.
     pub fn update(&mut self, value: &JsonValue) -> Result<()> {
         let update_map = value
             .as_object()
@@ -177,15 +178,12 @@ impl ModuleSpec {
 
         for (k, v) in update_map {
             match k.as_str() {
-                "id" => {
-                    if let Some(id_str) = v.as_str() {
-                        self.id = id_str.to_string();
-                    }
-                }
-                "node_id" => {
-                    // Fixed for the life of the node. Named here so it does
-                    // not fall through to the extensions, where it would be
-                    // serialized as a second `node_id` key.
+                "id" | "node_id" => {
+                    // Fixed for the life of the node: the runtime id is the
+                    // key of every runtime map, and connections refer to it.
+                    // Named here so they do not fall through to the
+                    // extensions, where each would be serialized as a second
+                    // key of the same name.
                 }
                 "def_name" => {
                     if let Some(def_name_str) = v.as_str() {
