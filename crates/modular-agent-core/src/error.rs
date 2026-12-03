@@ -64,6 +64,10 @@ pub enum Error {
     #[error("Module {0} not found")]
     ModuleNotFound(String),
 
+    /// A connection names a module that is not in the patch it is added to.
+    #[error("Module {0} is not in the patch")]
+    ModuleNotInPatch(String),
+
     /// Source module in a connection was not found.
     #[error("Source module {0} not found")]
     SourceModuleNotFound(String),

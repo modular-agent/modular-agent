@@ -470,11 +470,23 @@ impl ModularAgent {
     }
 
     fn add_patch_raw(&self, spec: PatchSpec, name: Option<String>) -> Result<String> {
-        let mut patch = Patch::new(spec);
+        let (mut patch, dropped) = Patch::from_spec(spec);
         if let Some(name) = &name {
             patch.set_name(name.clone());
         }
         let id = patch.id().to_string();
+
+        for (connection, missing) in &dropped {
+            log::warn!(
+                "Patch {}: dropped connection {}.{} -> {}.{}: no module \"{}\"",
+                name.as_deref().unwrap_or(&id),
+                connection.source,
+                connection.source_handle,
+                connection.target,
+                connection.target_handle,
+                missing
+            );
+        }
 
         // Reserve the name first so a duplicate fails before any modules are
         // created; the reservation is rolled back if a later step fails.
@@ -1066,7 +1078,20 @@ impl ModularAgent {
         Ok(())
     }
 
+    /// Registers a connection of `patch` for delivery.
+    ///
+    /// Every connection is registered here, so this is where a connection is
+    /// held to its own patch: both ends must be modules of `patch`. Module
+    /// ids are unique in the process, not per patch, and without the check a
+    /// caller holding a `ModularAgent` (a module, an MCP client) could read
+    /// from or feed a module of another patch.
     fn add_connection_internal(&self, connection: ConnectionSpec, patch: &PatchSpec) -> Result<()> {
+        for end in [&connection.source, &connection.target] {
+            if !patch.modules.iter().any(|module| &module.id == end) {
+                return Err(Error::ModuleNotInPatch(end.clone()));
+            }
+        }
+
         let (policy, capacity) = self.edge_settings(&connection, patch);
 
         let mut connections = self.connections.lock();
@@ -1167,6 +1192,9 @@ impl ModularAgent {
     /// The ids of the given modules and connections are changed to new unique ids.
     /// A module keeps its node id when the patch has no module with that id
     /// (re-adding a removed module) and gets a new one otherwise (pasting a copy).
+    /// A connection may also end at a module already in the patch, named by its
+    /// current id; any other id fails with [`Error::ModuleNotInPatch`] before
+    /// anything is added.
     /// The modules are not started automatically, even if the patch is running.
     pub async fn add_modules_and_connections(
         &self,
@@ -1179,7 +1207,17 @@ impl ModularAgent {
             .ok_or_else(|| Error::PatchNotFound(patch_id.to_string()))?;
         let mut patch = patch.lock().await;
 
-        let (modules, connections) = update_ids(modules, connections, &mut patch.node_ids());
+        let existing = patch
+            .spec()
+            .modules
+            .iter()
+            .map(|module| module.id.clone())
+            .collect();
+        let (modules, connections, unresolved) =
+            update_ids(modules, connections, &mut patch.node_ids(), &existing);
+        if let Some((_, missing)) = unresolved.into_iter().next() {
+            return Err(Error::ModuleNotInPatch(missing));
+        }
 
         // Track progress so a mid-batch failure can be rolled back: a
         // partial batch must not leave modules in the spec (or the runtime
