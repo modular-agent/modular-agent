@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
+use crate::instance::InstanceKey;
 use crate::value::Value;
 
 /// Event-scoped context that identifies a single flow across modules and carries auxiliary metadata.
@@ -44,6 +45,12 @@ pub struct ModuleContext {
     /// Set by [`with_wind_down()`](Self::with_wind_down); never serialized.
     #[serde(skip)]
     wind_down: bool,
+
+    /// The instance of a patch this flow belongs to. A dedicated field
+    /// rather than a variable: core reads it on delivery, and a module must
+    /// not be able to overwrite it as it can a variable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<InstanceKey>,
 }
 
 /// Frame type for map operations.
@@ -64,6 +71,7 @@ impl ModuleContext {
             frames: None,
             cancel: None,
             wind_down: false,
+            key: None,
         }
     }
 
@@ -93,6 +101,7 @@ impl ModuleContext {
             frames: self.frames.clone(),
             cancel: self.cancel.clone(),
             wind_down: self.wind_down,
+            key: self.key.clone(),
         }
     }
 
@@ -116,6 +125,7 @@ impl ModuleContext {
             frames: self.frames.clone(),
             cancel: Some(token.into()),
             wind_down: self.wind_down,
+            key: self.key.clone(),
         }
     }
 
@@ -145,6 +155,22 @@ impl ModuleContext {
     /// [`with_wind_down()`](Self::with_wind_down).
     pub fn is_wind_down(&self) -> bool {
         self.wind_down
+    }
+
+    // Instance key
+
+    /// Returns the key that says which instance of a patch this flow
+    /// belongs to, if it has one.
+    pub fn key(&self) -> Option<&InstanceKey> {
+        self.key.as_ref()
+    }
+
+    /// Returns a new context carrying `key` in place of the one it had.
+    pub(crate) fn with_key(&self, key: InstanceKey) -> Self {
+        Self {
+            key: Some(key),
+            ..self.clone()
+        }
     }
 }
 
@@ -218,6 +244,7 @@ impl ModuleContext {
             frames: Some(frames),
             cancel: self.cancel.clone(),
             wind_down: self.wind_down,
+            key: self.key.clone(),
         }
     }
 
@@ -319,6 +346,7 @@ impl ModuleContext {
                     frames: new_frames,
                     cancel: self.cancel.clone(),
                     wind_down: self.wind_down,
+                    key: self.key.clone(),
                 },
             );
         }

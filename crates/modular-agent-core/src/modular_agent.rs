@@ -19,6 +19,7 @@ use crate::definition::{ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 use crate::edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, EdgeQueue, Inlet};
 use crate::error::{Error, Result};
 use crate::id::{assign_node_id, new_id, update_ids};
+use crate::instance::{InstanceId, Instances};
 use crate::message;
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
 use crate::patch::{Patch, PatchInfo};
@@ -165,6 +166,10 @@ pub struct ModularAgent {
     // context id -> cancellation token (weak: dies with the flow's contexts)
     pub(crate) context_tokens: Arc<Mutex<FnvIndexMap<usize, Weak<CancellationToken>>>>,
 
+    /// The instances of the patches, and what delivery needs to know about
+    /// every module without locking it.
+    pub(crate) instances: Arc<Instances>,
+
     // capacity of a connection that sets none and whose target port declares none
     pub(crate) edge_capacity: Arc<AtomicUsize>,
 
@@ -217,6 +222,7 @@ impl ModularAgent {
             module_tokens: Default::default(),
             module_statuses: Default::default(),
             context_tokens: Default::default(),
+            instances: Default::default(),
             edge_capacity: Arc::new(AtomicUsize::new(DEFAULT_EDGE_CAPACITY)),
             stall_threshold: Arc::new(AtomicU64::new(DEFAULT_STALL_THRESHOLD.as_millis() as u64)),
             depth_sampler: Default::default(),
@@ -500,7 +506,7 @@ impl ModularAgent {
 
         // add modules
         for module in &patch.spec().modules {
-            if let Err(e) = self.add_module_internal(id.clone(), module.clone()) {
+            if let Err(e) = self.add_module_internal(id.clone(), module.clone(), None) {
                 log::error!("Failed to add_module {}: {}", module.id, e);
             }
         }
@@ -622,6 +628,7 @@ impl ModularAgent {
         self.patch_names.lock().retain(|_, v| v != id);
         self.remove_patch_token(id);
         self.remove_patch_channels(id);
+        self.forget_patch_instances(id);
 
         self.emit_patch_removed(id.to_string(), name);
 
@@ -1011,7 +1018,7 @@ impl ModularAgent {
         assign_node_id(&mut spec, &mut patch.node_ids());
         // Register the constructed spec: new() may have generated dynamic
         // configs/ports via update_spec, and the patch must reflect them.
-        let constructed = self.add_module_internal(patch_id.clone(), spec)?;
+        let constructed = self.add_module_internal(patch_id.clone(), spec, None)?;
         patch.add_module(constructed);
         drop(patch);
 
@@ -1020,7 +1027,15 @@ impl ModularAgent {
         Ok(id)
     }
 
-    fn add_module_internal(&self, patch_id: String, spec: ModuleSpec) -> Result<ModuleSpec> {
+    /// Builds a module of `patch_id` from `spec` and registers it: as a
+    /// module of the patch's primary instance, or as a copy made for
+    /// `instance`.
+    pub(crate) fn add_module_internal(
+        &self,
+        patch_id: String,
+        spec: ModuleSpec,
+        instance: Option<&InstanceId>,
+    ) -> Result<ModuleSpec> {
         let mut modules = self.modules.lock();
         if modules.contains_key(&spec.id) {
             return Err(Error::ModuleAlreadyExists(spec.id.to_string()));
@@ -1029,8 +1044,12 @@ impl ModularAgent {
         // base(): the module keeps this handle for its lifetime, so runtime
         // events it emits later must not inherit the creator's origin tag.
         let mut module = module_new(self.base(), spec_id.clone(), spec)?;
-        module.set_patch_id(patch_id);
+        if let Some(instance) = instance {
+            module.set_instance(instance.clone());
+        }
         let constructed = module.spec().clone();
+        self.record_module(&patch_id, &constructed, instance);
+        module.set_patch_id(patch_id);
         modules.insert(spec_id, Arc::new(AsyncMutex::new(module)));
         Ok(constructed)
     }
@@ -1145,10 +1164,17 @@ impl ModularAgent {
     /// Removes a connection's queue from its target's inlet. An inlet left
     /// with no queue and no running module (a target whose definition is not
     /// registered never starts) is dropped with it.
+    ///
+    /// A queue into a shared module is fed by the copies instances have of
+    /// the connection too, and stays until the last of them is removed: an
+    /// instance keeps the connections it was made with.
     fn detach_edge(&self, target: &ConnectionTarget) {
         let Some(edge) = &target.edge else {
             return;
         };
+        if !edge.remove_feeder() {
+            return;
+        }
         let mut inlets = self.inlets.lock();
         if let Some(inlet) = inlets.get(&target.target) {
             inlet.detach(edge);
@@ -1231,7 +1257,7 @@ impl ModularAgent {
         // new()) so the patch and the caller both see the real state.
         let mut constructed_modules = Vec::with_capacity(modules.len());
         for module in &modules {
-            match self.add_module_internal(patch_id.to_string(), module.clone()) {
+            match self.add_module_internal(patch_id.to_string(), module.clone(), None) {
                 Ok(constructed) => {
                     patch.add_module(constructed.clone());
                     constructed_modules.push(constructed);
@@ -1267,6 +1293,7 @@ impl ModularAgent {
             for module in modules.iter().take(added_modules) {
                 patch.remove_module(&module.id);
                 modules_map.swap_remove(&module.id);
+                self.forget_module(&module.id);
             }
             return Err(e);
         }
@@ -1280,10 +1307,16 @@ impl ModularAgent {
     /// Remove a module from the specified patch, along with its connections.
     ///
     /// If the module is running, it will be stopped first.
+    ///
+    /// A copy made for an instance is not a module of the patch and cannot
+    /// be removed: it goes when its instance is released.
     pub async fn remove_module(&self, patch_id: &str, module_id: &str) -> Result<()> {
         let patch = self
             .get_patch(patch_id)
             .ok_or_else(|| Error::PatchNotFound(patch_id.to_string()))?;
+        if self.is_instance_copy(module_id) {
+            return Err(Error::ModuleNotInPatch(module_id.to_string()));
+        }
 
         // Tear down the runtime instance before touching the spec so a
         // failure leaves the spec unchanged and no spec change ever goes
@@ -1315,7 +1348,7 @@ impl ModularAgent {
         Ok(())
     }
 
-    async fn remove_module_internal(&self, module_id: &str) -> Result<()> {
+    pub(crate) async fn remove_module_internal(&self, module_id: &str) -> Result<()> {
         self.stop_module(module_id).await?;
 
         // remove from connections
@@ -1346,6 +1379,7 @@ impl ModularAgent {
             modules.swap_remove(module_id);
         }
         self.module_statuses.lock().swap_remove(module_id);
+        self.forget_module(module_id);
 
         Ok(())
     }
@@ -2204,6 +2238,7 @@ impl ModularAgent {
                 }
             }
         }
+        depths.extend(self.boundary_depth_changes());
         if !depths.is_empty() {
             self.notify_observers(ModularAgentEvent::QueueDepths(depths));
         }
@@ -2214,6 +2249,9 @@ impl ModularAgent {
     }
 
     pub(crate) fn emit_patch_structure_changed(&self, patch_id: String) {
+        // Every change to a patch's structure is announced here, so this is
+        // where the instances made before it become stale.
+        self.bump_patch_revision(&patch_id);
         self.notify_observers(ModularAgentEvent::PatchStructureChanged { patch_id });
     }
 

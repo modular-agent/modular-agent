@@ -70,6 +70,9 @@ pub(crate) struct EdgeQueue {
     wake: Arc<Notify>,
     /// Depth at the last `depth_change` call.
     reported_depth: AtomicUsize,
+    /// Number of connections that feed the queue: the one it was made for,
+    /// and the copy each instance has of it when the target is shared.
+    feeders: AtomicUsize,
 }
 
 impl EdgeQueue {
@@ -86,11 +89,27 @@ impl EdgeQueue {
             space: Notify::new(),
             wake,
             reported_depth: AtomicUsize::new(0),
+            feeders: AtomicUsize::new(1),
         }
+    }
+
+    /// Counts one more connection feeding the queue.
+    pub(crate) fn add_feeder(&self) {
+        self.feeders.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts one connection less. Returns whether none is left, which is
+    /// when the queue is to be detached.
+    pub(crate) fn remove_feeder(&self) -> bool {
+        self.feeders.fetch_sub(1, Ordering::Relaxed) == 1
     }
 
     pub(crate) fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    pub(crate) fn policy(&self) -> EdgePolicy {
+        self.policy
     }
 
     /// Returns the current depth if it differs from the one returned last.

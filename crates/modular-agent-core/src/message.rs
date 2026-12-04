@@ -1,4 +1,6 @@
 use crate::context::ModuleContext;
+use crate::edge::Pushed;
+use crate::instance::Route;
 use crate::modular_agent::{ConnectionTarget, ModularAgent};
 use crate::value::Value;
 
@@ -16,11 +18,31 @@ pub(crate) async fn module_out(
     value: Value,
 ) {
     let targets = ma.connection_targets(source, Some(port));
+    let (ctx, targets) = match ma.route(source, &ctx, &targets, true) {
+        Route::Create(key) => {
+            ma.ensure_instance(&key).await;
+            apply(ma.route(source, &ctx, &targets, false), ctx, targets)
+        }
+        route => apply(route, ctx, targets),
+    };
     deliver(ma, source, targets, ctx, value).await;
 }
 
+fn apply(
+    route: Route,
+    ctx: ModuleContext,
+    targets: Vec<ConnectionTarget>,
+) -> (ModuleContext, Vec<ConnectionTarget>) {
+    match route {
+        Route::Direct | Route::Create(_) => (ctx, targets),
+        Route::Stamp(key) => (ctx.with_key(key), targets),
+        Route::Targets(targets) => (ctx, targets),
+    }
+}
+
 /// Delivers a module's output without waiting: a full `wait` connection
-/// does not get the value.
+/// does not get the value, and neither does an instance that would have to
+/// be made first.
 pub(crate) fn try_module_out(
     ma: &ModularAgent,
     source: &str,
@@ -28,7 +50,9 @@ pub(crate) fn try_module_out(
     port: &str,
     value: Value,
 ) {
-    for target in ma.connection_targets(source, Some(port)) {
+    let targets = ma.connection_targets(source, Some(port));
+    let (ctx, targets) = apply(ma.route(source, &ctx, &targets, false), ctx, targets);
+    for target in targets {
         let Some(edge) = &target.edge else {
             ma.try_module_config_input(&target.target, &target.target_handle, value.clone())
                 .unwrap_or_else(|e| {
@@ -36,14 +60,16 @@ pub(crate) fn try_module_out(
                 });
             continue;
         };
-        if edge.try_push(ctx.clone(), value.clone()).is_err() {
-            log::warn!(
+        match edge.try_push(ctx.clone(), value.clone()) {
+            Ok(Pushed::Closed) => ma.note_closed(source, &target),
+            Ok(_) => {}
+            Err(_) => log::warn!(
                 "Dropped a value on {}:{} -> {}:{}: the queue is full",
                 source,
                 target.source_handle,
                 target.target,
                 target.target_handle
-            );
+            ),
         }
     }
 }
@@ -67,8 +93,10 @@ async fn deliver(
                 });
             continue;
         };
-        if let Err((ctx, value)) = edge.try_push(ctx.clone(), value.clone()) {
-            full.push((target, ctx, value));
+        match edge.try_push(ctx.clone(), value.clone()) {
+            Ok(Pushed::Closed) => ma.note_closed(source, &target),
+            Ok(_) => {}
+            Err((ctx, value)) => full.push((target, ctx, value)),
         }
     }
 
@@ -77,16 +105,20 @@ async fn deliver(
         let Some(edge) = &target.edge else {
             continue;
         };
-        edge.push(ctx, value, stall_after, || {
-            log::warn!(
-                "Delivery stalled on {}:{} -> {}:{}",
-                source,
-                target.source_handle,
-                target.target,
-                target.target_handle
-            );
-            ma.emit_delivery_stalled(source, &target);
-        })
-        .await;
+        let pushed = edge
+            .push(ctx, value, stall_after, || {
+                log::warn!(
+                    "Delivery stalled on {}:{} -> {}:{}",
+                    source,
+                    target.source_handle,
+                    target.target,
+                    target.target_handle
+                );
+                ma.emit_delivery_stalled(source, &target);
+            })
+            .await;
+        if pushed == Pushed::Closed {
+            ma.note_closed(source, &target);
+        }
     }
 }

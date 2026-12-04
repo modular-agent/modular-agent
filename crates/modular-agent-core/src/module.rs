@@ -8,6 +8,7 @@ use serde_json::Value as JsonValue;
 use crate::config::ModuleConfigs;
 use crate::context::ModuleContext;
 use crate::error::{Error, Result};
+use crate::instance::{InstanceId, InstanceKey};
 use crate::modular_agent::ModularAgent;
 use crate::runtime::runtime;
 use crate::spec::ModuleSpec;
@@ -123,6 +124,27 @@ pub trait Module: Send + Sync + 'static {
     /// Sets the patch ID.
     fn set_patch_id(&mut self, patch_id: String);
 
+    /// Returns the instance of the patch this module is a copy for. `None`
+    /// for a module of the primary instance and for a shared module.
+    fn instance(&self) -> Option<&InstanceId>;
+
+    /// Sets the instance this module is a copy for.
+    fn set_instance(&mut self, instance: InstanceId);
+
+    /// Returns `ctx` carrying the key `value` of this module's patch.
+    ///
+    /// Where a connection leads from a shared module to a per-instance one,
+    /// a value sent with the returned context goes to the instance `value`
+    /// names, which is made if the patch does not have it yet: every flow
+    /// keyed with the same value runs in the same copy of the patch's
+    /// per-instance modules. The key replaces the one `ctx` had.
+    ///
+    /// Call it from a shared module. The key is not read on a connection
+    /// between two per-instance modules.
+    fn keyed(&self, ctx: &ModuleContext, value: String) -> ModuleContext {
+        ctx.with_key(InstanceKey::persistent(self.patch_id(), value))
+    }
+
     /// Starts the module.
     ///
     /// Called when the workflow starts. Use for initialization and initial output.
@@ -177,6 +199,9 @@ pub struct ModuleData {
     /// Empty string when the module does not belong to any patch.
     pub patch_id: String,
 
+    /// The instance of the patch the module is a copy for, if it is one.
+    pub instance: Option<InstanceId>,
+
     /// The current lifecycle status of the module.
     pub status: ModuleStatus,
 }
@@ -197,6 +222,7 @@ impl ModuleData {
             id,
             spec,
             patch_id: String::new(),
+            instance: None,
             status: ModuleStatus::Init,
         }
     }
@@ -311,6 +337,16 @@ fn set_status<T: AsModule>(module: &mut T, status: ModuleStatus) {
         .emit_module_status_changed(module.id().to_string(), status);
 }
 
+/// Tells core what the module's spec is now. Every function that edits the
+/// spec ends here, whether the edit succeeded or not (a failed one may have
+/// been merged in part): instances are copied from what core has on record,
+/// since the module itself is locked for as long as it processes a value.
+fn record_spec<T: AsModule>(module: &T) {
+    module
+        .ma()
+        .record_module_spec(module.id(), &module.data().spec);
+}
+
 #[async_trait]
 impl<T: AsModule> Module for T {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
@@ -332,17 +368,21 @@ impl<T: AsModule> Module for T {
     }
 
     fn update_spec(&mut self, value: &JsonValue) -> Result<()> {
-        self.mut_data().spec.update(value)?;
-        // A config patch must reach the module the same way `set_configs`
-        // delivers one: modules that derive ports or further configs from
-        // their config values only rebuild them in `configs_changed`.
-        if value
-            .as_object()
-            .is_some_and(|map| map.contains_key("configs"))
-        {
-            self.configs_changed()?;
-        }
-        Ok(())
+        let updated = self.mut_data().spec.update(value).and_then(|()| {
+            // A config patch must reach the module the same way
+            // `set_configs` delivers one: modules that derive ports or
+            // further configs from their config values only rebuild them in
+            // `configs_changed`.
+            if value
+                .as_object()
+                .is_some_and(|map| map.contains_key("configs"))
+            {
+                self.configs_changed()?;
+            }
+            Ok(())
+        });
+        record_spec(self);
+        updated
     }
 
     fn status(&self) -> &ModuleStatus {
@@ -360,7 +400,9 @@ impl<T: AsModule> Module for T {
     fn set_config(&mut self, key: String, value: Value) -> Result<()> {
         if let Some(configs) = &mut self.mut_data().spec.configs {
             configs.set(key, value);
-            self.configs_changed()?;
+            let changed = self.configs_changed();
+            record_spec(self);
+            changed?;
         }
         Ok(())
     }
@@ -379,7 +421,9 @@ impl<T: AsModule> Module for T {
             }
             None => data.spec.configs = Some(configs),
         }
-        self.configs_changed()
+        let changed = self.configs_changed();
+        record_spec(self);
+        changed
     }
 
     fn patch_id(&self) -> &str {
@@ -388,6 +432,14 @@ impl<T: AsModule> Module for T {
 
     fn set_patch_id(&mut self, patch_id: String) {
         self.mut_data().patch_id = patch_id;
+    }
+
+    fn instance(&self) -> Option<&InstanceId> {
+        self.data().instance.as_ref()
+    }
+
+    fn set_instance(&mut self, instance: InstanceId) {
+        self.mut_data().instance = Some(instance);
     }
 
     async fn start(&mut self) -> Result<()> {

@@ -96,6 +96,15 @@ pub enum Error {
     #[error("Patch {0} not found")]
     PatchNotFound(String),
 
+    /// The patch is not running, so no instance of it can be made.
+    #[error("Patch {0} is not running")]
+    PatchNotRunning(String),
+
+    /// The patch already has as many instances as it can have
+    /// ([`ModularAgent::set_max_instances`](crate::ModularAgent::set_max_instances)).
+    #[error("The patch already has {0} instances")]
+    TooManyInstances(usize),
+
     /// A patch with this name already exists.
     #[error("Patch name \"{0}\" already exists")]
     PatchNameExists(String),
