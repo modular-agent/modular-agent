@@ -39,7 +39,7 @@ cargo test -p modular-agent-core --features test-utils --test stress_test
    - `ModuleData::new()` auto-strips `_`-prefixed keys after `AsModule::new()` has had a chance to read them.
    - `///` doc comments on the struct are extracted as `ModuleDefinition::description` (explicit `description = "..."` takes priority).
 
-   - `sharing` (`Sharing::PerInstance` / `Shared` / `AlwaysShared`, macro flags `shared` / `always_shared`) says whether nodes of the type are shared between the instances of a patch; `ModuleSpec::shared` overrides it per node except for `AlwaysShared`, and `Sharing::resolve` gives the effective value. Nothing reads it yet — patches run as one instance.
+   - `sharing` (`Sharing::PerInstance` / `Shared` / `AlwaysShared`, macro flags `shared` / `always_shared`) says whether nodes of the type are shared between the instances of a patch; `ModuleSpec::shared` overrides it per node except for `AlwaysShared`, and `Sharing::resolve` gives the effective value. It decides which modules an instance copies; see Instances below.
 
 6. **Patches** (`patch.rs`, `spec.rs`): Collections of modules and their connections defined in JSON format.
    - A module has a runtime id (`ModuleSpec::id` in a loaded patch: process-unique, reassigned on every load, the key of every runtime map and event) and a node id (`node_id`: fixed for the life of the node, unique within the patch). A patch file stores the node id as `id` and its connections refer to it; `Patch::new` adopts the file's `id` as the node id, and `PatchSpec::to_json` — the one place both hosts serialize a patch for disk — converts back. New node ids are 16 hex digits from `id::new_node_id`; `id::update_ids` keeps a node id that is free in the target patch and replaces one that is taken, so a paste gets a new id and an undone delete keeps its own. `validate_patch_name` (`patch.rs`) is the one rule for patch names used as paths; the MCP server, the workspace and the desktop app all call it.
@@ -87,7 +87,8 @@ leaving the port (`message.rs`), in the emitting module's own task.
   and is processed to the end of the graph; the LLM modules mark the final message of an
   aborted stream and `RunToolCalls` marks the results that answer pending tool calls.
 - **Channels** (`channel.rs`): a `ChannelKey` is a name within a `ChannelScope` — `Global`
-  (External In / Out, and what a host reads and writes) or `Patch(id)` (Local In / Out).
+  (External In / Out, and what a host reads and writes), `Patch(id)` (Local In / Out) or
+  `Instance { patch_id, instance }` (a Local In / Out copied for an instance).
   The scope is part of the key, so no name crosses it. `write_channel` keeps the value as
   the channel's current one (`get_channel_value`), puts it into the queue of every
   subscription — in the caller's task, waiting while one is full — and emits
@@ -104,6 +105,55 @@ leaving the port (`message.rs`), in the emitting module's own task.
 - `StreamEvent` (`stream.rs`) is the value form of a stream that ends: `item` / `done` /
   `error`. Type and conversions only; no module emits it yet.
 
+## Instances
+
+A patch runs as its **primary instance** — the modules of its spec, which is what the
+editor shows and edits — plus any number of further instances (`instance.rs`). An
+instance is a copy of the patch's per-instance modules under runtime ids of their own;
+a shared module (`Sharing`) exists once and serves every instance. A patch nothing keys
+has only its primary instance and runs as before.
+
+- **Key**: a context carries at most one `InstanceKey` (`ctx.key()`), in a field of its
+  own. It belongs to one patch; in any other patch the flow counts as unkeyed. An
+  instance is identified within its patch by `InstanceId { lifetime, value }`.
+  - `Persistent`: named by a value (`Module::keyed(&ctx, value)`, called from a shared
+    module). The instance is made when the first value for it arrives and lasts until
+    the patch stops. One per conversation, file, device.
+  - `Scoped`: `ModularAgent::create_scoped_instance(patch_id)` makes the instance at once
+    and returns a `ScopedInstance`; `enter(&ctx)` gives the context to send values with.
+    The key counts its holders (the handle and every context of a flow in the instance),
+    and the instance is released when the last is gone — or `set_instance_release_timeout`
+    (30 s) after the handle was dropped, since a module that keeps contexts never lets go.
+    One per call, request, item. A value arriving for a released instance is discarded:
+    only the issuer makes a scoped instance.
+- **Where the key is read**: only on a connection from a shared module to a per-instance
+  one (`ModularAgent::route`, called from `message.rs`). No key, or another patch's: the
+  primary instance. Otherwise the instance the key names; its queue for that connection
+  is made on first use. The other directions need no key: an instance's connections lead
+  to its own copies, and one into a shared module joins the queue of the connection it
+  was copied from (`EdgeQueue` counts its feeders, and is detached with the last).
+  `config:` connections carry no context, so one from a shared module reaches the
+  primary instance only. A flow a copy starts itself gets its instance's key on the way
+  out.
+- **Edits** go to the primary instance. An instance keeps the modules, configs and
+  connections it was made with; the next one made copies the patch as it is then. Where
+  the two disagree — a value for a node the instance lacks, or for a shared module the
+  patch no longer has — the value is discarded with one warning per instance and target.
+  `InstanceInfo::stale` says the patch's structure changed since (config edits do not
+  count).
+- **What instances are copied from**: `Instances` keeps, per module, its node id, whether
+  it is shared and — for the per-instance modules of a primary instance — its spec. The
+  module reports every spec edit itself (`record_spec` in `module.rs`), because the
+  module is locked for as long as it processes a value and making an instance must not
+  wait for that.
+- **Limits and lifetime**: `set_max_instances` (256 per patch; beyond it a value for a
+  new persistent instance is discarded and `create_scoped_instance` fails). Stopping a
+  patch releases its instances; a release stops and removes the copies and drops the
+  instance's channels. `try_output` never makes an instance.
+- **Hosts**: `get_patch_instances(patch_id)` lists the instances with node id → module
+  id. Events of a copy carry the copy's module id, which is in no patch spec.
+  `QueueDepths` includes the queues into instances.
+
 ## Built-in Channel Modules
 
 External modules use the process-wide channels, where a host talks to a patch:
@@ -111,7 +161,8 @@ External modules use the process-wide channels, where a host talks to a patch:
 - **ExternalChannelInModule** (`ExtIn->`): Subscribes to the channel named by its `name` config and outputs what is written to it.
 - **ExternalChannelOutModule** (`->ExtOut`): Writes what it receives to the channel named by its `name` config.
 
-Local modules do the same on the channels of their own patch:
+Local modules do the same on the channels of their own patch — or, as copies made for
+an instance, on channels only that instance has:
 
 - **LocalChannelInModule** (`LocalIn->`)
 - **LocalChannelOutModule** (`->LocalOut`)
@@ -165,6 +216,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `modular_agent.rs` | Core orchestrator, module loop, ModularAgentEvent handling |
 | `edge.rs` | `EdgeQueue` (one connection's bounded queue) and `Inlet` (a module's incoming queues), `EdgePolicy` |
 | `message.rs` | Delivery of module outputs into the connection queues |
+| `instance.rs` | `InstanceKey`, the instances of a patch (copying, release), and routing by key where a shared module feeds a per-instance one |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
 | `channel_module.rs` | ExternalChannelInModule, ExternalChannelOutModule, LocalChannelInModule, LocalChannelOutModule: the modules that read and write channels |
 | `value.rs` | Value type system and serialization |

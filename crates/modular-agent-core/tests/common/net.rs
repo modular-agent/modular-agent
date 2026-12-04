@@ -20,7 +20,22 @@ impl Net {
     }
 
     pub async fn module(&self, def_name: &str, configs: &[(&str, Value)]) -> String {
+        self.module_with(def_name, configs, None).await
+    }
+
+    /// A module set to be shared by every instance of the patch.
+    pub async fn shared(&self, def_name: &str, configs: &[(&str, Value)]) -> String {
+        self.module_with(def_name, configs, Some(true)).await
+    }
+
+    async fn module_with(
+        &self,
+        def_name: &str,
+        configs: &[(&str, Value)],
+        shared: Option<bool>,
+    ) -> String {
         let mut spec = self.ma.new_module_spec(def_name).unwrap();
+        spec.shared = shared;
         let mut module_configs = spec.configs.take().unwrap_or_default();
         for (key, value) in configs {
             module_configs.set(key.to_string(), value.clone());

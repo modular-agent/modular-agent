@@ -50,6 +50,7 @@ mod edge;
 mod env;
 mod error;
 mod id;
+mod instance;
 mod message;
 mod modular_agent;
 mod module;
@@ -116,6 +117,7 @@ pub use definition::{
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
+pub use instance::{InstanceId, InstanceInfo, InstanceKey, InstanceLifetime, ScopedInstance};
 #[cfg(feature = "llm")]
 pub use llm::{
     ContentBlock, Message, MessageContent, MessageEvent, ToolCall, ToolCallFunction, Usage,

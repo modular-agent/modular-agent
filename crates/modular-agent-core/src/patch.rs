@@ -177,6 +177,7 @@ impl Patch {
         // A previous stop left the patch's parent cancellation token fired;
         // install a fresh one before modules derive their child tokens.
         ma.reset_patch_token(&self.id);
+        ma.set_instances_running(&self.id);
 
         let mut started = Vec::new();
         for module in self.spec.modules.iter() {
@@ -194,11 +195,13 @@ impl Patch {
         Ok(())
     }
 
-    /// Stops all modules in this patch.
+    /// Stops all modules in this patch and releases its instances.
     pub async fn stop(&mut self, ma: &ModularAgent) -> Result<()> {
         // Cancel every module's in-flight process() up front so the
         // per-module stops below are not serialized behind long-running work.
         ma.cancel_patch_token(&self.id);
+        // An instance does not outlive the run it was made in.
+        ma.release_instances(&self.id).await;
 
         for module in self.spec.modules.iter() {
             ma.stop_module(&module.id).await.unwrap_or_else(|e| {

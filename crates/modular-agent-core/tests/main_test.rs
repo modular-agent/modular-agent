@@ -12,6 +12,7 @@ mod suites {
     mod delivery_test;
     mod event_test;
     mod external_test;
+    mod instance_test;
     mod modular_agent_test;
     mod node_id_test;
     mod patch_name_test;

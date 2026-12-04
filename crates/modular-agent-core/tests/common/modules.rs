@@ -8,7 +8,7 @@ const CATEGORY: &str = "Core/Utils";
 pub const PORT_IN: &str = "in";
 pub const PORT_OUT: &str = "out";
 const PORT_RESET: &str = "reset";
-const PORT_COUNT: &str = "count";
+pub const PORT_COUNT: &str = "count";
 const CONFIG_INITIAL_COUNT: &str = "initial_count";
 const GLOBAL_STRING: &str = "global_string";
 pub const CONFIG_DYN: &str = "dyn";
@@ -521,5 +521,107 @@ impl AsModule for CountdownModule {
         } else {
             self.output(ctx, PORT_DONE, value).await
         }
+    }
+}
+
+pub const VAR_KEY: &str = "key";
+pub const CONFIG_HOLD: &str = "hold";
+
+/// Keys each flow with the string in its `key` variable, so flows with the
+/// same one run in the same instance of the patch. A flow without the
+/// variable passes unkeyed.
+#[modular_agent(
+    title = "Key By Var",
+    category = CATEGORY,
+    shared,
+    inputs = [PORT_IN],
+    outputs = [PORT_OUT],
+)]
+pub struct KeyByVarModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for KeyByVarModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        let ctx = match ctx.get_var(VAR_KEY).and_then(|key| key.as_str()) {
+            Some(key) => self.keyed(&ctx, key.to_string()),
+            None => ctx,
+        };
+        self.output(ctx, PORT_OUT, value).await
+    }
+}
+
+/// Passes each input on in a flow of its own, the way a timer or a listener
+/// starts one.
+#[modular_agent(
+    title = "Fresh Context",
+    category = CATEGORY,
+    inputs = [PORT_IN],
+    outputs = [PORT_OUT],
+)]
+pub struct FreshContextModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for FreshContextModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn process(&mut self, _ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        self.output(ModuleContext::new(), PORT_OUT, value).await
+    }
+}
+
+/// Number of [`TrackedForwardModule`]s alive in the process. Tests that read
+/// it must not run alongside others that use the module.
+pub static TRACKED_ALIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Passes each input on. Counts itself in [`TRACKED_ALIVE`] until it is
+/// dropped, and with `hold` set keeps every context it receives, the way a
+/// module that cancels the previous flow or buffers values does.
+#[modular_agent(
+    title = "Tracked Forward",
+    category = CATEGORY,
+    inputs = [PORT_IN],
+    outputs = [PORT_OUT],
+    integer_config(name = CONFIG_HOLD, default = 0),
+)]
+pub struct TrackedForwardModule {
+    data: ModuleData,
+    held: Vec<ModuleContext>,
+}
+
+#[async_trait]
+impl AsModule for TrackedForwardModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        TRACKED_ALIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+            held: Vec::new(),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        if self.configs()?.get_integer_or(CONFIG_HOLD, 0) != 0 {
+            self.held.push(ctx.clone());
+        }
+        self.output(ctx, PORT_OUT, value).await
+    }
+}
+
+impl Drop for TrackedForwardModule {
+    fn drop(&mut self) {
+        TRACKED_ALIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }

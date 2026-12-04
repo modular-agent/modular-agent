@@ -11,7 +11,7 @@ fn test_init() {
     let ma = ModularAgent::init().unwrap();
 
     let defs = ma.get_module_definitions();
-    assert_eq!(defs.len(), 23);
+    assert_eq!(defs.len(), 26);
     let mut keys: Vec<_> = defs.keys().cloned().collect();
     keys.sort();
     let expected = vec![
@@ -23,11 +23,14 @@ fn test_init() {
         "main_test::common::modules::CounterModule",
         "main_test::common::modules::DynSpecModule",
         "main_test::common::modules::FailStartModule",
+        "main_test::common::modules::FreshContextModule",
+        "main_test::common::modules::KeyByVarModule",
         "main_test::common::modules::LatestSlowForwardModule",
         "main_test::common::modules::NumberedConfigModule",
         "main_test::common::modules::PendingStopModule",
         "main_test::common::modules::SlowForwardModule",
         "main_test::common::modules::StuckSleepModule",
+        "main_test::common::modules::TrackedForwardModule",
         "modular_agent_core::channel_module::ExternalChannelInModule",
         "modular_agent_core::channel_module::ExternalChannelOutModule",
         "modular_agent_core::channel_module::LocalChannelInModule",

@@ -87,6 +87,15 @@ fn configured_name(spec: &ModuleSpec) -> Option<String> {
         .and_then(|c| c.get_string(CONFIG_NAME).ok())
 }
 
+/// The channel `name` a Local In / Out uses: its patch's, or its instance's
+/// own when the module is a copy made for an instance.
+fn local_channel(module: &impl Module, name: &str) -> ChannelKey {
+    match module.instance() {
+        Some(instance) => ChannelKey::instance(module.patch_id(), instance.clone(), name),
+        None => ChannelKey::patch(module.patch_id(), name),
+    }
+}
+
 /// Writes the values it receives to a process-wide channel.
 ///
 /// The value becomes the channel's current value, goes to every
@@ -226,6 +235,8 @@ impl AsModule for ExternalChannelInModule {
 ///
 /// Like [`ExternalChannelOutModule`], but only the modules of the same patch
 /// share the channel: the same name in another patch is another channel.
+/// Where the patch runs as several instances, each instance has the channel
+/// to itself, unless the node is set to be shared.
 ///
 /// # Configuration
 ///
@@ -263,7 +274,7 @@ impl AsModule for LocalChannelOutModule {
         let Some(name) = self.name.as_deref().filter(|name| !name.is_empty()) else {
             return Ok(());
         };
-        let channel = ChannelKey::patch(self.patch_id(), name);
+        let channel = local_channel(self, name);
         self.ma().write_channel(&channel, ctx, value).await;
         Ok(())
     }
@@ -273,6 +284,8 @@ impl AsModule for LocalChannelOutModule {
 ///
 /// Like [`ExternalChannelInModule`], but only the modules of the same patch
 /// share the channel: the same name in another patch is another channel.
+/// Where the patch runs as several instances, each instance has the channel
+/// to itself, unless the node is set to be shared.
 ///
 /// # Configuration
 ///
@@ -293,7 +306,7 @@ struct LocalChannelInModule {
 
 impl LocalChannelInModule {
     fn channel_of(&self) -> Option<ChannelKey> {
-        configured_name(&self.data.spec).map(|name| ChannelKey::patch(self.patch_id(), name))
+        configured_name(&self.data.spec).map(|name| local_channel(self, &name))
     }
 }
 
