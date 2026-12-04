@@ -1,6 +1,6 @@
 extern crate modular_agent_core as ma;
 
-use ma::{ConnectionSpec, ModularAgent, ModuleSpec, PatchSpec, Sharing};
+use ma::{ConnectionSpec, ModularAgent, ModuleSpec, PatchSpec};
 
 use crate::common;
 
@@ -9,6 +9,8 @@ const EXTERNAL_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChann
 const EXTERNAL_OUT_DEF: &str = "modular_agent_core::channel_module::ExternalChannelOutModule";
 const LOCAL_IN_DEF: &str = "modular_agent_core::channel_module::LocalChannelInModule";
 const LOCAL_OUT_DEF: &str = "modular_agent_core::channel_module::LocalChannelOutModule";
+const ENTER_INSTANCE_DEF: &str = "modular_agent_core::instance_module::EnterInstanceModule";
+const EXIT_INSTANCE_DEF: &str = "modular_agent_core::instance_module::ExitInstanceModule";
 
 fn counter(id: &str) -> ModuleSpec {
     ModuleSpec {
@@ -218,85 +220,33 @@ async fn added_modules_get_node_ids() {
 }
 
 #[tokio::test]
-async fn shared_is_saved_and_restored() {
-    let ma = ModularAgent::init().unwrap();
-    ma.ready().await.unwrap();
-    let dir = tempfile::tempdir().unwrap();
-
-    let with_shared = |id: &str, shared| ModuleSpec {
-        shared,
-        ..counter(id)
-    };
-    let spec = PatchSpec {
-        modules: vec![
-            with_shared("on", Some(true)),
-            with_shared("off", Some(false)),
-            with_shared("unset", None),
-        ],
-        ..Default::default()
-    };
-    let patch_id = ma.add_patch(spec).unwrap();
-
-    let path = dir.path().join("patch.json");
-    let json = save(&ma, &patch_id, &path).await;
-    let file: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(file["modules"][0]["shared"], serde_json::json!(true));
-    assert_eq!(file["modules"][1]["shared"], serde_json::json!(false));
-    assert!(file["modules"][2].get("shared").is_none());
-
-    let reloaded_id = ma
-        .open_patch_from_file(path.to_str().unwrap(), None)
-        .await
-        .unwrap();
-    let reloaded = ma.get_patch_spec(&reloaded_id).await.unwrap();
-    let shared: Vec<Option<bool>> = reloaded.modules.iter().map(|m| m.shared).collect();
-    assert_eq!(shared, vec![Some(true), Some(false), None]);
-
-    // Settable through an update; null goes back to the type's default.
-    let module_id = reloaded.modules[2].id.clone();
-    ma.update_module_spec(&module_id, &serde_json::json!({ "shared": true }))
-        .await
-        .unwrap();
-    let spec = ma.get_module_spec(&module_id).await.unwrap();
-    assert_eq!(spec.shared, Some(true));
-    assert!(!spec.extensions.contains_key("shared"));
-    ma.update_module_spec(&module_id, &serde_json::json!({ "shared": null }))
-        .await
-        .unwrap();
-    assert_eq!(ma.get_module_spec(&module_id).await.unwrap().shared, None);
-
-    ma.quit();
-}
-
-#[tokio::test]
-async fn types_that_cannot_be_copied_are_always_shared() {
+async fn types_that_cannot_be_copied_are_shared() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
 
-    let sharing = |def_name: &str| ma.get_module_definition(def_name).unwrap().sharing;
-    assert_eq!(sharing(EXTERNAL_IN_DEF), Sharing::AlwaysShared);
-    assert_eq!(sharing(EXTERNAL_OUT_DEF), Sharing::AlwaysShared);
-    assert_eq!(
-        sharing(ma::tool::CustomToolModule::DEF_NAME),
-        Sharing::AlwaysShared
-    );
-    assert_eq!(sharing(LOCAL_IN_DEF), Sharing::PerInstance);
-    assert_eq!(sharing(LOCAL_OUT_DEF), Sharing::PerInstance);
-    assert_eq!(sharing(COUNTER_DEF), Sharing::PerInstance);
+    let def = |def_name: &str| ma.get_module_definition(def_name).unwrap();
+    assert!(def(EXTERNAL_IN_DEF).shared);
+    assert!(def(EXTERNAL_OUT_DEF).shared);
+    assert!(def(ma::tool::CustomToolModule::DEF_NAME).shared);
+    assert!(!def(LOCAL_IN_DEF).shared);
+    assert!(!def(LOCAL_OUT_DEF).shared);
+    assert!(!def(COUNTER_DEF).shared);
 
-    // A node cannot opt out: the setting is dropped on load.
-    let spec = PatchSpec {
-        modules: vec![ModuleSpec {
-            id: "in".into(),
-            def_name: EXTERNAL_IN_DEF.into(),
-            shared: Some(false),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let patch_id = ma.add_patch(spec).unwrap();
-    let loaded = ma.get_patch_spec(&patch_id).await.unwrap();
-    assert_eq!(loaded.modules[0].shared, None);
+    // The modules instances begin and end at are shared, with one port on
+    // the instance side.
+    let enter = def(ENTER_INSTANCE_DEF);
+    assert!(enter.shared);
+    assert!(enter.instance_inputs.is_empty());
+    assert_eq!(enter.instance_outputs, ["value"]);
+    let exit = def(EXIT_INSTANCE_DEF);
+    assert!(exit.shared);
+    assert_eq!(exit.instance_inputs, ["value"]);
+    assert!(exit.instance_outputs.is_empty());
+    // The instance-side port is a port like the other.
+    for def in [&enter, &exit] {
+        assert_eq!(def.inputs.as_deref().unwrap(), ["value"]);
+        assert_eq!(def.outputs.as_deref().unwrap(), ["value"]);
+    }
 
     ma.quit();
 }

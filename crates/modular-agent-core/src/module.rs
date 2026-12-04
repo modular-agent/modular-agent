@@ -139,8 +139,9 @@ pub trait Module: Send + Sync + 'static {
     /// keyed with the same value runs in the same copy of the patch's
     /// per-instance modules. The key replaces the one `ctx` had.
     ///
-    /// Call it from a shared module. The key is not read on a connection
-    /// between two per-instance modules.
+    /// Call it from a shared module, and send the value from an output its
+    /// definition puts on the instance side (`instance_outputs`): the key
+    /// is not read on a connection between two per-instance modules.
     fn keyed(&self, ctx: &ModuleContext, value: String) -> ModuleContext {
         ctx.with_key(InstanceKey::persistent(self.patch_id(), value))
     }

@@ -39,7 +39,7 @@ cargo test -p modular-agent-core --features test-utils --test stress_test
    - `ModuleData::new()` auto-strips `_`-prefixed keys after `AsModule::new()` has had a chance to read them.
    - `///` doc comments on the struct are extracted as `ModuleDefinition::description` (explicit `description = "..."` takes priority).
 
-   - `sharing` (`Sharing::PerInstance` / `Shared` / `AlwaysShared`, macro flags `shared` / `always_shared`) says whether nodes of the type are shared between the instances of a patch; `ModuleSpec::shared` overrides it per node except for `AlwaysShared`, and `Sharing::resolve` gives the effective value. It decides which modules an instance copies; see Instances below.
+   - `shared` (macro flag `shared`) says that a node of the type exists once in its patch, with its ports on the shared side; `instance_inputs` / `instance_outputs` (macro arguments of the same names, `shared` types only) name the ports it has on the instance side instead; the builder adds them to `inputs` / `outputs`, which always list every port. A node of any other type takes the side of what it is connected to. Together they decide which modules an instance copies; see Instances below.
 
 6. **Patches** (`patch.rs`, `spec.rs`): Collections of modules and their connections defined in JSON format.
    - A module has a runtime id (`ModuleSpec::id` in a loaded patch: process-unique, reassigned on every load, the key of every runtime map and event) and a node id (`node_id`: fixed for the life of the node, unique within the patch). A patch file stores the node id as `id` and its connections refer to it; `Patch::new` adopts the file's `id` as the node id, and `PatchSpec::to_json` — the one place both hosts serialize a patch for disk — converts back. New node ids are 16 hex digits from `id::new_node_id`; `id::update_ids` keeps a node id that is free in the target patch and replaces one that is taken, so a paste gets a new id and an undone delete keeps its own. `validate_patch_name` (`patch.rs`) is the one rule for patch names used as paths; the MCP server, the workspace and the desktop app all call it.
@@ -110,15 +110,34 @@ leaving the port (`message.rs`), in the emitting module's own task.
 A patch runs as its **primary instance** — the modules of its spec, which is what the
 editor shows and edits — plus any number of further instances (`instance.rs`). An
 instance is a copy of the patch's per-instance modules under runtime ids of their own;
-a shared module (`Sharing`) exists once and serves every instance. A patch nothing keys
-has only its primary instance and runs as before.
+a shared module exists once and serves every instance. A patch nothing keys has only
+its primary instance and runs as before.
+
+- **Sides**: which modules are per-instance follows from the connections, not from a
+  setting on the node. A port is on the shared side or on the instance side. The ports
+  of a `shared` type are on the shared side, except the ones its definition lists in
+  `instance_inputs` / `instance_outputs`: the output of **Enter Instance** and the input
+  of **Exit Instance** (`instance_module.rs`), which is where the instances of a patch
+  begin and end. A module of any other type is per-instance when it is connected to an
+  instance-side port, directly or through other such modules, and shared otherwise;
+  `config:` connections count like any other. A patch with neither of the two
+  therefore has no per-instance module. `Sides` is worked out per patch on the first
+  delivery after a module or connection of a primary instance changed
+  (`Instances::structure`).
+- **Invalid connections**: a connection that joins a per-instance module to a
+  shared-side port — one that bypasses Enter Instance or Exit Instance — stays in the
+  patch and delivers nothing: a value sent on it is discarded, with one warning per
+  connection, and no instance copies it. `get_patch_invalid_connections(patch_id)` lists
+  them for a host to mark.
 
 - **Key**: a context carries at most one `InstanceKey` (`ctx.key()`), in a field of its
   own. It belongs to one patch; in any other patch the flow counts as unkeyed. An
   instance is identified within its patch by `InstanceId { lifetime, value }`.
   - `Persistent`: named by a value (`Module::keyed(&ctx, value)`, called from a shared
-    module). The instance is made when the first value for it arrives and lasts until
-    the patch stops. One per conversation, file, device.
+    module that sends the value from an instance-side output; Enter Instance does it
+    with what the value has at its `key` path). The instance is made when the first
+    value for it arrives and lasts until the patch stops. One per conversation, file,
+    device.
   - `Scoped`: `ModularAgent::create_scoped_instance(patch_id)` makes the instance at once
     and returns a `ScopedInstance`; `enter(&ctx)` gives the context to send values with.
     The key counts its holders (the handle and every context of a flow in the instance),
@@ -131,18 +150,20 @@ has only its primary instance and runs as before.
   primary instance. Otherwise the instance the key names; its queue for that connection
   is made on first use. The other directions need no key: an instance's connections lead
   to its own copies, and one into a shared module joins the queue of the connection it
-  was copied from (`EdgeQueue` counts its feeders, and is detached with the last).
-  `config:` connections carry no context, so one from a shared module reaches the
-  primary instance only. A flow a copy starts itself gets its instance's key on the way
+  was copied from (`EdgeQueue` counts its feeders, and is detached with the last). A
+  connection into a `config:` port is routed the same way, by the key of the flow that
+  carries the value. A flow a copy starts itself gets its instance's key on the way
   out.
 - **Edits** go to the primary instance. An instance keeps the modules, configs and
-  connections it was made with; the next one made copies the patch as it is then. Where
-  the two disagree — a value for a node the instance lacks, or for a shared module the
-  patch no longer has — the value is discarded with one warning per instance and target.
+  connections it was made with, whatever side its nodes are on by now; the next one
+  made copies the patch as it is then. Where the two disagree — a value for a node the
+  instance lacks, or for a shared module the patch no longer has — the value is
+  discarded with one warning per instance and target.
   `InstanceInfo::stale` says the patch's structure changed since (config edits do not
   count).
-- **What instances are copied from**: `Instances` keeps, per module, its node id, whether
-  it is shared and — for the per-instance modules of a primary instance — its spec. The
+- **What instances are copied from**: `Instances` keeps, per module, its node id, the
+  instance-side ports of a shared type and — for the other modules of a primary
+  instance, any of which a connection can make per-instance — its spec. The
   module reports every spec edit itself (`record_spec` in `module.rs`), because the
   module is locked for as long as it processes a value and making an instance must not
   wait for that.
@@ -166,6 +187,19 @@ an instance, on channels only that instance has:
 
 - **LocalChannelInModule** (`LocalIn->`)
 - **LocalChannelOutModule** (`->LocalOut`)
+
+## Built-in Instance Modules
+
+Both are shared, with one port on the instance side; what is connected between them is
+copied for each instance.
+
+- **EnterInstanceModule** (`Enter Instance`): passes a value on in the instance named
+  by what the value has at the `key` path (dot-separated; a string or an integer). A
+  value without one keeps the instance its flow already runs in; failing that it goes
+  to the primary instance when `key` is empty, and is an error (`err`) when `key` is
+  set.
+- **ExitInstanceModule** (`Exit Instance`): passes a value on unchanged, from the
+  modules of an instance to the shared ones. The flow keeps its key.
 
 ## Usage Example
 
@@ -216,7 +250,8 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `modular_agent.rs` | Core orchestrator, module loop, ModularAgentEvent handling |
 | `edge.rs` | `EdgeQueue` (one connection's bounded queue) and `Inlet` (a module's incoming queues), `EdgePolicy` |
 | `message.rs` | Delivery of module outputs into the connection queues |
-| `instance.rs` | `InstanceKey`, the instances of a patch (copying, release), and routing by key where a shared module feeds a per-instance one |
+| `instance.rs` | `InstanceKey`, the sides of a patch's modules, its instances (copying, release), and routing by key where a shared module feeds a per-instance one |
+| `instance_module.rs` | EnterInstanceModule, ExitInstanceModule: the modules the instances of a patch begin and end at |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
 | `channel_module.rs` | ExternalChannelInModule, ExternalChannelOutModule, LocalChannelInModule, LocalChannelOutModule: the modules that read and write channels |
 | `value.rs` | Value type system and serialization |

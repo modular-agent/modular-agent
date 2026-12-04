@@ -71,51 +71,34 @@ pub struct ModuleDefinition {
     #[serde(default, skip_serializing_if = "FnvIndexMap::is_empty")]
     pub hints: FnvIndexMap<String, JsonValue>,
 
-    /// Whether nodes of this type are shared between the instances of a patch.
-    #[serde(default, skip_serializing_if = "Sharing::is_per_instance")]
-    pub sharing: Sharing,
+    /// Whether a node of this type exists once in its patch, however many
+    /// instances the patch runs as, with its ports on the shared side.
+    ///
+    /// A node of any other type has no side of its own: it is copied for
+    /// each instance when it is connected to an instance-side port, directly
+    /// or through other such nodes, and exists once otherwise.
+    ///
+    /// For types that start flows from outside events, which a copy per
+    /// instance would handle once per instance, and for types whose node is
+    /// itself a process-wide endpoint.
+    #[serde(default, skip_serializing_if = "<&bool>::not")]
+    pub shared: bool,
+
+    /// Input ports of a shared type that are on the instance side: what is
+    /// connected to them is copied for each instance. Each is in `inputs`
+    /// as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instance_inputs: Vec<String>,
+
+    /// Output ports of a shared type that are on the instance side. A value
+    /// leaving one goes to the instance the key in its context names. Each
+    /// is in `outputs` as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instance_outputs: Vec<String>,
 
     /// Factory function to create new module instances.
     #[serde(skip)]
     pub new_boxed: Option<ModuleNewBoxedFn>,
-}
-
-/// How nodes of a module type behave when a patch runs as several instances.
-///
-/// A shared node exists once and serves every instance; any other node is
-/// copied for each instance.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Sharing {
-    /// Copied for each instance unless the node says otherwise.
-    #[default]
-    PerInstance,
-
-    /// Shared unless the node says otherwise. For types that start flows
-    /// from outside events, which a copy per instance would handle once per
-    /// instance.
-    Shared,
-
-    /// Always shared, whatever the node says. For types whose node is itself
-    /// a process-wide endpoint, such as one registered under a process-wide
-    /// name, so that a copy has no meaning.
-    AlwaysShared,
-}
-
-impl Sharing {
-    /// Returns whether a node of this type is shared, given the node's own
-    /// setting ([`ModuleSpec::shared`]).
-    pub fn resolve(self, node: Option<bool>) -> bool {
-        match self {
-            Sharing::PerInstance => node.unwrap_or(false),
-            Sharing::Shared => node.unwrap_or(true),
-            Sharing::AlwaysShared => true,
-        }
-    }
-
-    fn is_per_instance(&self) -> bool {
-        *self == Sharing::PerInstance
-    }
 }
 
 /// A map of configuration keys to their specifications.
@@ -169,6 +152,19 @@ pub struct ModuleConfigSpec {
 pub type ModuleNewBoxedFn =
     fn(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Box<dyn Module>>;
 
+/// Appends to `ports` the names in `added` it does not have yet.
+fn add_ports(ports: &mut Option<Vec<String>>, added: &[String]) {
+    if added.is_empty() {
+        return;
+    }
+    let ports = ports.get_or_insert_default();
+    for port in added {
+        if !ports.contains(port) {
+            ports.push(port.clone());
+        }
+    }
+}
+
 impl ModuleDefinition {
     /// Creates a new module definition.
     ///
@@ -217,12 +213,14 @@ impl ModuleDefinition {
     /// Sets the input port names. Returns self for method chaining.
     pub fn inputs(mut self, inputs: Vec<&str>) -> Self {
         self.inputs = Some(inputs.into_iter().map(|x| x.into()).collect());
+        add_ports(&mut self.inputs, &self.instance_inputs);
         self
     }
 
     /// Sets the output port names. Returns self for method chaining.
     pub fn outputs(mut self, outputs: Vec<&str>) -> Self {
         self.outputs = Some(outputs.into_iter().map(|x| x.into()).collect());
+        add_ports(&mut self.outputs, &self.instance_outputs);
         self
     }
 
@@ -576,10 +574,34 @@ impl ModuleDefinition {
         self
     }
 
-    /// Sets how nodes of this type are shared between the instances of a
-    /// patch. Returns self for method chaining.
-    pub fn sharing(mut self, sharing: Sharing) -> Self {
-        self.sharing = sharing;
+    /// Makes nodes of this type shared between the instances of a patch.
+    /// Returns self for method chaining.
+    pub fn shared(mut self) -> Self {
+        self.shared = true;
+        self
+    }
+
+    /// Sets the input ports a shared type has on the instance side. Returns
+    /// self for method chaining.
+    ///
+    /// They are input ports without being named in [`inputs`](Self::inputs)
+    /// as well, and come after the ones named there. One named in both
+    /// keeps its place among the inputs.
+    pub fn instance_inputs(mut self, ports: Vec<&str>) -> Self {
+        self.instance_inputs = ports.into_iter().map(|x| x.into()).collect();
+        add_ports(&mut self.inputs, &self.instance_inputs);
+        self
+    }
+
+    /// Sets the output ports a shared type has on the instance side. Returns
+    /// self for method chaining.
+    ///
+    /// They are output ports without being named in
+    /// [`outputs`](Self::outputs) as well, and come after the ones named
+    /// there. One named in both keeps its place among the outputs.
+    pub fn instance_outputs(mut self, ports: Vec<&str>) -> Self {
+        self.instance_outputs = ports.into_iter().map(|x| x.into()).collect();
+        add_ports(&mut self.outputs, &self.instance_outputs);
         self
     }
 
@@ -602,9 +624,6 @@ impl ModuleDefinition {
             }),
             config_specs: self.configs.clone(),
             disabled: false,
-            // None follows `sharing`, so a later change of the type's
-            // default reaches nodes that never chose.
-            shared: None,
             extensions: FnvIndexMap::default(),
         }
     }
@@ -617,7 +636,6 @@ impl ModuleDefinition {
     /// - Renames stale keys (not in definition) with `_` prefix for lazy migration
     /// - Overwrites `config_specs` with current definition metadata
     /// - Overwrites ports with current definition ports
-    /// - Clears `shared` when the type is always shared
     ///
     /// Keys already starting with `_` are skipped during rename (idempotency).
     /// `_`-prefixed keys are cleaned up by `ModuleData::new()`.
@@ -634,10 +652,6 @@ impl ModuleDefinition {
 
         // config_specs
         spec.config_specs = self.configs.clone();
-
-        if self.sharing == Sharing::AlwaysShared {
-            spec.shared = None;
-        }
 
         // Configs
         let def_keys: Option<std::collections::HashSet<&str>> = self
@@ -1130,34 +1144,6 @@ mod tests {
         assert!(specs.contains_key("count"));
         assert!(specs.contains_key("enabled"));
         assert_eq!(specs.len(), 3);
-    }
-
-    #[test]
-    fn test_sharing_resolve() {
-        assert!(!Sharing::PerInstance.resolve(None));
-        assert!(Sharing::PerInstance.resolve(Some(true)));
-        assert!(Sharing::Shared.resolve(None));
-        assert!(!Sharing::Shared.resolve(Some(false)));
-        assert!(Sharing::AlwaysShared.resolve(None));
-        assert!(Sharing::AlwaysShared.resolve(Some(false)));
-    }
-
-    #[test]
-    fn test_reconcile_clears_shared_only_when_always_shared() {
-        let mut spec = ModuleSpec {
-            shared: Some(false),
-            ..Default::default()
-        };
-
-        reconcile_def()
-            .sharing(Sharing::Shared)
-            .reconcile_spec(&mut spec);
-        assert_eq!(spec.shared, Some(false));
-
-        reconcile_def()
-            .sharing(Sharing::AlwaysShared)
-            .reconcile_spec(&mut spec);
-        assert_eq!(spec.shared, None);
     }
 
     #[test]

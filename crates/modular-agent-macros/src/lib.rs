@@ -37,12 +37,18 @@ use syn::{
 /// - `kind = "..."` - Module kind (default: "Module")
 /// - `hide_title` - Hide the title in the UI
 /// - `hint(key = value, ...)` - UI hints (e.g., `hint(color = 3, width = 2)`)
-/// - `shared` - Nodes are shared between the instances of a patch unless the
-///   node says otherwise (default: copied for each instance). For types that
-///   start flows from outside events, which a copy per instance would handle
-///   once per instance
-/// - `always_shared` - Nodes are always shared. For types whose node is itself
-///   a process-wide endpoint, such as one registered under a process-wide name
+/// - `shared` - A node exists once in its patch, however many instances the
+///   patch runs as (default: the node takes the side of what it is connected
+///   to, and is copied for each instance on the instance side). For types
+///   that start flows from outside events, which a copy per instance would
+///   handle once per instance, and for types whose node is itself a
+///   process-wide endpoint
+/// - `instance_inputs = ["port1", ...]` / `instance_outputs = ["port1", ...]` -
+///   Ports of a `shared` type that are on the instance side: what is
+///   connected to them is copied for each instance, and a value leaving such
+///   an output goes to the instance the key in its context names. They need
+///   not be named in `inputs` / `outputs` as well, and come after the ports
+///   named there; one named in both keeps its place there
 ///
 /// ## Ports
 ///
@@ -165,8 +171,9 @@ struct ModuleArgs {
     configs: Vec<ConfigSpec>,
     global_configs: Vec<ConfigSpec>,
     hints: Vec<(Expr, Expr)>,
-    shared: Option<syn::Path>,
-    always_shared: Option<syn::Path>,
+    shared: bool,
+    instance_inputs: Vec<Expr>,
+    instance_outputs: Vec<Expr>,
 }
 
 #[derive(Default)]
@@ -239,8 +246,9 @@ fn expand_modular_agent(
         configs: Vec::new(),
         global_configs: Vec::new(),
         hints: Vec::new(),
-        shared: None,
-        always_shared: None,
+        shared: false,
+        instance_inputs: Vec::new(),
+        instance_outputs: Vec::new(),
     };
 
     for meta in args {
@@ -372,10 +380,13 @@ fn expand_modular_agent(
                 parsed.hints.extend(parse_hint_pairs(ml)?);
             }
             Meta::Path(p) if p.is_ident("shared") => {
-                parsed.shared = Some(p);
+                parsed.shared = true;
             }
-            Meta::Path(p) if p.is_ident("always_shared") => {
-                parsed.always_shared = Some(p);
+            Meta::NameValue(nv) if nv.path.is_ident("instance_inputs") => {
+                parsed.instance_inputs = parse_expr_array(nv.value)?;
+            }
+            Meta::NameValue(nv) if nv.path.is_ident("instance_outputs") => {
+                parsed.instance_outputs = parse_expr_array(nv.value)?;
             }
             other => {
                 return Err(syn::Error::new_spanned(
@@ -428,16 +439,28 @@ fn expand_modular_agent(
     };
     let description = parsed.description.map(|d| quote! { .description(#d) });
     let category = quote! { .category(#category) };
-    let sharing = match (parsed.shared, parsed.always_shared) {
-        (Some(shared), Some(_)) => {
-            return Err(syn::Error::new_spanned(
-                shared,
-                "modular_agent: `shared` and `always_shared` are mutually exclusive",
-            ));
-        }
-        (Some(_), None) => quote! { .sharing(::modular_agent_core::Sharing::Shared) },
-        (None, Some(_)) => quote! { .sharing(::modular_agent_core::Sharing::AlwaysShared) },
-        (None, None) => quote! {},
+    if !parsed.shared
+        && let Some(port) = parsed
+            .instance_inputs
+            .first()
+            .or(parsed.instance_outputs.first())
+    {
+        return Err(syn::Error::new_spanned(
+            port,
+            "modular_agent: `instance_inputs` / `instance_outputs` need `shared`",
+        ));
+    }
+    let sharing = {
+        let shared = parsed.shared.then(|| quote! { .shared() });
+        let inputs = (!parsed.instance_inputs.is_empty()).then(|| {
+            let values = &parsed.instance_inputs;
+            quote! { .instance_inputs(vec![#(#values),*]) }
+        });
+        let outputs = (!parsed.instance_outputs.is_empty()).then(|| {
+            let values = &parsed.instance_outputs;
+            quote! { .instance_outputs(vec![#(#values),*]) }
+        });
+        quote! { #shared #inputs #outputs }
     };
 
     let inputs = if parsed.inputs.is_empty() {
@@ -1325,7 +1348,7 @@ fn parse_expr_array(expr: Expr) -> syn::Result<Vec<Expr>> {
     } else {
         Err(syn::Error::new_spanned(
             expr,
-            "inputs/outputs expect array expressions",
+            "port lists expect array expressions",
         ))
     }
 }

@@ -91,7 +91,7 @@ An **`ModuleDefinition`** is the blueprint the `#[modular_agent]` macro generate
 
 A module has two ids. In a patch file, `id` is the **node id**: it stays the same across saves and loads, and connections refer to it. A module added to a loaded patch gets a random 16-digit hex node id; ids written by hand are kept as they are. In a loaded patch, `id` is the **runtime id**, unique in the process and assigned anew on every load, and the node id is carried in `node_id`. `PatchSpec::to_json` writes the file form.
 
-`shared` on a spec says whether the node is shared by every instance of the patch or copied for each one; when absent, the definition's `sharing` decides (`per_instance` by default, `shared`, or `always_shared`, which a node cannot override). Patches run as a single instance today, so the setting is stored but has no effect yet.
+A patch can run as several instances, each a copy of the modules between an Enter Instance and an Exit Instance; the modules outside them exist once and serve every instance. Which side a node is on follows from its connections: a definition with `shared` (and, for the two boundary modules, `instance_inputs` / `instance_outputs`) fixes the side of its ports, and every other node takes the side of what it is connected to. A connection that bypasses Enter Instance or Exit Instance stays in the patch and delivers nothing.
 
 When a patch written against older definitions is opened, `reconcile_spec()` migrates each spec: missing config keys are filled with the current defaults, keys that no longer exist in the definition are renamed with a `_` prefix (a module can still read them once in `new()` for lazy migration before they are stripped), and ports and config specs are overwritten from the current definition.
 
