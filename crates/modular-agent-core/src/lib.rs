@@ -51,6 +51,7 @@ mod env;
 mod error;
 mod id;
 mod instance;
+mod instance_module;
 mod message;
 mod modular_agent;
 mod module;
@@ -111,9 +112,7 @@ pub use modular_agent_macros::modular_agent;
 pub use channel::{ChannelKey, ChannelScope};
 pub use config::{ModuleConfigs, ModuleConfigsMap};
 pub use context::ModuleContext;
-pub use definition::{
-    ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions, Sharing,
-};
+pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};

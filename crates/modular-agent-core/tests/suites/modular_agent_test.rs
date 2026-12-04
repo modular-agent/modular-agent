@@ -11,7 +11,7 @@ fn test_init() {
     let ma = ModularAgent::init().unwrap();
 
     let defs = ma.get_module_definitions();
-    assert_eq!(defs.len(), 26);
+    assert_eq!(defs.len(), 28);
     let mut keys: Vec<_> = defs.keys().cloned().collect();
     keys.sort();
     let expected = vec![
@@ -22,9 +22,9 @@ fn test_init() {
         "main_test::common::modules::CountdownModule",
         "main_test::common::modules::CounterModule",
         "main_test::common::modules::DynSpecModule",
+        "main_test::common::modules::EmitConfigModule",
         "main_test::common::modules::FailStartModule",
         "main_test::common::modules::FreshContextModule",
-        "main_test::common::modules::KeyByVarModule",
         "main_test::common::modules::LatestSlowForwardModule",
         "main_test::common::modules::NumberedConfigModule",
         "main_test::common::modules::PendingStopModule",
@@ -35,6 +35,8 @@ fn test_init() {
         "modular_agent_core::channel_module::ExternalChannelOutModule",
         "modular_agent_core::channel_module::LocalChannelInModule",
         "modular_agent_core::channel_module::LocalChannelOutModule",
+        "modular_agent_core::instance_module::EnterInstanceModule",
+        "modular_agent_core::instance_module::ExitInstanceModule",
         "modular_agent_core::test_utils::TestProbeModule",
         "modular_agent_core::tool::CallToolModule",
         "modular_agent_core::tool::CustomToolModule",

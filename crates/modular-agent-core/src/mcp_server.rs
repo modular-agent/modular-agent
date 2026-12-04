@@ -757,10 +757,9 @@ struct UpdateModuleSpecParams {
     /// Module id (as shown in get_patch_spec).
     module_id: String,
     /// Partial spec patch. Recognized keys: "configs" (object, merged into
-    /// current configs), "disabled" (bool), "shared" (bool, or null for the
-    /// module type's default), and layout/extension fields such as "x", "y",
-    /// "width", "height", "title". A null extension value removes that
-    /// field. "id", "node_id" and "def_name" cannot be changed.
+    /// current configs), "disabled" (bool), and layout/extension fields such
+    /// as "x", "y", "width", "height", "title". A null extension value
+    /// removes that field. "id", "node_id" and "def_name" cannot be changed.
     patch: serde_json::Map<String, JsonValue>,
 }
 
@@ -1083,8 +1082,8 @@ impl McpServer {
         }
     }
 
-    /// Update a module's spec: configs (merged), disabled flag, shared flag,
-    /// or layout / extension fields (x, y, width, height, title, ...).
+    /// Update a module's spec: configs (merged), disabled flag, or layout /
+    /// extension fields (x, y, width, height, title, ...).
     #[tool]
     async fn update_module_spec(
         &self,

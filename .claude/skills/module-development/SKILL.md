@@ -98,8 +98,10 @@ Policy only — not implemented yet. Do not restructure descriptions in anticipa
 
 ## Sharing
 
-A patch can run as several instances. By default a node is copied for each instance;
-a module type changes that with a flag:
+A patch can run as several instances. The modules between an Enter Instance and an
+Exit Instance are copied for each instance; the modules outside them exist once. Which
+side a node is on follows from its connections, so most module types say nothing. A
+type that must exist once says so:
 
 ```rust
 #[modular_agent(
@@ -111,20 +113,22 @@ a module type changes that with a flag:
 
 The flag is about where a flow goes, not about saving resources:
 
-- `shared` — nodes are shared between instances unless the node says otherwise
-  (`ModuleSpec::shared`). For a type that starts flows from outside events (a file
-  watcher, a microphone, an event subscription): a copy per instance would handle every
-  event once per instance. A patch author who wants exactly that turns it off on the node.
-- `always_shared` — nodes are always shared. For a type whose node is itself a
-  process-wide endpoint, so that a copy has no meaning: one that registers under a
-  process-wide name (Custom Tool, External In / Out).
+- `shared` — a node exists once in its patch and its ports are on the shared side. For
+  a type that starts flows from outside events (a file watcher, a microphone, a
+  listener): a copy per instance would handle every event once per instance. Also for a
+  type whose node is itself a process-wide endpoint, so that a copy has no meaning: one
+  that registers under a process-wide name (Custom Tool, External In / Out). A patch
+  author sends its values into the instances through an Enter Instance.
+- `instance_inputs = [...]` / `instance_outputs = [...]` — ports of a `shared` type that
+  are on the instance side: what is connected to them is copied for each instance.
+  Only for a type that is itself a way into or out of the instances. A value sent
+  from such an output with `self.keyed(&ctx, key)` goes to the instance `key` names.
+  They are ports without being listed in `inputs` / `outputs` as well, and come after
+  the ports listed there; list one in both only to place it among them.
 - Neither, for a type that only holds something expensive or exclusive: a connection, a
   client, a device, a model. Keep that in a process-wide cache keyed by its configuration
   (see "DB connection caching") and let the nodes be copied; every node, in any patch,
   then uses the one resource.
-
-The two flags are mutually exclusive. `Sharing::resolve(spec.shared)` gives the effective
-value. Patches run as a single instance today, so the flag is recorded but not acted on.
 
 ## UI Hints
 

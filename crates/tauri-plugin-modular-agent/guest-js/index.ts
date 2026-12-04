@@ -24,8 +24,12 @@ export type ModuleDefinition = {
   configs?: ModuleConfigSpecs | null;
   global_configs?: ModuleGlobalConfigs | null;
   hints?: Record<string, any>;
-  // Absent means "per_instance".
-  sharing?: "per_instance" | "shared" | "always_shared";
+  // A node of the type exists once in its patch, with its ports on the
+  // shared side. Absent: the node takes the side of what it is connected to.
+  shared?: boolean;
+  // Ports of a shared type that are on the instance side.
+  instance_inputs?: string[];
+  instance_outputs?: string[];
 };
 
 export type ModuleConfigSpecs = Record<string, ModuleConfigSpec>;
@@ -68,8 +72,6 @@ export type ModuleSpec = {
   configs?: ModuleConfigs | null;
   config_specs?: ModuleConfigSpecs | null;
   disabled?: boolean | null;
-  // Absent or null follows the definition's `sharing`.
-  shared?: boolean | null;
 } & ModuleSpecExtensions;
 
 export type EdgePolicy = "wait" | "drop_new" | "drop_old";

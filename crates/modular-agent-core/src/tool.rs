@@ -937,7 +937,7 @@ impl AsModule for ListToolsModule {
 #[modular_agent(
     title="Custom Tool",
     category=CATEGORY,
-    always_shared,
+    shared,
     inputs=[PORT_TOOL_OUT],
     outputs=[PORT_TOOL_IN],
     string_config(name=CONFIG_TOOL_NAME),

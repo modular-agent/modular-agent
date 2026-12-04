@@ -1,17 +1,16 @@
 use modular_agent_core::{
-    AsModule, ModuleContext, ModuleData, ModuleSpec, Result, Sharing, Value, async_trait,
-    modular_agent,
+    AsModule, ModuleContext, ModuleData, ModuleSpec, Result, Value, async_trait, modular_agent,
 };
 
 // --- Module without a sharing flag ---
 
-#[modular_agent(kind = "Test", title = "Per Instance Module", category = "Tests")]
-struct PerInstanceModule {
+#[modular_agent(kind = "Test", title = "Follows Module", category = "Tests")]
+struct FollowsModule {
     data: ModuleData,
 }
 
 #[async_trait]
-impl AsModule for PerInstanceModule {
+impl AsModule for FollowsModule {
     fn new(ma: modular_agent_core::ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -24,21 +23,24 @@ impl AsModule for PerInstanceModule {
 }
 
 #[test]
-fn no_flag_is_per_instance() {
-    let def = PerInstanceModule::module_definition();
-    assert_eq!(def.sharing, Sharing::PerInstance);
-    assert!(serde_json::to_value(&def).unwrap().get("sharing").is_none());
+fn no_flag_leaves_the_side_to_the_connections() {
+    let def = FollowsModule::module_definition();
+    assert!(!def.shared);
+    let json = serde_json::to_value(&def).unwrap();
+    assert!(json.get("shared").is_none());
+    assert!(json.get("instance_inputs").is_none());
+    assert!(json.get("instance_outputs").is_none());
 }
 
 // --- Module with `shared` ---
 
 #[modular_agent(kind = "Test", title = "Shared Module", category = "Tests", shared)]
-struct SharedByDefaultModule {
+struct SharedModule {
     data: ModuleData,
 }
 
 #[async_trait]
-impl AsModule for SharedByDefaultModule {
+impl AsModule for SharedModule {
     fn new(ma: modular_agent_core::ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -51,29 +53,37 @@ impl AsModule for SharedByDefaultModule {
 }
 
 #[test]
-fn shared_flag_sets_the_default() {
-    let def = SharedByDefaultModule::module_definition();
-    assert_eq!(def.sharing, Sharing::Shared);
+fn shared_flag_puts_the_type_on_the_shared_side() {
+    let def = SharedModule::module_definition();
+    assert!(def.shared);
+    assert!(def.instance_inputs.is_empty());
+    assert!(def.instance_outputs.is_empty());
     assert_eq!(
-        serde_json::to_value(&def).unwrap()["sharing"],
-        serde_json::json!("shared")
+        serde_json::to_value(&def).unwrap()["shared"],
+        serde_json::json!(true)
     );
 }
 
-// --- Module with `always_shared` ---
+// --- Shared module with ports on the instance side ---
+
+const PORT_BACK: &str = "back";
 
 #[modular_agent(
     kind = "Test",
-    title = "Always Shared Module",
+    title = "Boundary Module",
     category = "Tests",
-    always_shared
+    shared,
+    inputs = ["in"],
+    outputs = ["out", "done"],
+    instance_inputs = [PORT_BACK],
+    instance_outputs = ["out"],
 )]
-struct AlwaysSharedModule {
+struct BoundaryModule {
     data: ModuleData,
 }
 
 #[async_trait]
-impl AsModule for AlwaysSharedModule {
+impl AsModule for BoundaryModule {
     fn new(ma: modular_agent_core::ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -86,11 +96,17 @@ impl AsModule for AlwaysSharedModule {
 }
 
 #[test]
-fn always_shared_flag_pins_the_type() {
-    let def = AlwaysSharedModule::module_definition();
-    assert_eq!(def.sharing, Sharing::AlwaysShared);
-    assert_eq!(
-        serde_json::to_value(&def).unwrap()["sharing"],
-        serde_json::json!("always_shared")
-    );
+fn instance_ports_are_listed_by_direction() {
+    let def = BoundaryModule::module_definition();
+    assert!(def.shared);
+    assert_eq!(def.instance_inputs, ["back"]);
+    assert_eq!(def.instance_outputs, ["out"]);
+    // An instance-side port is a port without being named among the inputs
+    // or outputs, after the ones named there. One named in both keeps its
+    // place.
+    assert_eq!(def.inputs.as_deref().unwrap(), ["in", "back"]);
+    assert_eq!(def.outputs.as_deref().unwrap(), ["out", "done"]);
+    let json = serde_json::to_value(&def).unwrap();
+    assert_eq!(json["instance_inputs"], serde_json::json!(["back"]));
+    assert_eq!(json["instance_outputs"], serde_json::json!(["out"]));
 }

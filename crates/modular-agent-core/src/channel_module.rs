@@ -108,7 +108,7 @@ fn local_channel(module: &impl Module, name: &str) -> ChannelKey {
 #[modular_agent(
     kind = "Channel",
     title = "->ExtOut",
-    always_shared,
+    shared,
     category = CATEGORY,
     inputs = [PORT_VALUE],
     string_config(
@@ -163,7 +163,7 @@ impl AsModule for ExternalChannelOutModule {
 #[modular_agent(
     kind = "Channel",
     title = "ExtIn->",
-    always_shared,
+    shared,
     category = CATEGORY,
     outputs = [PORT_VALUE],
     string_config(

@@ -524,36 +524,30 @@ impl AsModule for CountdownModule {
     }
 }
 
-pub const VAR_KEY: &str = "key";
 pub const CONFIG_HOLD: &str = "hold";
 
-/// Keys each flow with the string in its `key` variable, so flows with the
-/// same one run in the same instance of the patch. A flow without the
-/// variable passes unkeyed.
+/// Answers each input with its `value` config, whatever the input is.
 #[modular_agent(
-    title = "Key By Var",
+    title = "Emit Config",
     category = CATEGORY,
-    shared,
     inputs = [PORT_IN],
     outputs = [PORT_OUT],
+    object_config(name = CONFIG_VALUE),
 )]
-pub struct KeyByVarModule {
+pub struct EmitConfigModule {
     data: ModuleData,
 }
 
 #[async_trait]
-impl AsModule for KeyByVarModule {
+impl AsModule for EmitConfigModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
         })
     }
 
-    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
-        let ctx = match ctx.get_var(VAR_KEY).and_then(|key| key.as_str()) {
-            Some(key) => self.keyed(&ctx, key.to_string()),
-            None => ctx,
-        };
+    async fn process(&mut self, ctx: ModuleContext, _port: String, _value: Value) -> Result<()> {
+        let value = self.configs()?.get(CONFIG_VALUE)?.clone();
         self.output(ctx, PORT_OUT, value).await
     }
 }

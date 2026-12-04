@@ -1134,6 +1134,7 @@ impl ModularAgent {
             target_handle: connection.target_handle,
             edge,
         });
+        self.note_structure_changed();
         Ok(())
     }
 
@@ -1426,6 +1427,7 @@ impl ModularAgent {
                     connections.swap_remove(&connection.source);
                 }
             }
+            self.note_structure_changed();
         }
         for target in &removed {
             self.detach_edge(target);

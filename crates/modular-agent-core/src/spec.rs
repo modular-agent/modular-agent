@@ -152,12 +152,6 @@ pub struct ModuleSpec {
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     pub disabled: bool,
 
-    /// Whether this node is shared by every instance of the patch (`true`)
-    /// or copied for each instance (`false`). `None` follows the module
-    /// type's default; see [`Sharing`](crate::Sharing).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared: Option<bool>,
-
     /// Extension fields for custom data.
     #[serde(flatten)]
     pub extensions: FnvIndexMap<String, serde_json::Value>,
@@ -166,7 +160,7 @@ pub struct ModuleSpec {
 impl ModuleSpec {
     /// Updates this module spec from a JSON value.
     ///
-    /// Known fields (inputs, outputs, configs, disabled, shared) are parsed
+    /// Known fields (inputs, outputs, configs, disabled) are parsed
     /// and applied. `configs` is merged key by key into the current values;
     /// the other fields are replaced. `id`, `node_id` and `def_name` cannot
     /// be changed and are ignored. Unknown fields are stored in the
@@ -227,14 +221,6 @@ impl ModuleSpec {
                 "disabled" => {
                     if let Some(disabled_bool) = v.as_bool() {
                         self.disabled = disabled_bool;
-                    }
-                }
-                "shared" => {
-                    // null goes back to the module type's default
-                    if v.is_null() {
-                        self.shared = None;
-                    } else if let Some(shared_bool) = v.as_bool() {
-                        self.shared = Some(shared_bool);
                     }
                 }
                 _ => {
