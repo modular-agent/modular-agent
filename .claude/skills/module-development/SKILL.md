@@ -118,10 +118,12 @@ The flag is about where a flow goes, not about saving resources:
   listener): a copy per instance would handle every event once per instance. Also for a
   type whose node is itself a process-wide endpoint, so that a copy has no meaning: one
   that registers under a process-wide name (Custom Tool, External In / Out). A patch
-  author sends its values into the instances through an Enter Instance.
+  author sends its values into the instances through an Enter Instance, unless the
+  type has ports on the instance side itself.
 - `instance_inputs = [...]` / `instance_outputs = [...]` — ports of a `shared` type that
   are on the instance side: what is connected to them is copied for each instance.
-  Only for a type that is itself a way into or out of the instances. A value sent
+  Only for a type that is itself a way into or out of the instances (Enter Instance,
+  Exit Instance, Custom Tool). A value sent
   from such an output with `self.keyed(&ctx, key)` goes to the instance `key` names.
   They are ports without being listed in `inputs` / `outputs` as well, and come after
   the ports listed there; list one in both only to place it among them.

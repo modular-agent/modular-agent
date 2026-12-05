@@ -8,11 +8,12 @@
 //! Which modules are per-instance follows from the connections. A port is on
 //! the shared side or on the instance side: the ports of a shared type are on
 //! the shared side, except the ones its definition puts on the instance side
-//! (the output of Enter Instance, the input of Exit Instance). A module of
-//! any other type is per-instance when it is connected to an instance-side
-//! port, directly or through other such modules, and shared otherwise. A
-//! connection that joins a per-instance module to a shared-side port is
-//! invalid: it stays in the patch, and delivers nothing.
+//! (the output of Enter Instance, the input of Exit Instance, both ports of
+//! Custom Tool). A module of any other type is per-instance when it is
+//! connected to an instance-side port, directly or through other such
+//! modules, and shared otherwise. A connection that joins a per-instance
+//! module to a shared-side port is invalid: it stays in the patch, and
+//! delivers nothing.
 //!
 //! A flow names its instance with the [`InstanceKey`] in its context. The key
 //! is read in one place only: where a connection leads from a shared module
@@ -600,8 +601,8 @@ impl ModularAgent {
     /// connections that join one of them to a shared-side port.
     ///
     /// Between the modules of a patch's instances and its shared modules, a
-    /// value passes through a module with a port on each side (Enter
-    /// Instance, Exit Instance).
+    /// value passes through a module with a port on the instance side (Enter
+    /// Instance, Exit Instance, Custom Tool).
     pub fn get_patch_sides(&self, patch_id: &str) -> Result<PatchSides> {
         if !self.patches.lock().contains_key(patch_id) {
             return Err(Error::PatchNotFound(patch_id.to_string()));
