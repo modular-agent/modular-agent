@@ -859,6 +859,36 @@ struct CreatePatchResponse {
 }
 
 #[derive(Serialize, JsonSchema)]
+struct GetPatchSidesResponse {
+    /// Ids of the modules that are copied for each instance of the patch.
+    /// Every other module is shared: it exists once and serves all
+    /// instances.
+    per_instance: Vec<String>,
+    /// Connections that join a per-instance module to a shared one without
+    /// passing through Enter Instance or Exit Instance. Values sent on them
+    /// are discarded.
+    invalid_connections: Vec<ConnectionEnds>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ConnectionEnds {
+    source: String,
+    source_handle: String,
+    target: String,
+    target_handle: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct GetPatchInstancesResponse {
+    /// Instances besides the primary one, oldest first. Each entry carries
+    /// id (lifetime: "persistent" or "scoped", and value: the key), stale
+    /// (modules or connections changed since, so an instance made now would
+    /// differ) and modules (node id -> id of the instance's copy of that
+    /// module).
+    instances: Vec<JsonValue>,
+}
+
+#[derive(Serialize, JsonSchema)]
 struct GetModuleErrorsResponse {
     /// Seq of the last record returned; pass it back as since_seq on the
     /// next call to receive only newer records.
@@ -960,6 +990,54 @@ impl McpServer {
                 p.patch_id
             ))),
         }
+    }
+
+    /// Get which modules of a patch are copied for each instance, and which
+    /// connections are invalid. Modules between an Enter Instance and an
+    /// Exit Instance are per-instance; a connection that joins one of them
+    /// to a shared module directly delivers nothing. Call it after editing
+    /// connections around those two modules: invalid_connections should be
+    /// empty.
+    #[tool]
+    async fn get_patch_sides(
+        &self,
+        Parameters(p): Parameters<PatchIdParams>,
+    ) -> Result<Json<GetPatchSidesResponse>, CallToolResult> {
+        let sides = self
+            .ma
+            .get_patch_sides(&p.patch_id)
+            .map_err(|e| err(e.to_string()))?;
+        Ok(Json(GetPatchSidesResponse {
+            per_instance: sides.per_instance,
+            invalid_connections: sides
+                .invalid_connections
+                .into_iter()
+                .map(|connection| ConnectionEnds {
+                    source: connection.source,
+                    source_handle: connection.source_handle,
+                    target: connection.target,
+                    target_handle: connection.target_handle,
+                })
+                .collect(),
+        }))
+    }
+
+    /// List the instances a running patch has besides its primary one. A
+    /// patch gets one per key that reaches an Enter Instance.
+    #[tool]
+    async fn get_patch_instances(
+        &self,
+        Parameters(p): Parameters<PatchIdParams>,
+    ) -> Result<Json<GetPatchInstancesResponse>, CallToolResult> {
+        let instances = self
+            .ma
+            .get_patch_instances(&p.patch_id)
+            .map_err(|e| err(e.to_string()))?
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()
+            .map_err(|e| err(format!("Failed to serialize result: {e}")))?;
+        Ok(Json(GetPatchInstancesResponse { instances }))
     }
 
     /// Add a module to a patch. Returns the created module spec including
@@ -2111,6 +2189,8 @@ mod tests {
                 "list_patches",
                 "create_patch",
                 "get_patch_spec",
+                "get_patch_sides",
+                "get_patch_instances",
                 "add_module",
                 "get_module_errors",
                 "get_external_outputs",

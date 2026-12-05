@@ -40,6 +40,10 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::update_patch_spec,
             commands::get_patch_info,
             commands::get_patch_infos,
+            // Instances
+            commands::get_patch_sides,
+            commands::get_patch_instances,
+            commands::get_instance_spec,
             // Module management
             commands::get_module_definition,
             commands::get_module_definitions,

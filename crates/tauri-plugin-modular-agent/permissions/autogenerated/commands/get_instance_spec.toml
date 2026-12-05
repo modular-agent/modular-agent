@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-get-instance-spec"
+description = "Enables the get_instance_spec command without any pre-configured scope."
+commands.allow = ["get_instance_spec"]
+
+[[permission]]
+identifier = "deny-get-instance-spec"
+description = "Denies the get_instance_spec command without any pre-configured scope."
+commands.deny = ["get_instance_spec"]

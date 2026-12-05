@@ -19,6 +19,7 @@ const EMIT_MODULE_IN: &str = "ma:module_in";
 const EMIT_MODULE_SPEC_UPDATED: &str = "ma:module_spec_updated";
 const EMIT_MODULE_STATUS_CHANGED: &str = "ma:module_status_changed";
 const EMIT_PATCH_STRUCTURE_CHANGED: &str = "ma:patch_structure_changed";
+const EMIT_PATCH_INSTANCES_CHANGED: &str = "ma:patch_instances_changed";
 const EMIT_PATCH_LIST_CHANGED: &str = "ma:patch_list_changed";
 const EMIT_PATCH_REMOVED: &str = "ma:patch_removed";
 const EMIT_PATCH_RENAMED: &str = "ma:patch_renamed";
@@ -107,6 +108,9 @@ fn handle_event(
         }
         ModularAgentEvent::PatchStructureChanged { patch_id } => {
             emit_patch_structure_changed(app, origin, patch_id)?;
+        }
+        ModularAgentEvent::PatchInstancesChanged { patch_id } => {
+            emit_patch_instances_changed(app, patch_id)?;
         }
         ModularAgentEvent::PatchAdded {
             name: Some(name), ..
@@ -364,6 +368,19 @@ fn emit_patch_structure_changed(
         PatchStructureChangedMessage { origin, patch_id },
     )
     .context("Failed to emit patch structure changed message")
+}
+
+fn emit_patch_instances_changed(app: &AppHandle, patch_id: String) -> Result<()> {
+    #[derive(Clone, Serialize)]
+    struct PatchInstancesChangedMessage {
+        patch_id: String,
+    }
+
+    app.emit(
+        EMIT_PATCH_INSTANCES_CHANGED,
+        PatchInstancesChangedMessage { patch_id },
+    )
+    .context("Failed to emit patch instances changed message")
 }
 
 fn emit_patch_removed(

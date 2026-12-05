@@ -105,6 +105,10 @@ pub enum Error {
     #[error("The patch already has {0} instances")]
     TooManyInstances(usize),
 
+    /// The patch has no instance with this id.
+    #[error("Instance \"{0}\" not found")]
+    InstanceNotFound(String),
+
     /// A patch with this name already exists.
     #[error("Patch name \"{0}\" already exists")]
     PatchNameExists(String),

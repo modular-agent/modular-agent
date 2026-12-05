@@ -38,6 +38,10 @@ export type PatchStructureChangedMessage = {
   patch_id: string;
 };
 
+export type PatchInstancesChangedMessage = {
+  patch_id: string;
+};
+
 export type PatchRemovedMessage = {
   origin: string | null;
   patch_id: string;

@@ -94,6 +94,30 @@ export type Viewport = {
   zoom: number;
 };
 
+// Identifies an instance within its patch. "persistent": named by a key
+// value. "scoped": made for one call and released after it.
+export type InstanceId = {
+  lifetime: "persistent" | "scoped";
+  value: string;
+};
+
+export type InstanceInfo = {
+  id: InstanceId;
+  // The patch's structure has changed since the instance was made.
+  stale: boolean;
+  // Node id -> id of the module that stands for the node in this instance.
+  modules: Record<string, string>;
+};
+
+export type PatchSides = {
+  // Ids of the modules that are copied for each instance. Every other
+  // module of the patch is shared.
+  per_instance: string[];
+  // Connections that join a per-instance module to a shared-side port.
+  // They deliver nothing.
+  invalid_connections: ConnectionSpec[];
+};
+
 // patch
 
 export async function newPatch(): Promise<[string, string]> {
@@ -148,6 +172,28 @@ export async function getPatchInfo(id: string): Promise<PatchInfo | null> {
 
 export async function getPatchInfos(): Promise<PatchInfo[]> {
   return await invoke<any>("plugin:modular-agent|get_patch_infos", {});
+}
+
+// instances
+
+export async function getPatchSides(patchId: string): Promise<PatchSides> {
+  return await invoke<PatchSides>("plugin:modular-agent|get_patch_sides", { patchId });
+}
+
+/** The instances of a patch, the primary one excepted, oldest first. */
+export async function getPatchInstances(patchId: string): Promise<InstanceInfo[]> {
+  return await invoke<InstanceInfo[]>("plugin:modular-agent|get_patch_instances", { patchId });
+}
+
+/**
+ * What an instance runs, as a patch spec: its copies, under their own module
+ * ids, and the shared modules the patch has now.
+ */
+export async function getInstanceSpec(patchId: string, instance: InstanceId): Promise<PatchSpec> {
+  return await invoke<PatchSpec>("plugin:modular-agent|get_instance_spec", {
+    patchId,
+    instance,
+  });
 }
 
 // module

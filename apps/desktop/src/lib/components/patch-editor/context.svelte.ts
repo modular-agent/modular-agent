@@ -6,9 +6,12 @@ import { getContext, setContext, untrack } from "svelte";
 import type { useSvelteFlow } from "@xyflow/svelte";
 import { toast } from "svelte-sonner";
 import {
+  getInstanceSpec,
   getModuleSpec,
   getModuleStatuses,
   getPatchInfo,
+  getPatchInstances,
+  getPatchSides,
   getPatchSpec,
   setModuleConfigs,
   startPatch as startPatchAPI,
@@ -17,6 +20,9 @@ import {
   updatePatchSpec,
   type ModuleSpec,
   type ConnectionSpec,
+  type InstanceId,
+  type InstanceInfo,
+  type PatchSides,
 } from "tauri-plugin-modular-agent-api";
 
 import { goto } from "$app/navigation";
@@ -58,7 +64,14 @@ import {
   type NodePositionDelta,
 } from "./history.svelte";
 import { InspectorState, EXTENSION_KEYS } from "./inspector-state.svelte";
-import { reconcileFlow } from "./merge";
+import {
+  findInstance,
+  invalidConnKeys,
+  keepShown,
+  restoreNodes,
+  withoutSelection,
+} from "./instances";
+import { edgeKey, reconcileFlow } from "./merge";
 
 async function withErrorToast<T>(fn: () => Promise<T>, message: string): Promise<T | undefined> {
   try {
@@ -175,6 +188,32 @@ export class EditorState {
   selectedCount = $derived(this.nodes.filter((n) => n.selected).length);
   dirty = $derived.by(() => this.history.dirty);
 
+  // Instances. Core works out the sides from the connections and lists the
+  // instances; the editor shows what it reports.
+  sides = $state.raw<PatchSides>({ per_instance: [], invalid_connections: [] });
+  instances = $state.raw<InstanceInfo[]>([]);
+  // The instance on the canvas; null is the primary one, which is what the
+  // patch's spec describes and the only one that can be edited.
+  selectedInstance = $state.raw<InstanceId | null>(null);
+  readonly = $derived(this.selectedInstance !== null);
+  shownInstance = $derived(findInstance(this.instances, this.selectedInstance));
+  // Ids of the per-instance modules among the nodes on the canvas: the
+  // copies when an instance is shown.
+  perInstanceIds = $derived(
+    new Set(
+      this.shownInstance ? Object.values(this.shownInstance.modules) : this.sides.per_instance,
+    ),
+  );
+  // An instance has no copy of an invalid connection.
+  invalidConnKeys = $derived(this.readonly ? new Set<string>() : invalidConnKeys(this.sides));
+
+  // The primary instance's nodes and edges while another one is on the canvas
+  private primaryFlow: { nodes: PatchNode[]; edges: PatchEdge[] } | null = null;
+  // Generation token: a switch started later wins over one still fetching.
+  private viewGen = 0;
+  private instancesRefreshing = false;
+  private instancesOutdated = false;
+
   // Drag state for undo
   private dragStartPositions: Map<string, { x: number; y: number }> | null = null;
 
@@ -224,6 +263,14 @@ export class EditorState {
       };
     });
 
+    // The sides follow the connections and an instance is stale once the
+    // structure changed, so both are fetched again on either event.
+    $effect(() => {
+      void sharedPatchEvents.structureRevision[this.patch_id];
+      void sharedPatchEvents.instancesChanged[this.patch_id];
+      untrack(() => void this.refreshInstances());
+    });
+
     // Adopt run-state changes made outside this window (MCP, auto-start, tray).
     // Our own start/stop carries origin "desktop" and never reaches here.
     $effect(() => {
@@ -270,6 +317,10 @@ export class EditorState {
       if (flow.nodes === lastSyncedFlowNodes && flow.edges === lastSyncedFlowEdges) return;
       lastSyncedFlowNodes = flow.nodes;
       lastSyncedFlowEdges = flow.edges;
+      if (this.primaryFlow) {
+        this.primaryFlow = { nodes: [...flow.nodes], edges: [...flow.edges] };
+        return;
+      }
       this.nodes = [...flow.nodes];
       this.edges = [...flow.edges];
     });
@@ -434,13 +485,102 @@ export class EditorState {
     return this.props.svelteFlow;
   }
 
+  // --- Instances ---
+
+  /**
+   * Puts an instance on the canvas, or the primary one for null. Any other
+   * than the primary one is shown read-only: an edit changes the patch, which
+   * is what the primary instance runs.
+   */
+  async selectInstance(id: InstanceId | null) {
+    const gen = ++this.viewGen;
+    if (id === null) {
+      this.showPrimary();
+      return;
+    }
+    await withErrorToast(() => this.showInstance(id, gen), "Failed to show instance");
+  }
+
+  private async showInstance(id: InstanceId, gen: number) {
+    const spec = await getInstanceSpec(this.patch_id, id);
+    if (gen !== this.viewGen || !this.isTabOpen()) return;
+
+    const target = patchToFlow({ id: this.patch_id, name: this.name, running: this.running }, spec);
+    if (this.primaryFlow === null) {
+      this.primaryFlow = { nodes: this.nodes, edges: this.edges };
+      this.nodes = withoutSelection(this.nodes);
+      this.edges = withoutSelection(this.edges);
+    }
+    // A node already on the canvas stays as it is, with what it displays: a
+    // shared module is the same module in every instance, and nothing edits
+    // a copy.
+    this.nodes = keepShown(this.nodes, target.nodes, (node) => node.id);
+    this.edges = keepShown(this.edges, target.edges, edgeKey);
+    this.selectedInstance = id;
+  }
+
+  private showPrimary() {
+    const primary = this.primaryFlow;
+    if (!primary) return;
+    this.primaryFlow = null;
+    this.nodes = restoreNodes(primary.nodes, this.nodes);
+    this.edges = primary.edges;
+    this.selectedInstance = null;
+    // Changes from outside this window were not merged in the meantime.
+    void this.applyExternalChanges();
+  }
+
+  /**
+   * Fetches the sides and the instances again. Requests arriving while one
+   * is under way are folded into a single further round.
+   */
+  private async refreshInstances() {
+    if (this.instancesRefreshing) {
+      this.instancesOutdated = true;
+      return;
+    }
+    this.instancesRefreshing = true;
+    try {
+      do {
+        this.instancesOutdated = false;
+        await withErrorLog(() => this.fetchInstances(), "Failed to fetch instances");
+      } while (this.instancesOutdated);
+    } finally {
+      this.instancesRefreshing = false;
+    }
+  }
+
+  private async fetchInstances() {
+    if (!this.isTabOpen()) return;
+    const [sides, instances] = await Promise.all([
+      getPatchSides(this.patch_id),
+      getPatchInstances(this.patch_id),
+    ]);
+    this.sides = sides;
+    this.instances = instances;
+
+    const selected = this.selectedInstance;
+    if (!selected) return;
+    if (!findInstance(instances, selected)) {
+      // Released: stopping the patch releases every instance.
+      this.viewGen++;
+      this.showPrimary();
+      toast.info(`Instance "${selected.value}" was released`);
+      return;
+    }
+    // The shared modules around the instance's copies follow the patch.
+    await this.showInstance(selected, this.viewGen);
+  }
+
   // --- Undo/Redo ---
 
   async undo() {
+    if (this.readonly) return;
     await this.history.undo(this);
   }
 
   async redo() {
+    if (this.readonly) return;
     await this.history.redo(this);
   }
 
@@ -542,6 +682,7 @@ export class EditorState {
   // --- Node/Edge operations ---
 
   async addModule(moduleName: string, position?: { x: number; y: number }) {
+    if (this.readonly) return;
     const flowPos =
       position !== undefined
         ? this.svelteFlow.screenToFlowPosition(position)
@@ -652,6 +793,7 @@ export class EditorState {
   }
 
   async cutNodesAndEdges() {
+    if (this.readonly) return;
     const [selectedNodes, selectedEdges] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0 && selectedEdges.length === 0) {
       return;
@@ -678,7 +820,7 @@ export class EditorState {
   }
 
   async deleteSelectedNodesAndEdges() {
-    if (this.history.executing) return;
+    if (this.readonly || this.history.executing) return;
     const [selectedNodes, selectedEdges] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0 && selectedEdges.length === 0) return;
 
@@ -712,6 +854,7 @@ export class EditorState {
    *   the original position and falls back to the viewport center.
    */
   async pasteNodesAndEdges(canvasRect: DOMRect, screenPos?: { x: number; y: number }) {
+    if (this.readonly) return;
     const [copiedModules, copiedConnections, text] = await this.readCopied();
     if (copiedModules.length === 0) {
       return;
@@ -789,6 +932,7 @@ export class EditorState {
   }
 
   selectAllNodesAndEdges() {
+    if (this.readonly) return;
     const { updateNode, updateEdge } = this.svelteFlow;
     this.nodes.forEach((node) => {
       updateNode(node.id, { selected: true });
@@ -992,6 +1136,7 @@ export class EditorState {
     newWidth: number,
     newHeight: number,
   ) {
+    if (this.readonly) return;
     const cmd = new ResizeNodeCommand(nodeId, oldWidth, oldHeight, newWidth, newHeight);
     // SvelteFlow already resized the node. Backend persist + push.
     await withErrorLog(
@@ -1004,6 +1149,9 @@ export class EditorState {
   // --- Config/Title updates (for undo support) ---
 
   async updateNodeConfig(nodeId: string, key: string, oldValue: unknown, newValue: unknown) {
+    // Also what keeps a control on a copy (a button, an input) from sending
+    // into an instance: test input goes to the primary one.
+    if (this.readonly) return;
     const node = this.nodes.find((n) => n.id === nodeId);
     if (!node) return;
 
@@ -1025,12 +1173,14 @@ export class EditorState {
   }
 
   updateNodeTitle(nodeId: string, oldTitle: string | null, newTitle: string | null) {
+    if (this.readonly) return;
     this.svelteFlow.updateNodeData(nodeId, { title: newTitle });
     const cmd = new UpdateTitleCommand(nodeId, oldTitle, newTitle);
     this.history.push(cmd);
   }
 
   async updateNodeExtension(nodeId: string, key: string, oldValue: any, newValue: any) {
+    if (this.readonly) return;
     this.svelteFlow.updateNodeData(nodeId, { [key]: newValue ?? undefined });
     if (key === "port_colors") this.refreshEdgeColorsForNode(nodeId, newValue);
     await withErrorLog(
@@ -1093,7 +1243,8 @@ export class EditorState {
    * the host's flow record — that would roll the canvas back to load-time state.
    */
   private async applyExternalChanges() {
-    if (!this.isTabOpen()) return;
+    // The canvas shows an instance: showPrimary() merges on the way back.
+    if (this.readonly || !this.isTabOpen()) return;
     const gen = ++this.mergeGen;
     const mutationSeq = this.history.mutationSeq;
     try {
@@ -1103,7 +1254,7 @@ export class EditorState {
       if (gen !== this.mergeGen) return;
       // Tab may have been closed during IPC (e.g. external patch removal)
       if (!this.isTabOpen()) return;
-      if (!info || !spec) return;
+      if (!info || !spec || this.readonly) return;
       // A local edit started or completed during IPC: the fetched snapshot
       // may predate it, so discard it and re-arm instead of applying.
       if (
@@ -1141,7 +1292,7 @@ export class EditorState {
       const spec = await getPatchSpec(this.patch_id);
       if (gen !== this.mergeGen) return;
       if (!this.isTabOpen()) return;
-      if (!info || !spec) return;
+      if (!info || !spec || this.readonly) return;
 
       const flow = patchToFlow(info, spec);
       this.nodes = [...flow.nodes];
@@ -1157,6 +1308,7 @@ export class EditorState {
   // --- Context menu ---
 
   showNodeContextMenu(x: number, y: number) {
+    if (this.readonly) return;
     this.openPaneContextMenu = false;
     this.openModuleList = false;
     this.nodeContextMenuX = x;
@@ -1169,6 +1321,7 @@ export class EditorState {
   }
 
   showPaneContextMenu(x: number, y: number) {
+    if (this.readonly) return;
     this.openNodeContextMenu = false;
     this.openModuleList = false;
     this.paneContextMenuX = x;
@@ -1181,6 +1334,7 @@ export class EditorState {
   }
 
   showModuleList(x: number, y: number) {
+    if (this.readonly) return;
     this.hideNodeContextMenu();
     this.hidePaneContextMenu();
     this.moduleListOriginX = x;

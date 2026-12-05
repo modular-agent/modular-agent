@@ -4,6 +4,8 @@
 
   import { BaseEdge, getBezierEdgeCenter, type EdgeProps } from "@xyflow/svelte";
 
+  import { useEditor } from "$lib/components/patch-editor/context.svelte";
+  import { connKey } from "$lib/components/patch-editor/merge";
   import { sharedModuleEvents } from "$lib/shared.svelte";
 
   import { controlPoint } from "./bezier-utils";
@@ -16,6 +18,8 @@
     targetX,
     targetY,
     targetPosition,
+    source,
+    sourceHandleId,
     target,
     targetHandleId,
     style,
@@ -25,6 +29,14 @@
     markerStart,
     markerEnd,
   }: EdgeProps = $props();
+
+  const editor = useEditor();
+
+  // Joins a per-instance module to a shared one past Enter Instance and Exit
+  // Instance: it stays in the patch and delivers nothing.
+  const invalid = $derived(
+    editor.invalidConnKeys.has(connKey(source, sourceHandleId, target, targetHandleId)),
+  );
 
   let pathData = $derived.by(() => {
     const [scx, scy] = controlPoint(sourcePosition, sourceX, sourceY, targetX, targetY);
@@ -76,6 +88,9 @@
   );
 </script>
 
+{#if invalid}
+  <path class="invalid-outline" d={pathData.path} />
+{/if}
 <BaseEdge
   {id}
   path={pathData.path}
@@ -88,3 +103,13 @@
   interactionWidth={interactionWidth ?? 8}
   style={edgeStyle}
 />
+
+<style>
+  /* Wider than the 8px wire, so it shows as a red border along both sides. */
+  .invalid-outline {
+    fill: none;
+    stroke: var(--color-destructive);
+    stroke-width: 14px;
+    stroke-linecap: round;
+  }
+</style>

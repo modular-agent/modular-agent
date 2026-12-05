@@ -25,7 +25,7 @@ export type ReconcileResult = {
   changed: boolean;
 };
 
-function edgeKey(edge: PatchEdge): string {
+export function edgeKey(edge: PatchEdge): string {
   return connKey(edge.source, edge.sourceHandle, edge.target, edge.targetHandle);
 }
 

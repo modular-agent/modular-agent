@@ -923,7 +923,9 @@ impl ModularAgent {
         // spurious refresh is harmless, an unannounced spec change is not.
         self.emit_module_spec_updated(module_id.to_string());
 
-        if is_structural_spec_patch(value) {
+        if changes_what_runs(value) {
+            self.emit_patch_graph_changed(patch_id);
+        } else if is_structural_spec_patch(value) {
             self.emit_patch_structure_changed(patch_id);
         }
         updated
@@ -944,7 +946,9 @@ impl ModularAgent {
         // A rejected key can follow keys that were already merged, so a
         // failed patch still has to announce the change.
         self.emit_module_spec_updated(module_id.to_string());
-        if is_structural_spec_patch(value) {
+        if changes_what_runs(value) {
+            self.emit_patch_graph_changed(patch_id);
+        } else if is_structural_spec_patch(value) {
             self.emit_patch_structure_changed(patch_id);
         }
         updated
@@ -1022,7 +1026,7 @@ impl ModularAgent {
         patch.add_module(constructed);
         drop(patch);
 
-        self.emit_patch_structure_changed(patch_id);
+        self.emit_patch_graph_changed(patch_id);
 
         Ok(id)
     }
@@ -1094,7 +1098,7 @@ impl ModularAgent {
         self.add_connection_internal(connection.clone(), patch.spec())?;
         patch.add_connection(connection);
         drop(patch);
-        self.emit_patch_structure_changed(patch_id.to_string());
+        self.emit_patch_graph_changed(patch_id.to_string());
         Ok(())
     }
 
@@ -1300,7 +1304,7 @@ impl ModularAgent {
         }
         drop(patch);
 
-        self.emit_patch_structure_changed(patch_id.to_string());
+        self.emit_patch_graph_changed(patch_id.to_string());
 
         Ok((constructed_modules, connections))
     }
@@ -1345,7 +1349,7 @@ impl ModularAgent {
         if !runtime_removed && !spec_removed {
             return Err(Error::ModuleNotFound(module_id.to_string()));
         }
-        self.emit_patch_structure_changed(patch_id.to_string());
+        self.emit_patch_graph_changed(patch_id.to_string());
         Ok(())
     }
 
@@ -1406,7 +1410,7 @@ impl ModularAgent {
         };
         self.remove_connection_internal(&connection);
         drop(patch);
-        self.emit_patch_structure_changed(patch_id.to_string());
+        self.emit_patch_graph_changed(patch_id.to_string());
         Ok(())
     }
 
@@ -2251,10 +2255,21 @@ impl ModularAgent {
     }
 
     pub(crate) fn emit_patch_structure_changed(&self, patch_id: String) {
-        // Every change to a patch's structure is announced here, so this is
-        // where the instances made before it become stale.
-        self.bump_patch_revision(&patch_id);
         self.notify_observers(ModularAgentEvent::PatchStructureChanged { patch_id });
+    }
+
+    /// Announces a structure change after which an instance would be made
+    /// differently — modules or connections added or removed, a module's
+    /// ports or `disabled` changed — which is what makes the instances made
+    /// before it stale. Where a node is drawn and the viewport are structure
+    /// for a host to redraw, and leave what runs as it is.
+    fn emit_patch_graph_changed(&self, patch_id: String) {
+        self.bump_patch_revision(&patch_id);
+        self.emit_patch_structure_changed(patch_id);
+    }
+
+    pub(crate) fn emit_patch_instances_changed(&self, patch_id: String) {
+        self.notify_observers(ModularAgentEvent::PatchInstancesChanged { patch_id });
     }
 
     pub(crate) fn emit_patch_added(&self, patch_id: String, name: Option<String>) {
@@ -2314,6 +2329,15 @@ fn is_structural_spec_patch(value: &JsonValue) -> bool {
     value
         .as_object()
         .is_some_and(|map| map.keys().any(|key| key != "configs"))
+}
+
+/// Whether a module spec patch changes what a copy of the module would be:
+/// its ports or whether it runs at all.
+fn changes_what_runs(value: &JsonValue) -> bool {
+    value.as_object().is_some_and(|map| {
+        map.keys()
+            .any(|key| matches!(key.as_str(), "inputs" | "outputs" | "disabled"))
+    })
 }
 
 /// Carrier for a [`ModularAgentEvent`] together with the origin of the change.
@@ -2423,6 +2447,11 @@ pub enum ModularAgentEvent {
     /// [`ModularAgent::update_module_spec`] when the patch contains keys other
     /// than `configs`, so hosts can refresh their view of the patch.
     PatchStructureChanged { patch_id: String },
+
+    /// An instance of a patch was made or released, so
+    /// [`ModularAgent::get_patch_instances`] lists something else than
+    /// before.
+    PatchInstancesChanged { patch_id: String },
 
     /// A patch was added.
     ///

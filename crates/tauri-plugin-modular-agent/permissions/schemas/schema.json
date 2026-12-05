@@ -379,6 +379,18 @@
           "markdownDescription": "Denies the get_global_configs_map command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_instance_spec command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-instance-spec",
+          "markdownDescription": "Enables the get_instance_spec command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_instance_spec command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-instance-spec",
+          "markdownDescription": "Denies the get_instance_spec command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_module_definition command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-module-definition",
@@ -449,6 +461,30 @@
           "type": "string",
           "const": "deny-get-patch-infos",
           "markdownDescription": "Denies the get_patch_infos command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_patch_instances command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-patch-instances",
+          "markdownDescription": "Enables the get_patch_instances command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_patch_instances command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-patch-instances",
+          "markdownDescription": "Denies the get_patch_instances command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_patch_sides command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-patch-sides",
+          "markdownDescription": "Enables the get_patch_sides command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_patch_sides command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-patch-sides",
+          "markdownDescription": "Denies the get_patch_sides command without any pre-configured scope."
         },
         {
           "description": "Enables the get_patch_spec command without any pre-configured scope.",
@@ -667,10 +703,10 @@
           "markdownDescription": "Denies the write_channel command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-new-patch`\n- `allow-add-patch`\n- `allow-add-patch-with-name`\n- `allow-remove-patch`\n- `allow-start-patch`\n- `allow-stop-patch`\n- `allow-open-patch-from-file`\n- `allow-save-patch`\n- `allow-get-patch-spec`\n- `allow-update-patch-spec`\n- `allow-get-patch-info`\n- `allow-get-patch-infos`\n- `allow-get-module-definition`\n- `allow-get-module-definitions`\n- `allow-get-module-spec`\n- `allow-update-module-spec`\n- `allow-new-module-spec`\n- `allow-add-module`\n- `allow-remove-module`\n- `allow-add-connection`\n- `allow-remove-connection`\n- `allow-add-modules-and-connections`\n- `allow-start-module`\n- `allow-stop-module`\n- `allow-get-module-statuses`\n- `allow-set-module-configs`\n- `allow-get-global-configs`\n- `allow-get-global-configs-map`\n- `allow-set-global-configs`\n- `allow-set-global-configs-map`\n- `allow-write-channel`",
+          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-new-patch`\n- `allow-add-patch`\n- `allow-add-patch-with-name`\n- `allow-remove-patch`\n- `allow-start-patch`\n- `allow-stop-patch`\n- `allow-open-patch-from-file`\n- `allow-save-patch`\n- `allow-get-patch-spec`\n- `allow-update-patch-spec`\n- `allow-get-patch-info`\n- `allow-get-patch-infos`\n- `allow-get-patch-sides`\n- `allow-get-patch-instances`\n- `allow-get-instance-spec`\n- `allow-get-module-definition`\n- `allow-get-module-definitions`\n- `allow-get-module-spec`\n- `allow-update-module-spec`\n- `allow-new-module-spec`\n- `allow-add-module`\n- `allow-remove-module`\n- `allow-add-connection`\n- `allow-remove-connection`\n- `allow-add-modules-and-connections`\n- `allow-start-module`\n- `allow-stop-module`\n- `allow-get-module-statuses`\n- `allow-set-module-configs`\n- `allow-get-global-configs`\n- `allow-get-global-configs-map`\n- `allow-set-global-configs`\n- `allow-set-global-configs-map`\n- `allow-write-channel`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-new-patch`\n- `allow-add-patch`\n- `allow-add-patch-with-name`\n- `allow-remove-patch`\n- `allow-start-patch`\n- `allow-stop-patch`\n- `allow-open-patch-from-file`\n- `allow-save-patch`\n- `allow-get-patch-spec`\n- `allow-update-patch-spec`\n- `allow-get-patch-info`\n- `allow-get-patch-infos`\n- `allow-get-module-definition`\n- `allow-get-module-definitions`\n- `allow-get-module-spec`\n- `allow-update-module-spec`\n- `allow-new-module-spec`\n- `allow-add-module`\n- `allow-remove-module`\n- `allow-add-connection`\n- `allow-remove-connection`\n- `allow-add-modules-and-connections`\n- `allow-start-module`\n- `allow-stop-module`\n- `allow-get-module-statuses`\n- `allow-set-module-configs`\n- `allow-get-global-configs`\n- `allow-get-global-configs-map`\n- `allow-set-global-configs`\n- `allow-set-global-configs-map`\n- `allow-write-channel`"
+          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-new-patch`\n- `allow-add-patch`\n- `allow-add-patch-with-name`\n- `allow-remove-patch`\n- `allow-start-patch`\n- `allow-stop-patch`\n- `allow-open-patch-from-file`\n- `allow-save-patch`\n- `allow-get-patch-spec`\n- `allow-update-patch-spec`\n- `allow-get-patch-info`\n- `allow-get-patch-infos`\n- `allow-get-patch-sides`\n- `allow-get-patch-instances`\n- `allow-get-instance-spec`\n- `allow-get-module-definition`\n- `allow-get-module-definitions`\n- `allow-get-module-spec`\n- `allow-update-module-spec`\n- `allow-new-module-spec`\n- `allow-add-module`\n- `allow-remove-module`\n- `allow-add-connection`\n- `allow-remove-connection`\n- `allow-add-modules-and-connections`\n- `allow-start-module`\n- `allow-stop-module`\n- `allow-get-module-statuses`\n- `allow-set-module-configs`\n- `allow-get-global-configs`\n- `allow-get-global-configs-map`\n- `allow-set-global-configs`\n- `allow-set-global-configs-map`\n- `allow-write-channel`"
         }
       ]
     }

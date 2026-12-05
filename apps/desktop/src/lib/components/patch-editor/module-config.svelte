@@ -21,10 +21,12 @@
     name: string;
     value: any;
     configSpec: ModuleConfigSpec | undefined;
+    // Shows the value without an input for it, whatever the config spec says.
+    readonly?: boolean;
     updateConfig: (key: string, value: any) => void;
   };
 
-  let { name, value, configSpec, updateConfig }: Props = $props();
+  let { name, value, configSpec, readonly = false, updateConfig }: Props = $props();
 
   // While the input is focused, the value prop is frozen at its focus-time
   // value so external config updates (wire deliveries, MCP edits, other
@@ -240,6 +242,10 @@
   {#if configSpec?.hide_title !== true}
     <h3 class="flex-none">{configSpec?.title || name}</h3>
   {/if}
+  {@render displayValue(v, configSpec)}
+{/snippet}
+
+{#snippet displayValue(v: any, configSpec: ModuleConfigSpec | undefined)}
   {@const ty = inferTypeForDisplay(configSpec, v)}
   {#if v instanceof Array && ty !== "object" && ty !== "message"}
     <div class="flex-none flex flex-col gap-2">
@@ -489,7 +495,11 @@
   </div>
   {@const Widget = configSpec && getConfigWidget(ty)}
   {#if Widget && configSpec}
-    <Widget configKey={name} {value} {configSpec} readonly={false} {updateConfig} />
+    <Widget configKey={name} {value} {configSpec} {readonly} {updateConfig} />
+  {:else if readonly && ty === "unit"}
+    <Button class="nodrag flex-none" variant="outline" disabled />
+  {:else if readonly}
+    {@render displayValue(value, configSpec)}
   {:else}
     {@const renderInput = inputRenderers[ty ?? "default"] ?? inputRenderers.default}
     {@render renderInput(name, value)}

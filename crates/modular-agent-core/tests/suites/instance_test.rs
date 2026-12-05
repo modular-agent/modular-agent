@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use ma::test_utils::ProbeReceiver;
 use ma::{
-    ChannelKey, ChannelScope, Error, InstanceLifetime, ModularAgent, ModularAgentEvent,
-    ModuleConfigs, ModuleContext, Value,
+    ChannelKey, ChannelScope, ConnectionSpec, Error, InstanceId, InstanceLifetime, ModularAgent,
+    ModularAgentEvent, ModuleConfigs, ModuleContext, PatchSpec, Value,
 };
 use serial_test::serial;
 
@@ -466,12 +466,32 @@ async fn an_edit_reaches_the_primary_instance_and_the_instances_made_after_it() 
             .collect()
     };
     assert_eq!(stale(&ma), [("a".into(), false), ("b".into(), false)]);
-    net.module(SlowForwardModule::DEF_NAME, &[]).await;
+    // Neither does moving a node or the viewport: a host redraws, and the
+    // instances run what a new one would.
+    ma.update_module_spec(&emit, &serde_json::json!({ "x": 10 }))
+        .await
+        .unwrap();
+    ma.update_patch_spec(
+        &net.patch_id,
+        &serde_json::json!({ "viewport": { "zoom": 2 } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stale(&ma), [("a".into(), false), ("b".into(), false)]);
+    let spare = net.module(SlowForwardModule::DEF_NAME, &[]).await;
     assert_eq!(stale(&ma), [("a".into(), true), ("b".into(), true)]);
     assert_eq!(send(&source, keyed("c")).await, numbered(10));
     assert_eq!(
         stale(&ma),
         [("a".into(), true), ("b".into(), true), ("c".into(), false)]
+    );
+    // A module's ports are part of what an instance is made from.
+    ma.update_module_spec(&spare, &serde_json::json!({ "outputs": ["other"] }))
+        .await
+        .unwrap();
+    assert_eq!(
+        stale(&ma),
+        [("a".into(), true), ("b".into(), true), ("c".into(), true)]
     );
 
     net.stop().await;
@@ -870,13 +890,182 @@ async fn nothing_is_per_instance_in_a_patch_without_an_entry() {
         net.emit_in(&source, ctx, Value::integer(0)).await;
         assert_eq!(probe.recv().await.unwrap().1, Value::integer(expected));
     }
-    assert!(
-        ma.get_patch_invalid_connections(&net.patch_id)
-            .unwrap()
-            .is_empty()
-    );
+    let sides = ma.get_patch_sides(&net.patch_id).unwrap();
+    assert!(sides.per_instance.is_empty());
+    assert!(sides.invalid_connections.is_empty());
 
     net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn a_module_is_per_instance_while_it_is_connected_to_one_that_is() {
+    let ma = setup().await;
+    let net = Net::new(&ma);
+    let counter = net.module(CounterModule::DEF_NAME, &[]).await;
+    let forward = net.module(SlowForwardModule::DEF_NAME, &[]).await;
+    let _net = keyed_net(&net, &counter, PORT_COUNT).await;
+    let per_instance = || ma.get_patch_sides(&net.patch_id).unwrap().per_instance;
+
+    assert_eq!(per_instance(), [counter.as_str()]);
+
+    net.connect((&counter, PORT_COUNT), (&forward, PORT_IN))
+        .await;
+    assert_eq!(per_instance(), [counter.as_str(), forward.as_str()]);
+
+    let connection = ConnectionSpec {
+        source: counter.clone(),
+        source_handle: PORT_COUNT.to_string(),
+        target: forward.clone(),
+        target_handle: PORT_IN.to_string(),
+        ..Default::default()
+    };
+    ma.remove_connection(&net.patch_id, &connection)
+        .await
+        .unwrap();
+    assert_eq!(per_instance(), [counter.as_str()]);
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn an_instance_spec_lists_the_copies_the_instance_was_made_with() {
+    let ma = setup().await;
+    let net = Net::new(&ma);
+    let emit = net
+        .module(EmitConfigModule::DEF_NAME, &[(CONFIG_VALUE, numbered(1))])
+        .await;
+    let (source, probe) = keyed_net(&net, &emit, PORT_OUT).await;
+    net.emit(&source, keyed("a")).await;
+    probe.recv().await.unwrap();
+
+    let instance = ma.get_patch_instances(&net.patch_id).unwrap().remove(0);
+    let copy = instance.modules.values().next().unwrap().clone();
+    let module_ids = |spec: &PatchSpec| -> Vec<String> {
+        spec.modules
+            .iter()
+            .map(|module| module.id.clone())
+            .collect()
+    };
+    let ends = |spec: &PatchSpec| -> Vec<(String, String)> {
+        let mut ends: Vec<_> = spec
+            .connections
+            .iter()
+            .map(|connection| (connection.source.clone(), connection.target.clone()))
+            .collect();
+        ends.sort();
+        ends
+    };
+    let in_instance = |id: String| if id == emit { copy.clone() } else { id };
+
+    // The copy stands where the module it was copied from is in the patch,
+    // connections included.
+    let patch = ma.get_patch_spec(&net.patch_id).await.unwrap();
+    let spec = ma
+        .get_instance_spec(&net.patch_id, &instance.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        module_ids(&spec),
+        expected_modules(&module_ids(&patch), &emit, &copy)
+    );
+    let mut expected: Vec<(String, String)> = ends(&patch)
+        .into_iter()
+        .map(|(source, target)| (in_instance(source), in_instance(target)))
+        .collect();
+    expected.sort();
+    assert_eq!(ends(&spec), expected);
+
+    // The copy has the config it was made with, whatever the patch has now.
+    let mut configs = ModuleConfigs::new();
+    configs.set(CONFIG_VALUE.to_string(), numbered(10));
+    ma.set_module_configs(emit.clone(), configs).await.unwrap();
+    until_config_is(&ma, &emit, &numbered(10)).await;
+    let config_of_copy = |spec: &PatchSpec| {
+        let module = spec.modules.iter().find(|module| module.id == copy);
+        module
+            .and_then(|module| module.configs.as_ref())
+            .and_then(|configs| configs.get(CONFIG_VALUE).ok().cloned())
+    };
+    let spec = ma
+        .get_instance_spec(&net.patch_id, &instance.id)
+        .await
+        .unwrap();
+    assert_eq!(config_of_copy(&spec), Some(numbered(1)));
+
+    // A per-instance module the patch gets afterwards is not in the
+    // instance, and one it loses still is.
+    let added = net.module(SlowForwardModule::DEF_NAME, &[]).await;
+    net.connect((&emit, PORT_OUT), (&added, PORT_IN)).await;
+    let spec = ma
+        .get_instance_spec(&net.patch_id, &instance.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        module_ids(&spec),
+        expected_modules(&module_ids(&patch), &emit, &copy)
+    );
+    ma.remove_module(&net.patch_id, &emit).await.unwrap();
+    let spec = ma
+        .get_instance_spec(&net.patch_id, &instance.id)
+        .await
+        .unwrap();
+    assert!(module_ids(&spec).contains(&copy));
+    assert_eq!(config_of_copy(&spec), Some(numbered(1)));
+    assert!(ends(&spec).iter().any(|(source, _)| *source == copy));
+
+    let unknown = InstanceId {
+        lifetime: InstanceLifetime::Persistent,
+        value: "b".to_string(),
+    };
+    assert!(matches!(
+        ma.get_instance_spec(&net.patch_id, &unknown).await,
+        Err(Error::InstanceNotFound(_))
+    ));
+
+    net.stop().await;
+    ma.quit();
+}
+
+/// The module ids of a patch with `copy` in the place of `module`.
+fn expected_modules(patch: &[String], module: &str, copy: &str) -> Vec<String> {
+    patch
+        .iter()
+        .map(|id| if id == module { copy } else { id }.to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn making_and_releasing_an_instance_is_announced() {
+    let ma = setup().await;
+    let mut events = ma.subscribe();
+    let net = Net::new(&ma);
+    let counter = net.module(CounterModule::DEF_NAME, &[]).await;
+    let (source, probe) = keyed_net(&net, &counter, PORT_COUNT).await;
+    let mut announced = || {
+        let mut count = 0;
+        while let Ok(envelope) = events.try_recv() {
+            if let ModularAgentEvent::PatchInstancesChanged { patch_id } = envelope.event {
+                assert_eq!(patch_id, net.patch_id);
+                count += 1;
+            }
+        }
+        count
+    };
+
+    net.emit(&source, keyed("a")).await;
+    probe.recv().await.unwrap();
+    assert_eq!(announced(), 1);
+
+    // A value for an instance the patch has makes none.
+    net.emit(&source, keyed("a")).await;
+    probe.recv().await.unwrap();
+    assert_eq!(announced(), 0);
+
+    net.stop().await;
+    assert_eq!(announced(), 1);
+
     ma.quit();
 }
 
@@ -890,8 +1079,9 @@ async fn a_connection_past_the_entry_or_the_exit_delivers_nothing() {
     let primary = entry(&net, "", (&counter, PORT_IN)).await;
     let (source, probe) = keyed_net(&net, &counter, PORT_COUNT).await;
     assert!(
-        ma.get_patch_invalid_connections(&net.patch_id)
+        ma.get_patch_sides(&net.patch_id)
             .unwrap()
+            .invalid_connections
             .is_empty()
     );
 
@@ -911,8 +1101,9 @@ async fn a_connection_past_the_entry_or_the_exit_delivers_nothing() {
     }
 
     let mut invalid: Vec<(String, String)> = ma
-        .get_patch_invalid_connections(&net.patch_id)
+        .get_patch_sides(&net.patch_id)
         .unwrap()
+        .invalid_connections
         .into_iter()
         .map(|connection| (connection.source, connection.target))
         .collect();
@@ -952,14 +1143,19 @@ async fn a_connection_past_the_entry_or_the_exit_delivers_nothing() {
     }
 
     // Removing the connections leaves nothing invalid.
-    for connection in ma.get_patch_invalid_connections(&net.patch_id).unwrap() {
+    for connection in ma
+        .get_patch_sides(&net.patch_id)
+        .unwrap()
+        .invalid_connections
+    {
         ma.remove_connection(&net.patch_id, &connection)
             .await
             .unwrap();
     }
     assert!(
-        ma.get_patch_invalid_connections(&net.patch_id)
+        ma.get_patch_sides(&net.patch_id)
             .unwrap()
+            .invalid_connections
             .is_empty()
     );
 
