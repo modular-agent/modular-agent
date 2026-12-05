@@ -994,10 +994,10 @@ impl McpServer {
 
     /// Get which modules of a patch are copied for each instance, and which
     /// connections are invalid. Modules between an Enter Instance and an
-    /// Exit Instance are per-instance; a connection that joins one of them
-    /// to a shared module directly delivers nothing. Call it after editing
-    /// connections around those two modules: invalid_connections should be
-    /// empty.
+    /// Exit Instance, or between the tool_in and tool_out of a Custom Tool,
+    /// are per-instance; a connection that joins one of them to a shared
+    /// module directly delivers nothing. Call it after editing connections
+    /// around those modules: invalid_connections should be empty.
     #[tool]
     async fn get_patch_sides(
         &self,
@@ -1023,7 +1023,8 @@ impl McpServer {
     }
 
     /// List the instances a running patch has besides its primary one. A
-    /// patch gets one per key that reaches an Enter Instance.
+    /// patch gets one per key that reaches an Enter Instance, and one per
+    /// call of a Custom Tool for as long as the call runs.
     #[tool]
     async fn get_patch_instances(
         &self,

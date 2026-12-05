@@ -15,7 +15,7 @@ use crate::common::modules::{
     FreshContextModule, PORT_COUNT, PORT_IN, PORT_OUT, SlowForwardModule, TRACKED_ALIVE,
     TrackedForwardModule,
 };
-use crate::common::net::Net;
+use crate::common::net::{Net, instance_count, until};
 
 const EXT_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
 const EXT_OUT_DEF: &str = "modular_agent_core::channel_module::ExternalChannelOutModule";
@@ -54,21 +54,6 @@ fn keyed(key: &str) -> Value {
 /// A value that tells one config or message from another.
 fn numbered(n: i64) -> Value {
     json(serde_json::json!({ "n": n }))
-}
-
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting until {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-fn instance_count(net: &Net) -> usize {
-    net.ma.get_patch_instances(&net.patch_id).unwrap().len()
 }
 
 async fn expect_quiet(probe: &ProbeReceiver) {

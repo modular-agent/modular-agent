@@ -118,11 +118,12 @@ its primary instance and runs as before.
   of a `shared` type are on the shared side, except the ones its definition lists in
   `instance_inputs` / `instance_outputs`: the output of **Enter Instance** and the input
   of **Exit Instance** (`instance_module.rs`), which is where the instances of a patch
-  begin and end. A module of any other type is per-instance when it is connected to an
-  instance-side port, directly or through other such modules, and shared otherwise;
-  `config:` connections count like any other. A patch with neither of the two
-  therefore has no per-instance module. `Sides` is worked out per patch on the first
-  delivery after a module or connection of a primary instance changed
+  begin and end, and both ports of **Custom Tool** (`tool.rs`), which is the two at
+  once for a tool patch. A module of any other type is per-instance when it is
+  connected to an instance-side port, directly or through other such modules, and
+  shared otherwise; `config:` connections count like any other. A patch with none of
+  the three therefore has no per-instance module. `Sides` is worked out per patch on
+  the first delivery after a module or connection of a primary instance changed
   (`Instances::structure`).
 - **Invalid connections**: a connection that joins a per-instance module to a
   shared-side port — one that bypasses Enter Instance or Exit Instance — stays in the
@@ -143,7 +144,7 @@ its primary instance and runs as before.
     and the instance is released when the last is gone — or `set_instance_release_timeout`
     (30 s) after the handle was dropped, since a module that keeps contexts never lets go.
     One per call, request, item. A value arriving for a released instance is discarded:
-    only the issuer makes a scoped instance.
+    only the issuer makes a scoped instance. Custom Tool makes one for each call.
 - **Where the key is read**: only on a connection from a shared module to a per-instance
   one (`ModularAgent::route`, called from `message.rs`). No key, or another patch's: the
   primary instance. Otherwise the instance the key names; its queue for that connection
@@ -207,6 +208,22 @@ copied for each instance.
   set.
 - **ExitInstanceModule** (`Exit Instance`): passes a value on unchanged, from the
   modules of an instance to the shared ones. The flow keeps its key.
+
+**CustomToolModule** (`Custom Tool`, `tool.rs`) is shared with both ports on the instance
+side: what is connected between `tool_in` and `tool_out` is copied for each instance.
+Its `instance` config says which instance a call runs in; any other value fails the
+call.
+
+- `per_call` (default): a scoped instance made for the call. The call holds the
+  `ScopedInstance` until its result arrives, it times out or it is cancelled.
+- `inherit`: the persistent instance named after the caller's key (the caller's patch
+  id and the key's value). A caller already in an instance of the tool's patch stays
+  in it; one without a key gets the primary instance.
+- `none`: the primary instance, whatever key the caller has.
+
+A value on `tool_out` answers the call whose scoped instance it comes from, and
+otherwise the call registered under its context id. Only `per_call` therefore tells
+apart two calls that one flow has under way at once.
 
 ## Usage Example
 

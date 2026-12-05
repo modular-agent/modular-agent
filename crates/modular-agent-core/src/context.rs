@@ -172,6 +172,14 @@ impl ModuleContext {
             ..self.clone()
         }
     }
+
+    /// Returns a new context carrying no key.
+    pub(crate) fn without_key(&self) -> Self {
+        Self {
+            key: None,
+            ..self.clone()
+        }
+    }
 }
 
 // ID generation
