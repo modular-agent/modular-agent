@@ -127,8 +127,7 @@ its primary instance and runs as before.
 - **Invalid connections**: a connection that joins a per-instance module to a
   shared-side port — one that bypasses Enter Instance or Exit Instance — stays in the
   patch and delivers nothing: a value sent on it is discarded, with one warning per
-  connection, and no instance copies it. `get_patch_invalid_connections(patch_id)` lists
-  them for a host to mark.
+  connection, and no instance copies it.
 
 - **Key**: a context carries at most one `InstanceKey` (`ctx.key()`), in a field of its
   own. It belongs to one patch; in any other patch the flow counts as unkeyed. An
@@ -159,8 +158,9 @@ its primary instance and runs as before.
   made copies the patch as it is then. Where the two disagree — a value for a node the
   instance lacks, or for a shared module the patch no longer has — the value is
   discarded with one warning per instance and target.
-  `InstanceInfo::stale` says the patch's structure changed since (config edits do not
-  count).
+  `InstanceInfo::stale` says an instance made now would differ: modules or connections
+  were added or removed, or a module's ports or `disabled` changed. Config edits do not
+  count, nor does where a node is drawn.
 - **What instances are copied from**: `Instances` keeps, per module, its node id, the
   instance-side ports of a shared type and — for the other modules of a primary
   instance, any of which a connection can make per-instance — its spec. The
@@ -171,9 +171,16 @@ its primary instance and runs as before.
   new persistent instance is discarded and `create_scoped_instance` fails). Stopping a
   patch releases its instances; a release stops and removes the copies and drops the
   instance's channels. `try_output` never makes an instance.
-- **Hosts**: `get_patch_instances(patch_id)` lists the instances with node id → module
-  id. Events of a copy carry the copy's module id, which is in no patch spec.
-  `QueueDepths` includes the queues into instances.
+- **Hosts**: `get_patch_sides(patch_id)` returns the per-instance modules of the primary
+  instance and the invalid connections, for a host to mark. `get_patch_instances(patch_id)`
+  lists the instances with node id → module id, and `PatchInstancesChanged { patch_id }`
+  says that one was made or released. `get_instance_spec(patch_id, id)` is what an
+  instance runs, as a `PatchSpec`: its copies under their own module ids — the ones it
+  was made with, so a copy whose node has left the patch is listed and a per-instance
+  module added since is not — next to the shared modules the patch has now, with the
+  connections values travel on between them. Events of a copy carry the copy's module
+  id, which is in no patch spec. `QueueDepths` includes the queues into instances. The
+  built-in MCP server exposes `get_patch_sides` and `get_patch_instances`.
 
 ## Built-in Channel Modules
 

@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
 use modular_agent_core::{
-    ChannelKey, ConnectionSpec, ModuleConfigs, ModuleConfigsMap, ModuleContext, ModuleDefinition,
-    ModuleDefinitions, ModuleSpec, ModuleStatus, PatchSpec, Value,
+    ChannelKey, ConnectionSpec, InstanceId, InstanceInfo, ModuleConfigs, ModuleConfigsMap,
+    ModuleContext, ModuleDefinition, ModuleDefinitions, ModuleSpec, ModuleStatus, PatchSides,
+    PatchSpec, Value,
 };
 use serde_json::Value as JsonValue;
 use tauri::{AppHandle, Runtime};
@@ -95,6 +96,33 @@ pub async fn get_patch_info<R: Runtime>(
 #[tauri::command]
 pub async fn get_patch_infos<R: Runtime>(app: AppHandle<R>) -> Vec<modular_agent_core::PatchInfo> {
     app.ma().get_patch_infos().await
+}
+
+// instances
+
+#[tauri::command]
+pub fn get_patch_sides<R: Runtime>(app: AppHandle<R>, patch_id: String) -> Result<PatchSides> {
+    app.ma().get_patch_sides(&patch_id).map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn get_patch_instances<R: Runtime>(
+    app: AppHandle<R>,
+    patch_id: String,
+) -> Result<Vec<InstanceInfo>> {
+    app.ma().get_patch_instances(&patch_id).map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_instance_spec<R: Runtime>(
+    app: AppHandle<R>,
+    patch_id: String,
+    instance: InstanceId,
+) -> Result<PatchSpec> {
+    app.ma()
+        .get_instance_spec(&patch_id, &instance)
+        .await
+        .map_err(Into::into)
 }
 
 // module management

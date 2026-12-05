@@ -7,6 +7,7 @@
     ControlButton,
     Controls,
     MiniMap,
+    Panel,
     SvelteFlow,
     type Connection,
     type NodeEventWithPointer,
@@ -44,6 +45,7 @@
   import type { PatchNode, PatchEdge } from "$lib/types";
 
   import { useEditor } from "./context.svelte";
+  import InstanceSwitcher from "./instance-switcher.svelte";
   import ModuleNode from "./module-node.svelte";
   import NodeContextMenu from "./node-context-menu.svelte";
   import PaneContextMenu from "./pane-context-menu.svelte";
@@ -429,6 +431,7 @@
 
   const handleNodeContextMenu: NodeEventWithPointer<MouseEvent, PatchNode> = ({ event, node }) => {
     event.preventDefault();
+    if (editor.readonly) return;
 
     const [selectedNodes] = editor.selectedNodesAndEdges();
     if (!selectedNodes.some((n) => n.id === node.id)) {
@@ -537,6 +540,9 @@
     minZoom={0.1}
     bind:nodes={editor.nodes}
     {nodeTypes}
+    nodesDraggable={!editor.readonly}
+    nodesConnectable={!editor.readonly}
+    elementsSelectable={!editor.readonly}
     onbeforeconnect={handleBeforeConnect}
     onconnect={handleOnConnect}
     ondelete={handleOnDelete}
@@ -561,6 +567,10 @@
       variant={board.variant}
       patternColor={board.line}
     />
+
+    <Panel position="top-left">
+      <InstanceSwitcher />
+    </Panel>
 
     <Controls>
       {#snippet before()}

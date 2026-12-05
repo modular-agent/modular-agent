@@ -35,7 +35,7 @@ use crate::edge::Inlet;
 use crate::error::{Error, Result};
 use crate::id::new_id;
 use crate::modular_agent::{ConnectionTarget, ModularAgent, QueueDepth};
-use crate::spec::{ConnectionSpec, ModuleSpec};
+use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
 
 const DEFAULT_MAX_INSTANCES: usize = 256;
 const DEFAULT_RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -187,13 +187,29 @@ impl Drop for ScopedInstance {
 pub struct InstanceInfo {
     pub id: InstanceId,
 
-    /// Whether the patch's structure has changed since the instance was
-    /// made. The instance keeps running the definition it was made from.
+    /// Whether an instance made now would differ from this one: modules or
+    /// connections were added to the patch or removed from it, or a module's
+    /// ports or `disabled` changed. The instance keeps running what it was
+    /// made with.
     pub stale: bool,
 
     /// Node id -> id of the module that stands for the node in this
     /// instance.
     pub modules: FnvIndexMap<String, String>,
+}
+
+/// Which side the modules of a patch are on, as worked out from its
+/// connections by [`ModularAgent::get_patch_sides`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PatchSides {
+    /// Ids of the modules that are copied for each instance. Every other
+    /// module of the patch is shared.
+    pub per_instance: Vec<String>,
+
+    /// The connections that join a per-instance module to a shared-side
+    /// port. They stay in the patch and deliver nothing: a value sent on
+    /// one is discarded.
+    pub invalid_connections: Vec<ConnectionSpec>,
 }
 
 /// What core keeps about a module outside the module's own lock, which
@@ -374,6 +390,26 @@ impl Sides {
                     target_handle: target.target_handle.clone(),
                     warned,
                 });
+        }
+        sides
+    }
+
+    /// The sides as a host gets them, in the order of `nodes`.
+    fn to_public(&self, nodes: &FnvIndexMap<String, Node>) -> PatchSides {
+        let mut sides = PatchSides::default();
+        for module_id in nodes.keys() {
+            if self.per_instance.contains(module_id) {
+                sides.per_instance.push(module_id.clone());
+            }
+            for connection in self.invalid.get(module_id).into_iter().flatten() {
+                sides.invalid_connections.push(ConnectionSpec {
+                    source: module_id.clone(),
+                    source_handle: connection.source_handle.clone(),
+                    target: connection.target.clone(),
+                    target_handle: connection.target_handle.clone(),
+                    ..Default::default()
+                });
+            }
         }
         sides
     }
@@ -560,14 +596,13 @@ impl ModularAgent {
             .collect())
     }
 
-    /// The connections of a patch that join a per-instance module to a
-    /// shared-side port. They stay in the patch and deliver nothing: a value
-    /// sent on one is discarded.
+    /// The modules of a patch that are copied for each instance, and the
+    /// connections that join one of them to a shared-side port.
     ///
     /// Between the modules of a patch's instances and its shared modules, a
     /// value passes through a module with a port on each side (Enter
     /// Instance, Exit Instance).
-    pub fn get_patch_invalid_connections(&self, patch_id: &str) -> Result<Vec<ConnectionSpec>> {
+    pub fn get_patch_sides(&self, patch_id: &str) -> Result<PatchSides> {
         if !self.patches.lock().contains_key(patch_id) {
             return Err(Error::PatchNotFound(patch_id.to_string()));
         }
@@ -576,20 +611,107 @@ impl ModularAgent {
         let State { nodes, patches } = &mut *state;
         let patch = patches.entry(patch_id.to_string()).or_default();
         patch.refresh_sides(nodes, &self.connections, patch_id, structure);
-        Ok(patch
-            .sides
-            .invalid
-            .iter()
-            .flat_map(|(source, connections)| {
-                connections.iter().map(|connection| ConnectionSpec {
-                    source: source.clone(),
-                    source_handle: connection.source_handle.clone(),
-                    target: connection.target.clone(),
-                    target_handle: connection.target_handle.clone(),
-                    ..Default::default()
-                })
-            })
-            .collect())
+        Ok(patch.sides.to_public(nodes))
+    }
+
+    /// What an instance of a patch runs, as a patch spec: its copies, under
+    /// their own module ids, and the shared modules the patch has now.
+    ///
+    /// The copies are the ones the instance was made with. One whose node
+    /// has left the patch since is still listed, and a per-instance module
+    /// added since is not, as the instance has no copy of it. A connection
+    /// is listed when values travel on it between two listed modules, which
+    /// leaves out the invalid ones ([`get_patch_sides`](Self::get_patch_sides)).
+    pub async fn get_instance_spec(&self, patch_id: &str, id: &InstanceId) -> Result<PatchSpec> {
+        let mut spec = self
+            .get_patch_spec(patch_id)
+            .await
+            .ok_or_else(|| Error::PatchNotFound(patch_id.to_string()))?;
+        let structure = self.instances.structure.load(Ordering::Acquire);
+        let (copies, sides) = {
+            let mut state = self.instances.state.lock();
+            let State { nodes, patches } = &mut *state;
+            let patch = patches.entry(patch_id.to_string()).or_default();
+            let copies = patch
+                .instances
+                .get(id)
+                .filter(|instance| instance.ready)
+                .map(|instance| instance.modules.clone())
+                .ok_or_else(|| Error::InstanceNotFound(id.value.clone()))?;
+            patch.refresh_sides(nodes, &self.connections, patch_id, structure);
+            (copies, patch.sides.to_public(nodes))
+        };
+        let per_instance: HashSet<&str> = sides.per_instance.iter().map(String::as_str).collect();
+
+        let mut modules = Vec::with_capacity(spec.modules.len());
+        let mut shared = HashSet::new();
+        // id of a per-instance module -> id of the instance's copy of it,
+        // which is where a value from a shared module goes
+        let mut entered = HashMap::new();
+        let mut in_patch = HashSet::new();
+        for module in std::mem::take(&mut spec.modules) {
+            match copies.get(&module.node_id) {
+                Some(copy_id) => {
+                    in_patch.insert(copy_id.as_str());
+                    if let Some(copy) = self.get_module_spec(copy_id).await {
+                        if per_instance.contains(module.id.as_str()) {
+                            entered.insert(module.id, copy_id.clone());
+                        }
+                        modules.push(copy);
+                    }
+                }
+                None if !per_instance.contains(module.id.as_str()) => {
+                    shared.insert(module.id.clone());
+                    modules.push(module);
+                }
+                None => {}
+            }
+        }
+        for copy_id in copies.values() {
+            if !in_patch.contains(copy_id.as_str())
+                && let Some(copy) = self.get_module_spec(copy_id).await
+            {
+                modules.push(copy);
+            }
+        }
+
+        let mut connections = Vec::new();
+        for connection in std::mem::take(&mut spec.connections) {
+            if !shared.contains(&connection.source)
+                || sides.invalid_connections.contains(&connection)
+            {
+                continue;
+            }
+            if shared.contains(&connection.target) {
+                connections.push(connection);
+            } else if let Some(copy_id) = entered.get(&connection.target) {
+                connections.push(ConnectionSpec {
+                    target: copy_id.clone(),
+                    ..connection
+                });
+            }
+        }
+        {
+            let listed: HashSet<&str> = modules.iter().map(|module| module.id.as_str()).collect();
+            let live = self.connections.lock();
+            for copy_id in copies.values() {
+                for target in live.get(copy_id).into_iter().flatten() {
+                    if listed.contains(target.target.as_str()) {
+                        connections.push(ConnectionSpec {
+                            source: copy_id.clone(),
+                            source_handle: target.source_handle.clone(),
+                            target: target.target.clone(),
+                            target_handle: target.target_handle.clone(),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+
+        spec.modules = modules;
+        spec.connections = connections;
+        Ok(spec)
     }
 
     /// Makes an instance of a running patch under a new key, and starts it.
@@ -744,6 +866,7 @@ impl ModularAgent {
         if let Some(instance) = self.instances.state.lock().instance_mut(patch_id, id) {
             instance.ready = true;
         }
+        self.emit_patch_instances_changed(patch_id.to_string());
         Ok(())
     }
 
@@ -833,6 +956,7 @@ impl ModularAgent {
             }
         }
         self.remove_instance_channels(patch_id, id);
+        self.emit_patch_instances_changed(patch_id.to_string());
     }
 
     pub(crate) fn set_instances_running(&self, patch_id: &str) {

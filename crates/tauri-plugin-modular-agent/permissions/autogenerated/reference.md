@@ -16,6 +16,9 @@ Default permissions for the plugin
 - `allow-update-patch-spec`
 - `allow-get-patch-info`
 - `allow-get-patch-infos`
+- `allow-get-patch-sides`
+- `allow-get-patch-instances`
+- `allow-get-instance-spec`
 - `allow-get-module-definition`
 - `allow-get-module-definitions`
 - `allow-get-module-spec`
@@ -230,6 +233,32 @@ Denies the get_global_configs_map command without any pre-configured scope.
 <tr>
 <td>
 
+`modular-agent:allow-get-instance-spec`
+
+</td>
+<td>
+
+Enables the get_instance_spec command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:deny-get-instance-spec`
+
+</td>
+<td>
+
+Denies the get_instance_spec command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `modular-agent:allow-get-module-definition`
 
 </td>
@@ -379,6 +408,58 @@ Enables the get_patch_infos command without any pre-configured scope.
 <td>
 
 Denies the get_patch_infos command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:allow-get-patch-instances`
+
+</td>
+<td>
+
+Enables the get_patch_instances command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:deny-get-patch-instances`
+
+</td>
+<td>
+
+Denies the get_patch_instances command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:allow-get-patch-sides`
+
+</td>
+<td>
+
+Enables the get_patch_sides command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:deny-get-patch-sides`
+
+</td>
+<td>
+
+Denies the get_patch_sides command without any pre-configured scope.
 
 </td>
 </tr>

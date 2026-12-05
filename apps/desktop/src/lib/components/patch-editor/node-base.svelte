@@ -205,7 +205,7 @@
 </script>
 
 <NodeResizer
-  isVisible={selected && !noResize}
+  isVisible={selected && !noResize && !editor.readonly}
   minWidth={freeSize ? 24 : undefined}
   minHeight={freeSize ? 24 : undefined}
   {onResizeStart}

@@ -10,6 +10,7 @@ import type {
   ModuleInMessage,
   ModuleSpecUpdatedMessage,
   ModuleStatusChangedMessage,
+  PatchInstancesChangedMessage,
   PatchRemovedMessage,
   PatchRunningChangedMessage,
   PatchStructureChangedMessage,
@@ -70,6 +71,14 @@ class SharedPatchEvents {
   // patchId → latest seq of an externally-originated structure change
   structureChanged = $state<Record<string, number>>({});
 
+  // patchId → latest seq of a structure change from any origin, our own edits
+  // included: the sides of a patch's modules follow from its connections,
+  // whoever changed them.
+  structureRevision = $state<Record<string, number>>({});
+
+  // patchId → latest seq of an instance of the patch being made or released
+  instancesChanged = $state<Record<string, number>>({});
+
   // patchId → latest externally-originated run state. Without this, a patch
   // started from MCP, auto-start, or another window leaves the UI showing the
   // state it had when the tab was opened.
@@ -120,9 +129,16 @@ $effect.root(() => {
   });
 
   listen<PatchStructureChangedMessage>("ma:patch_structure_changed", (event) => {
-    if (!isExternalOrigin(event.payload.origin)) return;
     const { patch_id } = event.payload;
+    sharedPatchEvents.structureRevision[patch_id] = ++eventSeq;
+    if (!isExternalOrigin(event.payload.origin)) return;
     sharedPatchEvents.structureChanged[patch_id] = ++eventSeq;
+  });
+
+  // Not origin-filtered: instances are made and released by the runtime.
+  listen<PatchInstancesChangedMessage>("ma:patch_instances_changed", (event) => {
+    const { patch_id } = event.payload;
+    sharedPatchEvents.instancesChanged[patch_id] = ++eventSeq;
   });
 
   listen<PatchRunningChangedMessage>("ma:patch_running_changed", (event) => {
