@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use im::{Vector, vector};
 use modular_agent_core::{
-    AsModule, ContentBlock, Error, InMemorySessionStore, JsonlSessionStore, Message,
-    MessageContent, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
-    Result, SessionEntry, SessionMeta, SessionStore, Value, async_trait, build_context_with_ids,
-    estimate_message_tokens, modular_agent,
+    AsModule, ContentBlock, Error, InMemorySessionStore, InstanceId, InstanceLifetime,
+    JsonlSessionStore, Message, MessageContent, ModularAgent, Module, ModuleContext, ModuleData,
+    ModuleOutput, ModuleSpec, Result, SessionEntry, SessionMeta, SessionStore, Value, async_trait,
+    build_context_with_ids, estimate_message_tokens, modular_agent,
 };
 
 use crate::provider::ModelIdentifier;
@@ -333,6 +333,35 @@ fn configured_session_id(module: &MessagesModule) -> Result<String> {
         .configs()?
         .get_string(CONFIG_SESSION_ID)
         .map_err(|_| Error::InvalidConfig("session_id must be a string".to_string()))
+}
+
+/// The session a copy made for `instance` starts with, given the id it was
+/// copied with: the one its primary module had when the instance was made.
+/// A persistent instance is named after its key, so the same key resumes
+/// its session after a restart. The value of a scoped instance is a counter
+/// that the next run hands to another instance, so it gets the empty id,
+/// which issues a new session.
+fn instance_session_id(base: &str, instance: &InstanceId) -> String {
+    match instance.lifetime {
+        InstanceLifetime::Persistent => format!("{base}@{}", encode_key(&instance.value)),
+        InstanceLifetime::Scoped => String::new(),
+    }
+}
+
+/// Percent-encode an instance key for use in a session id. The key comes
+/// from outside the patch (e.g. a chat thread id) and the id names a file;
+/// rejecting it as `activate_session` does would fail the copy's `start()`
+/// and discard every value sent to the instance.
+fn encode_key(key: &str) -> String {
+    let mut encoded = String::with_capacity(key.len());
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 /// Name of the context variable that tags a flow with the session its window
@@ -1094,6 +1123,19 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// switch reloads it from the store. An id names the session file and must
 /// not contain `/`, `\` or `:`.
 ///
+/// A copy made for an instance of the patch (the modules between Enter
+/// Instance and Exit Instance) takes a session of its own when it starts,
+/// in place of the one it was copied with. In an instance named by a key
+/// that is `<session_id>@<key>`, with every byte of the key other than
+/// ASCII letters, digits, `.`, `_` and `-` percent-encoded: the same key
+/// resumes its session after a restart as long as the patch still has the
+/// same `session_id`, so save the patch once the id has been issued, or set
+/// one by hand. In an instance made for a single call (Custom Tool's
+/// `per_call`) it is a new session each time. Two Messages modules with the
+/// same `session_id` share a session in every instance as well. A `reset`
+/// inside an instance lasts until the patch stops: the next run takes
+/// `<session_id>@<key>` again.
+///
 /// `session_dir` is applied when the module starts. Changing it while the
 /// module is running makes further inputs fail with a config error until
 /// the module is restarted.
@@ -1141,7 +1183,8 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 ///   (default: true)
 /// - `session_id`: Session that inputs are appended to; can change while
 ///   the module is running. Empty: a new session is created and its id is
-///   written back to this config (default: "")
+///   written back to this config. A copy made for an instance replaces it
+///   with its own when it starts (default: "")
 ///
 /// # Provider Configuration
 /// With `summarize_model` set, the summary request uses the same `models.json`
@@ -1170,6 +1213,11 @@ pub struct MessagesModule {
     store: Option<(String, Arc<dyn SessionStore>)>,
 
     state: SessionState,
+
+    /// Set once a copy made for an instance has replaced the session id it
+    /// was copied with. A copy can be stopped and started on its own, and
+    /// the id it holds by then is already its own.
+    instance_session_taken: bool,
 
     /// History read from the stale `_messages` config, imported into the
     /// store once on the first `start()`.
@@ -1245,6 +1293,7 @@ impl AsModule for MessagesModule {
             data: ModuleData::new(ma, id, spec),
             store: None,
             state: SessionState::default(),
+            instance_session_taken: false,
             pending_import,
         })
     }
@@ -1256,6 +1305,13 @@ impl AsModule for MessagesModule {
         // unchanged: the store may be a different one, and a session file
         // can hold more than the cache kept (`prune_file` off).
         self.state = SessionState::default();
+        if !self.instance_session_taken
+            && let Some(instance) = self.instance().cloned()
+        {
+            let base = configured_session_id(self)?;
+            publish_session_id(self, &instance_session_id(&base, &instance))?;
+            self.instance_session_taken = true;
+        }
         let configured_id = configured_session_id(self)?;
         activate_session(self, &store, configured_id).await?;
         let session_id = self.state.session_id()?.to_string();
@@ -1515,7 +1571,7 @@ mod tests {
     use super::*;
     use im::hashmap;
     use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
-    use modular_agent_core::{ConnectionSpec, ModuleStatus};
+    use modular_agent_core::{ChannelKey, ConnectionSpec, ModuleStatus};
 
     /// The prefix `build_context` (modular-agent-core) puts on the injected
     /// summary message.
@@ -1808,6 +1864,241 @@ mod tests {
         assert_eq!(messages[1].text(), "b");
         assert_eq!(messages[2].text(), "c");
         assert_eq!(store.load(&session_id).await.unwrap().len(), 3);
+    }
+
+    const EXT_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
+    const ENTER_DEF: &str = "modular_agent_core::instance_module::EnterInstanceModule";
+    const EXIT_DEF: &str = "modular_agent_core::instance_module::ExitInstanceModule";
+
+    /// The channel [`say`] writes to and the path its values carry their
+    /// instance key at.
+    const THREADS: &str = "threads";
+    const THREAD: &str = "thread";
+
+    async fn add_module_with(
+        ma: &ModularAgent,
+        patch_id: &str,
+        def_name: &str,
+        configs: Vec<(&str, Value)>,
+    ) -> String {
+        let mut spec = ma.get_module_definition(def_name).unwrap().to_spec();
+        for (key, value) in configs {
+            spec.configs.as_mut().unwrap().set(key.into(), value);
+        }
+        ma.add_module(patch_id.to_string(), spec).await.unwrap()
+    }
+
+    /// Build a running patch whose Messages module (configured via
+    /// `configs`) is copied for each instance: ExtIn -> Enter Instance ->
+    /// Messages -> Exit Instance -> probe. Returns the patch, the Messages
+    /// module of the primary instance and the probe's receiver.
+    async fn setup_messages_in_instances(
+        configs: Vec<(&str, Value)>,
+    ) -> (ModularAgent, String, String, ProbeReceiver) {
+        let ma = ModularAgent::init().unwrap();
+        ma.ready().await.unwrap();
+
+        let patch_id = ma.new_patch().unwrap();
+        let ext_in = add_module_with(
+            &ma,
+            &patch_id,
+            EXT_IN_DEF,
+            vec![("name", Value::string(THREADS))],
+        )
+        .await;
+        let enter = add_module_with(
+            &ma,
+            &patch_id,
+            ENTER_DEF,
+            vec![("key", Value::string(THREAD))],
+        )
+        .await;
+        let module_id = add_module_with(&ma, &patch_id, MessagesModule::DEF_NAME, configs).await;
+        let exit = add_module_with(&ma, &patch_id, EXIT_DEF, vec![]).await;
+        let probe_id = add_module_with(&ma, &patch_id, TestProbeModule::DEF_NAME, vec![]).await;
+
+        for (source, source_handle, target, target_handle) in [
+            (&ext_in, "value", &enter, "value"),
+            (&enter, "value", &module_id, PORT_MESSAGE),
+            (&module_id, PORT_MESSAGES, &exit, "value"),
+            (&exit, "value", &probe_id, "value"),
+        ] {
+            ma.add_connection(
+                &patch_id,
+                ConnectionSpec {
+                    source: source.clone(),
+                    source_handle: source_handle.into(),
+                    target: target.clone(),
+                    target_handle: target_handle.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        ma.start_patch(&patch_id).await.unwrap();
+        for id in [&ext_in, &enter, &module_id, &exit, &probe_id] {
+            wait_until_started(&ma, id).await;
+        }
+        let probe_rx = probe_receiver(&ma, &probe_id).await.unwrap();
+
+        (ma, patch_id, module_id, probe_rx)
+    }
+
+    /// Send a user message into the instance `thread` names.
+    async fn say(ma: &ModularAgent, thread: &str, text: &str) {
+        let value = Value::from_json(serde_json::json!({ (THREAD): thread, "content": text }));
+        ma.write_channel(
+            &ChannelKey::global(THREADS),
+            ModuleContext::new(),
+            value.unwrap(),
+        )
+        .await;
+    }
+
+    /// The copy of `module_id` each instance of the patch has, oldest
+    /// instance first.
+    async fn copies_of(ma: &ModularAgent, patch_id: &str, module_id: &str) -> Vec<String> {
+        let node_id = ma.get_module_spec(module_id).await.unwrap().node_id;
+        ma.get_patch_instances(patch_id)
+            .unwrap()
+            .iter()
+            .map(|instance| instance.modules[&node_id].clone())
+            .collect()
+    }
+
+    async fn stored_texts(store: &JsonlSessionStore, session_id: &str) -> Vec<String> {
+        store
+            .load(session_id)
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|entry| match entry {
+                SessionEntry::Message { message, .. } => Some(message.text()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn messages_module_file_keeps_a_session_for_each_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ma, _patch_id, module_id, probe_rx) = setup_messages_in_instances(vec![(
+            CONFIG_SESSION_DIR,
+            Value::string(dir.path().to_string_lossy()),
+        )])
+        .await;
+        let base = session_id_config(&ma, &module_id).await;
+
+        say(&ma, "a", "from a").await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["from a"]);
+        say(&ma, "b", "from b").await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["from b"]);
+        say(&ma, "a", "more from a").await;
+        assert_eq!(
+            texts(&recv_messages(&probe_rx).await),
+            ["from a", "more from a"]
+        );
+
+        let store = JsonlSessionStore::new(dir.path());
+        assert_eq!(
+            stored_texts(&store, &format!("{base}@a")).await,
+            ["from a", "more from a"]
+        );
+        assert_eq!(stored_texts(&store, &format!("{base}@b")).await, ["from b"]);
+        assert!(stored_texts(&store, &base).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn messages_module_file_resumes_the_session_of_an_instance_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let configs = || {
+            vec![
+                (
+                    CONFIG_SESSION_DIR,
+                    Value::string(dir.path().to_string_lossy()),
+                ),
+                (CONFIG_SESSION_ID, Value::string("support")),
+            ]
+        };
+
+        let (ma, _patch_id, _module_id, probe_rx) = setup_messages_in_instances(configs()).await;
+        say(&ma, "a", "from a").await;
+        recv_messages(&probe_rx).await;
+        say(&ma, "b", "from b").await;
+        recv_messages(&probe_rx).await;
+        ma.quit();
+
+        let (ma, _patch_id, _module_id, probe_rx) = setup_messages_in_instances(configs()).await;
+        say(&ma, "a", "back in a").await;
+        assert_eq!(
+            texts(&recv_messages(&probe_rx).await),
+            ["from a", "back in a"]
+        );
+    }
+
+    #[tokio::test]
+    async fn messages_module_file_encodes_the_instance_key_in_the_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ma, _patch_id, _module_id, probe_rx) = setup_messages_in_instances(vec![
+            (
+                CONFIG_SESSION_DIR,
+                Value::string(dir.path().to_string_lossy()),
+            ),
+            (CONFIG_SESSION_ID, Value::string("support")),
+        ])
+        .await;
+
+        say(&ma, "C1/17:30 @x", "hello").await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["hello"]);
+
+        let store = JsonlSessionStore::new(dir.path());
+        assert_eq!(
+            stored_texts(&store, "support@C1%2F17%3A30%20%40x").await,
+            ["hello"]
+        );
+    }
+
+    #[tokio::test]
+    async fn messages_module_keeps_the_session_of_its_instance_when_started_again() {
+        let (ma, patch_id, module_id, probe_rx) =
+            setup_messages_in_instances(vec![(CONFIG_SESSION_ID, Value::string("support"))]).await;
+        say(&ma, "a", "from a").await;
+        recv_messages(&probe_rx).await;
+        let copy = copies_of(&ma, &patch_id, &module_id).await.remove(0);
+        assert_eq!(session_id_config(&ma, &copy).await, "support@a");
+
+        ma.stop_module(&copy).await.unwrap();
+        ma.start_module(&copy).await.unwrap();
+        wait_until_started(&ma, &copy).await;
+        assert_eq!(session_id_config(&ma, &copy).await, "support@a");
+    }
+
+    #[tokio::test]
+    async fn messages_module_file_starts_a_new_session_in_each_scoped_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ma, patch_id, module_id, _probe_rx) = setup_messages_in_instances(vec![(
+            CONFIG_SESSION_DIR,
+            Value::string(dir.path().to_string_lossy()),
+        )])
+        .await;
+        let base = session_id_config(&ma, &module_id).await;
+
+        let _first = ma.create_scoped_instance(&patch_id).await.unwrap();
+        let _second = ma.create_scoped_instance(&patch_id).await.unwrap();
+        let copies = copies_of(&ma, &patch_id, &module_id).await;
+        let first = session_id_config(&ma, &copies[0]).await;
+        let second = session_id_config(&ma, &copies[1]).await;
+
+        assert_ne!(first, second);
+        let store = JsonlSessionStore::new(dir.path());
+        for id in [&first, &second] {
+            assert!(!id.is_empty());
+            assert_ne!(id, &base);
+            assert!(!id.contains('@'));
+            assert!(store.load(id).await.unwrap().is_empty());
+        }
     }
 
     #[tokio::test]
