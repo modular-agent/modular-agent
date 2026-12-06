@@ -2,10 +2,10 @@ use std::time::Duration;
 use std::{collections::VecDeque, vec};
 
 use im::{HashMap, Vector};
-use mini_moka::sync::Cache;
 use modular_agent_core::{
-    AsModule, Error, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
-    Value, async_trait, modular_agent, parse_index,
+    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FLOW_LOCAL_DEFAULT_TTL_SECS, FlowLocal,
+    ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait,
+    modular_agent, parse_index,
 };
 
 use crate::dynamic_spec::{self, NumberedPorts, NumberedSpecOptions};
@@ -329,8 +329,8 @@ fn set_nested_value<K: AsRef<str>>(root: &mut Value, keys: &[K], new_value: Valu
     outputs = [PORT_OBJECT],
     integer_config(name = CONFIG_N, default = 2),
     boolean_config(name = CONFIG_USE_CTX),
-    integer_config(name = CONFIG_TTL_SEC, default = 60),
-    integer_config(name = CONFIG_CAPACITY, default = 1000),
+    integer_config(name = CONFIG_TTL_SEC, default = FLOW_LOCAL_DEFAULT_TTL_SECS as i64),
+    integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64),
 )]
 struct ZipToObjectModule {
     data: ModuleData,
@@ -345,11 +345,10 @@ struct ZipToObjectModule {
     // For simple mode: FIFO queues
     queues: Vec<VecDeque<Value>>,
 
-    // For use_ctx mode: Cache with TTL
-    ctx_buffers: Cache<String, PendingZip>,
+    // For use_ctx mode
+    ctx_buffers: FlowLocal<PendingZip>,
 }
 
-#[derive(Clone)]
 struct PendingZip {
     values: Vec<Option<Value>>,
     count: usize,
@@ -365,27 +364,26 @@ impl ZipToObjectModule {
         }
     }
 
-    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, u64, Vec<String>)> {
+    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, usize, Vec<String>)> {
         let (n, keys) = dynamic_spec::update_numbered_spec(spec, &Self::numbered_opts())?;
         let (use_ctx, ttl_sec, capacity) = match spec.configs.as_ref() {
             Some(cfg) => (
                 cfg.get_bool_or_default(CONFIG_USE_CTX),
-                cfg.get_integer_or(CONFIG_TTL_SEC, 60) as u64,
-                cfg.get_integer_or(CONFIG_CAPACITY, 1000) as u64,
+                cfg.get_integer_or(CONFIG_TTL_SEC, FLOW_LOCAL_DEFAULT_TTL_SECS as i64) as u64,
+                cfg.get_integer_or(CONFIG_CAPACITY, FLOW_LOCAL_DEFAULT_CAPACITY as i64) as usize,
             ),
-            None => (false, 60, 1000),
+            None => (
+                false,
+                FLOW_LOCAL_DEFAULT_TTL_SECS,
+                FLOW_LOCAL_DEFAULT_CAPACITY,
+            ),
         };
         Ok((n, use_ctx, ttl_sec, capacity, keys))
     }
 
     fn reset_state(&mut self) {
         self.queues = vec![VecDeque::new(); self.n];
-        // invalidate_all only marks entries stale; rebuild the cache so parked
-        // values are released immediately
-        self.ctx_buffers = Cache::builder()
-            .max_capacity(self.capacity as u64)
-            .time_to_live(Duration::from_secs(self.ttl_sec))
-            .build();
+        self.ctx_buffers = FlowLocal::new(self.capacity, Some(Duration::from_secs(self.ttl_sec)));
     }
 }
 
@@ -393,20 +391,17 @@ impl ZipToObjectModule {
 impl AsModule for ZipToObjectModule {
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity, keys) = Self::update_spec(&mut spec)?;
-        let cache = Cache::builder()
-            .max_capacity(capacity)
-            .time_to_live(Duration::from_secs(ttl_sec))
-            .build();
+        let ctx_buffers = FlowLocal::new(capacity, Some(Duration::from_secs(ttl_sec)));
         let data = ModuleData::new(ma, id, spec);
         Ok(Self {
             data,
             n,
             use_ctx,
             ttl_sec,
-            capacity: capacity as usize,
+            capacity,
             keys,
             queues: vec![VecDeque::new(); n],
-            ctx_buffers: cache,
+            ctx_buffers,
         })
     }
 
@@ -425,8 +420,8 @@ impl AsModule for ZipToObjectModule {
             self.ttl_sec = ttl_sec;
             changed = true;
         }
-        if capacity != self.capacity as u64 {
-            self.capacity = capacity as usize;
+        if capacity != self.capacity {
+            self.capacity = capacity;
             changed = true;
         }
         if keys != self.keys {
@@ -453,11 +448,9 @@ impl AsModule for ZipToObjectModule {
 
         // Context Mode
         if self.use_ctx {
-            let ctx_key = ctx.ctx_key()?;
-
             let mut entry = self
                 .ctx_buffers
-                .get(&ctx_key)
+                .remove(&ctx)?
                 .unwrap_or_else(|| PendingZip {
                     values: vec![None; self.n],
                     count: 0,
@@ -469,8 +462,6 @@ impl AsModule for ZipToObjectModule {
             entry.values[idx] = Some(value);
 
             if entry.count == self.n {
-                self.ctx_buffers.invalidate(&ctx_key);
-
                 // Zip keys and values, then collect
                 let map: HashMap<String, Value> = self
                     .keys
@@ -481,7 +472,7 @@ impl AsModule for ZipToObjectModule {
 
                 return self.output(ctx, PORT_OBJECT, Value::Object(map)).await;
             } else {
-                self.ctx_buffers.insert(ctx_key, entry);
+                self.ctx_buffers.insert(&ctx, entry)?;
             }
             return Ok(());
         }
@@ -687,8 +678,16 @@ mod tests {
         for (key, type_, value) in [
             (CONFIG_N, "integer", Value::integer(2)),
             (CONFIG_USE_CTX, "boolean", Value::boolean(false)),
-            (CONFIG_TTL_SEC, "integer", Value::integer(60)),
-            (CONFIG_CAPACITY, "integer", Value::integer(1000)),
+            (
+                CONFIG_TTL_SEC,
+                "integer",
+                Value::integer(FLOW_LOCAL_DEFAULT_TTL_SECS as i64),
+            ),
+            (
+                CONFIG_CAPACITY,
+                "integer",
+                Value::integer(FLOW_LOCAL_DEFAULT_CAPACITY as i64),
+            ),
         ] {
             config_specs.insert(
                 key.to_string(),

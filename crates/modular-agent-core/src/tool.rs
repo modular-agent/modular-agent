@@ -16,7 +16,7 @@
 #![cfg(feature = "llm")]
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet},
     future::Future,
     sync::{Arc, OnceLock},
     time::Duration,
@@ -28,9 +28,9 @@ use parking_lot::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AsModule, Error, InstanceId, InstanceLifetime, Message, MessageContent, ModularAgent, Module,
-    ModuleContext, ModuleData, ModuleOutput, ModuleSpec, ModuleStatus, SharedModule, ToolCall,
-    Value, async_trait, modular_agent,
+    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal, InstanceId, InstanceLifetime, Message,
+    MessageContent, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
+    ModuleStatus, SharedModule, ToolCall, Value, async_trait, modular_agent,
 };
 #[cfg(feature = "image")]
 use crate::{ContentBlock, value::IMAGE_BASE64_PREFIX};
@@ -1336,38 +1336,10 @@ impl Tool for CustomTool {
 )]
 pub struct RunToolCallsModule {
     data: ModuleData,
-    /// Tool-call ids already executed, keyed by ctx_key, guarding against a
+    /// Tool-call ids already executed in each flow, guarding against a
     /// streaming turn re-delivering the same final message (e.g. Claude emits
     /// identical tool_calls on both ContentBlockStop and MessageStop).
-    executed: BTreeMap<String, HashSet<String>>,
-    /// Insertion order of ctx_keys, enabling oldest-first eviction once capped.
-    ctx_key_order: VecDeque<String>,
-}
-
-/// Upper bound on tracked ctx_keys; the oldest entry is evicted when exceeded.
-const MAX_TRACKED_CTX_KEYS: usize = 1024;
-
-impl RunToolCallsModule {
-    fn is_executed(&self, ctx_key: &str, id: &str) -> bool {
-        self.executed
-            .get(ctx_key)
-            .is_some_and(|ids| ids.contains(id))
-    }
-
-    fn mark_executed(&mut self, ctx_key: &str, id: String) {
-        if !self.executed.contains_key(ctx_key) {
-            if self.ctx_key_order.len() >= MAX_TRACKED_CTX_KEYS
-                && let Some(oldest) = self.ctx_key_order.pop_front()
-            {
-                self.executed.remove(&oldest);
-            }
-            self.ctx_key_order.push_back(ctx_key.to_string());
-        }
-        self.executed
-            .entry(ctx_key.to_string())
-            .or_default()
-            .insert(id);
-    }
+    executed: FlowLocal<HashSet<String>>,
 }
 
 #[async_trait]
@@ -1375,14 +1347,13 @@ impl AsModule for RunToolCallsModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            executed: BTreeMap::new(),
-            ctx_key_order: VecDeque::new(),
+            // No ttl: a flow's ids must not lapse while its tools still run.
+            executed: FlowLocal::new(FLOW_LOCAL_DEFAULT_CAPACITY, None),
         })
     }
 
     async fn stop(&mut self) -> Result<()> {
         self.executed.clear();
-        self.ctx_key_order.clear();
         Ok(())
     }
 
@@ -1415,11 +1386,11 @@ impl AsModule for RunToolCallsModule {
 
         // Defensive dedup: skip calls whose id was already executed for this flow.
         // Calls without an id keep legacy behavior and always execute.
-        let ctx_key = ctx.ctx_key()?;
+        let mut executed = self.executed.remove(&ctx)?.unwrap_or_default();
         tool_calls = tool_calls
             .iter()
             .filter(|call| match &call.function.id {
-                Some(id) => !self.is_executed(&ctx_key, id),
+                Some(id) => !executed.contains(id),
                 None => true,
             })
             .cloned()
@@ -1427,10 +1398,13 @@ impl AsModule for RunToolCallsModule {
 
         // Record ids before executing: for side-effecting tools (Slack posts, DB
         // writes) skipping a retry is safer than double execution.
-        for call in &tool_calls {
-            if let Some(id) = &call.function.id {
-                self.mark_executed(&ctx_key, id.clone());
-            }
+        executed.extend(
+            tool_calls
+                .iter()
+                .filter_map(|call| call.function.id.clone()),
+        );
+        if !executed.is_empty() {
+            self.executed.insert(&ctx, executed)?;
         }
 
         // A response truncated by the token limit may carry incomplete tool-call
@@ -1497,8 +1471,8 @@ impl AsModule for RunToolCallsModule {
 /// calls — passes through unchanged.
 ///
 /// Setting `max_iterations` to zero or a negative value disables the limit.
-/// Counters are kept per flow (`ctx_key`), capped at 1024 flows with
-/// oldest-first eviction, and cleared when the module stops.
+/// Counters are kept per flow (`ctx_key`) for the 1024 flows counted most
+/// recently, and cleared when the module stops.
 ///
 /// # Configuration
 ///
@@ -1518,25 +1492,9 @@ impl AsModule for RunToolCallsModule {
 )]
 pub struct LoopControlModule {
     data: ModuleData,
-    /// Iteration count and last counted message id, keyed by ctx_key. The id
+    /// Iteration count and last counted message id of each flow. The id
     /// guards against a streaming turn re-delivering the same final message.
-    counts: BTreeMap<String, (u32, Option<String>)>,
-    /// Insertion order of ctx_keys, enabling oldest-first eviction once capped.
-    ctx_key_order: VecDeque<String>,
-}
-
-impl LoopControlModule {
-    fn record_count(&mut self, ctx_key: &str, count: u32, id: Option<String>) {
-        if !self.counts.contains_key(ctx_key) {
-            if self.ctx_key_order.len() >= MAX_TRACKED_CTX_KEYS
-                && let Some(oldest) = self.ctx_key_order.pop_front()
-            {
-                self.counts.remove(&oldest);
-            }
-            self.ctx_key_order.push_back(ctx_key.to_string());
-        }
-        self.counts.insert(ctx_key.to_string(), (count, id));
-    }
+    counts: FlowLocal<(u32, Option<String>)>,
 }
 
 #[async_trait]
@@ -1544,14 +1502,13 @@ impl AsModule for LoopControlModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            counts: BTreeMap::new(),
-            ctx_key_order: VecDeque::new(),
+            // No ttl: a count that lapsed mid-cycle would lift the limit.
+            counts: FlowLocal::new(FLOW_LOCAL_DEFAULT_CAPACITY, None),
         })
     }
 
     async fn stop(&mut self) -> Result<()> {
         self.counts.clear();
-        self.ctx_key_order.clear();
         Ok(())
     }
 
@@ -1572,8 +1529,7 @@ impl AsModule for LoopControlModule {
         let max_iterations = self
             .configs()?
             .get_integer_or(CONFIG_MAX_ITERATIONS, DEFAULT_MAX_ITERATIONS);
-        let ctx_key = ctx.ctx_key()?;
-        let (count, last_counted_id) = self.counts.get(&ctx_key).cloned().unwrap_or((0, None));
+        let (count, last_counted_id) = self.counts.get(&ctx)?.cloned().unwrap_or((0, None));
 
         // Re-delivery of the last counted message (e.g. Claude emits the same
         // final message on both ContentBlockStop and MessageStop). Never
@@ -1590,7 +1546,7 @@ impl AsModule for LoopControlModule {
         }
 
         let count = count.saturating_add(1);
-        self.record_count(&ctx_key, count, message_id);
+        self.counts.insert(&ctx, (count, message_id))?;
 
         if max_iterations > 0 && i64::from(count) > max_iterations {
             let notice = Message::assistant(format!(
@@ -2250,17 +2206,19 @@ mod tests {
             );
         }
 
-        async fn count_for(fixture: &Fixture, ctx_key: &str) -> Option<(u32, Option<String>)> {
+        async fn count_for(
+            fixture: &Fixture,
+            ctx: &ModuleContext,
+        ) -> Option<(u32, Option<String>)> {
             let guard = fixture.loop_module.lock().await;
             let module = guard.as_module::<LoopControlModule>().unwrap();
-            module.counts.get(ctx_key).cloned()
+            module.counts.get(ctx).unwrap().cloned()
         }
 
         #[tokio::test]
         async fn streaming_partials_are_not_double_counted() {
             let fixture = setup(25).await;
             let ctx = ModuleContext::new();
-            let ctx_key = ctx.ctx_key().unwrap();
 
             // Streaming partials re-deliver accumulated tool_calls under the
             // same id, followed by the streaming=false final message.
@@ -2275,7 +2233,7 @@ mod tests {
             }
             // Only the final message is counted.
             assert_eq!(
-                count_for(&fixture, &ctx_key).await,
+                count_for(&fixture, &ctx).await,
                 Some((1, Some("m1".to_string())))
             );
             expect_no_event(&fixture.limit).await;
@@ -2287,7 +2245,6 @@ mod tests {
         async fn same_id_final_redelivered_counts_once() {
             let fixture = setup(25).await;
             let ctx = ModuleContext::new();
-            let ctx_key = ctx.ctx_key().unwrap();
 
             send(&fixture, &ctx, assistant_tool_call_msg(Some("m1"), false)).await;
             send(&fixture, &ctx, assistant_tool_call_msg(Some("m1"), false)).await;
@@ -2298,7 +2255,7 @@ mod tests {
                 assert_eq!(value.as_message().unwrap().id.as_deref(), Some("m1"));
             }
             assert_eq!(
-                count_for(&fixture, &ctx_key).await,
+                count_for(&fixture, &ctx).await,
                 Some((1, Some("m1".to_string())))
             );
             expect_no_event(&fixture.limit).await;

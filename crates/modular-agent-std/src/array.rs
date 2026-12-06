@@ -2,10 +2,10 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use im::{Vector, vector};
-use mini_moka::sync::Cache;
 use modular_agent_core::{
-    AsModule, Error, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
-    Value, async_trait, modular_agent,
+    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FLOW_LOCAL_DEFAULT_TTL_SECS, FlowLocal,
+    ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait,
+    modular_agent,
 };
 
 const CATEGORY: &str = "Std/Array";
@@ -509,8 +509,8 @@ impl CollectModule {
     outputs = [PORT_ARRAY],
     integer_config(name = CONFIG_N, default = 2),
     boolean_config(name = CONFIG_USE_CTX),
-    integer_config(name = CONFIG_TTL_SEC, default = 60),
-    integer_config(name = CONFIG_CAPACITY, default = 1000),
+    integer_config(name = CONFIG_TTL_SEC, default = FLOW_LOCAL_DEFAULT_TTL_SECS as i64),
+    integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64),
 )]
 struct ZipToArrayModule {
     data: ModuleData,
@@ -518,21 +518,20 @@ struct ZipToArrayModule {
     use_ctx: bool,
 
     ttl_sec: u64,
-    capacity: u64,
+    capacity: usize,
     queues: Vec<VecDeque<Value>>, // for non-ctx mode
 
-    // Context Key -> PendingZip
-    ctx_buffers: Cache<String, PendingZip>,
+    // For use_ctx mode
+    ctx_buffers: FlowLocal<PendingZip>,
 }
 
-#[derive(Clone)]
 struct PendingZip {
     values: Vec<Option<Value>>,
     count: usize,
 }
 
 impl ZipToArrayModule {
-    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, u64)> {
+    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, usize)> {
         let mut n = spec
             .configs
             .as_ref()
@@ -551,14 +550,14 @@ impl ZipToArrayModule {
         let ttl_sec = spec
             .configs
             .as_ref()
-            .map(|c| c.get_integer_or(CONFIG_TTL_SEC, 60))
-            .unwrap_or(60) as u64;
+            .map(|c| c.get_integer_or(CONFIG_TTL_SEC, FLOW_LOCAL_DEFAULT_TTL_SECS as i64) as u64)
+            .unwrap_or(FLOW_LOCAL_DEFAULT_TTL_SECS);
 
         let capacity = spec
             .configs
             .as_ref()
-            .map(|c| c.get_integer_or(CONFIG_CAPACITY, 1000))
-            .unwrap_or(1000) as u64;
+            .map(|c| c.get_integer_or(CONFIG_CAPACITY, FLOW_LOCAL_DEFAULT_CAPACITY as i64) as usize)
+            .unwrap_or(FLOW_LOCAL_DEFAULT_CAPACITY);
 
         spec.inputs = Some((0..n).map(|i| i.to_string()).collect());
 
@@ -567,12 +566,7 @@ impl ZipToArrayModule {
 
     fn reset_state(&mut self) {
         self.queues = vec![VecDeque::new(); self.n];
-        // invalidate_all only marks entries stale; rebuild the cache so parked
-        // values are released immediately
-        self.ctx_buffers = Cache::builder()
-            .max_capacity(self.capacity)
-            .time_to_live(Duration::from_secs(self.ttl_sec))
-            .build();
+        self.ctx_buffers = FlowLocal::new(self.capacity, Some(Duration::from_secs(self.ttl_sec)));
     }
 }
 
@@ -581,10 +575,7 @@ impl AsModule for ZipToArrayModule {
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity) = Self::update_spec(&mut spec)?;
 
-        let cache = Cache::builder()
-            .max_capacity(capacity) // Capacity limit (oldest entries are evicted on overflow)
-            .time_to_live(Duration::from_secs(ttl_sec)) // TTL (entries expire X seconds after write)
-            .build();
+        let ctx_buffers = FlowLocal::new(capacity, Some(Duration::from_secs(ttl_sec)));
 
         let data = ModuleData::new(ma, id, spec);
 
@@ -595,7 +586,7 @@ impl AsModule for ZipToArrayModule {
             ttl_sec,
             capacity,
             queues: vec![VecDeque::new(); n],
-            ctx_buffers: cache,
+            ctx_buffers,
         })
     }
 
@@ -637,12 +628,9 @@ impl AsModule for ZipToArrayModule {
         };
 
         if self.use_ctx {
-            let ctx_key = ctx.ctx_key()?;
-
-            // Get from cache (or create new if not present)
             let mut entry = self
                 .ctx_buffers
-                .get(&ctx_key)
+                .remove(&ctx)?
                 .unwrap_or_else(|| PendingZip {
                     values: vec![None; self.n],
                     count: 0,
@@ -656,17 +644,12 @@ impl AsModule for ZipToArrayModule {
 
             // Check for completion
             if entry.count == self.n {
-                // All inputs collected, remove from cache (invalidate)
-                self.ctx_buffers.invalidate(&ctx_key);
-
                 let arr: Vector<Value> = entry.values.into_iter().map(|v| v.unwrap()).collect();
 
                 return self.output(ctx, PORT_ARRAY, Value::array(arr)).await;
             }
 
-            // mini_moka's get returns a clone, so the updated entry must be
-            // written back or the partial state is lost
-            self.ctx_buffers.insert(ctx_key, entry);
+            self.ctx_buffers.insert(&ctx, entry)?;
             return Ok(());
         }
 

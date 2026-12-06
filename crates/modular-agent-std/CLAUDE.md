@@ -61,7 +61,7 @@ Combine multiple inputs into single output:
 
 - Configurable number of inputs (`n` config)
 - FIFO or context-aware mode (`use_ctx`)
-- TTL caching to prevent memory leaks
+- In context mode the waiting values are a core `FlowLocal`, bounded by `ttl_sec` and `capacity`
 
 ### Template
 

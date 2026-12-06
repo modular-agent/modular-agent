@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use mini_moka::sync::Cache;
 use modular_agent_core::{
-    AsModule, Error, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
-    Value, async_trait, modular_agent,
+    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FLOW_LOCAL_DEFAULT_TTL_SECS, FlowLocal,
+    ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait,
+    modular_agent,
 };
 
 const CONFIG_TTL_SEC: &str = "ttl_sec";
@@ -87,8 +87,8 @@ impl AsModule for SequenceModule {
     outputs = ["0", "1"],
     integer_config(name = CONFIG_N, default = 2),
     boolean_config(name = CONFIG_USE_CTX),
-    integer_config(name = CONFIG_TTL_SEC, default = 60),
-    integer_config(name = CONFIG_CAPACITY, default = 1000),
+    integer_config(name = CONFIG_TTL_SEC, default = FLOW_LOCAL_DEFAULT_TTL_SECS as i64),
+    integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64),
     hint(color=2),
 )]
 struct SyncModule {
@@ -96,7 +96,7 @@ struct SyncModule {
     n: usize,
     use_ctx: bool,
     ttl_sec: u64,
-    capacity: u64,
+    capacity: usize,
 
     // Optimization: Pre-generate and store output port names ("0", "1"...)
     output_ports: Vec<String>,
@@ -104,11 +104,10 @@ struct SyncModule {
     // For simple mode
     queues: Vec<VecDeque<Value>>,
 
-    // For use_ctx mode: Cache with TTL
-    ctx_buffers: Cache<String, PendingSync>,
+    // For use_ctx mode
+    ctx_buffers: FlowLocal<PendingSync>,
 }
 
-#[derive(Clone)]
 struct PendingSync {
     // Each slot keeps the ctx its value arrived with: slots grouped by ctx_key can
     // still differ in per-branch state (non-map frames, vars), which must not leak
@@ -118,7 +117,7 @@ struct PendingSync {
 }
 
 impl SyncModule {
-    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, u64, Vec<String>)> {
+    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, usize, Vec<String>)> {
         let n = spec
             .configs
             .as_ref()
@@ -135,14 +134,14 @@ impl SyncModule {
         let ttl_sec = spec
             .configs
             .as_ref()
-            .map(|c| c.get_integer_or(CONFIG_TTL_SEC, 60))
-            .unwrap_or(60) as u64;
+            .map(|c| c.get_integer_or(CONFIG_TTL_SEC, FLOW_LOCAL_DEFAULT_TTL_SECS as i64) as u64)
+            .unwrap_or(FLOW_LOCAL_DEFAULT_TTL_SECS);
 
         let capacity = spec
             .configs
             .as_ref()
-            .map(|c| c.get_integer_or(CONFIG_CAPACITY, 1000))
-            .unwrap_or(1000) as u64;
+            .map(|c| c.get_integer_or(CONFIG_CAPACITY, FLOW_LOCAL_DEFAULT_CAPACITY as i64) as usize)
+            .unwrap_or(FLOW_LOCAL_DEFAULT_CAPACITY);
 
         let output_ports: Vec<String> = (0..n).map(|i| i.to_string()).collect();
         spec.inputs = Some(output_ports.clone());
@@ -153,12 +152,7 @@ impl SyncModule {
 
     fn reset_state(&mut self) {
         self.queues = vec![VecDeque::new(); self.n];
-        // invalidate_all only marks entries stale; rebuild the cache so parked
-        // ctxs (and their cancellation tokens) are released immediately
-        self.ctx_buffers = Cache::builder()
-            .max_capacity(self.capacity)
-            .time_to_live(Duration::from_secs(self.ttl_sec))
-            .build();
+        self.ctx_buffers = FlowLocal::new(self.capacity, Some(Duration::from_secs(self.ttl_sec)));
     }
 }
 
@@ -167,10 +161,7 @@ impl AsModule for SyncModule {
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity, output_ports) = Self::update_spec(&mut spec)?;
 
-        let cache = Cache::builder()
-            .max_capacity(capacity)
-            .time_to_live(Duration::from_secs(ttl_sec))
-            .build();
+        let ctx_buffers = FlowLocal::new(capacity, Some(Duration::from_secs(ttl_sec)));
 
         let data = ModuleData::new(ma, id, spec);
         Ok(Self {
@@ -181,7 +172,7 @@ impl AsModule for SyncModule {
             capacity,
             output_ports,
             queues: vec![VecDeque::new(); n],
-            ctx_buffers: cache,
+            ctx_buffers,
         })
     }
 
@@ -226,12 +217,9 @@ impl AsModule for SyncModule {
 
         // Context Mode
         if self.use_ctx {
-            let ctx_key = ctx.ctx_key()?;
-
-            // Get from cache or create new
             let mut entry = self
                 .ctx_buffers
-                .get(&ctx_key)
+                .remove(&ctx)?
                 .unwrap_or_else(|| PendingSync {
                     slots: vec![None; self.n],
                     count: 0,
@@ -240,12 +228,9 @@ impl AsModule for SyncModule {
             if entry.slots[idx].is_none() {
                 entry.count += 1;
             }
-            entry.slots[idx] = Some((ctx, value));
+            entry.slots[idx] = Some((ctx.clone(), value));
 
             if entry.count == self.n {
-                // All inputs collected, remove from cache
-                self.ctx_buffers.invalidate(&ctx_key);
-
                 // Output sequentially, each value with its own ctx
                 for (i, slot) in entry.slots.into_iter().enumerate() {
                     if let Some((slot_ctx, val)) = slot {
@@ -253,9 +238,7 @@ impl AsModule for SyncModule {
                     }
                 }
             } else {
-                // mini_moka's get returns a clone, so the updated entry must be
-                // written back or the partial state is lost
-                self.ctx_buffers.insert(ctx_key, entry);
+                self.ctx_buffers.insert(&ctx, entry)?;
             }
             return Ok(());
         }
