@@ -191,11 +191,25 @@ impl AsModule for IntervalTimerModule {
 }
 
 // OnStart
+/// Outputs a unit signal once when the patch starts.
+///
+/// The signal is sent once every module of the patch can take input, so it
+/// reaches the modules it is connected to wherever they are in the patch. A
+/// module that is still starting up gets it when its startup is done.
+///
+/// Starting this module by itself in a running patch sends the signal again.
+///
+/// # Ports
+/// - Output `unit`: The unit signal
+///
+/// # Configuration
+/// - `delay`: Milliseconds to wait before sending the signal (default: 0).
+///   Stopping the patch during the wait cancels the signal.
 #[modular_agent(
     title = "On Start",
     category = CATEGORY,
     outputs = [PORT_UNIT],
-    integer_config(name = CONFIG_DELAY, default = DELAY_MS_DEFAULT, title = "delay (ms)"),
+    integer_config(name = CONFIG_DELAY, default = 0, title = "delay (ms)"),
     hint(color=2),
 )]
 struct OnStartModule {
@@ -210,30 +224,15 @@ impl AsModule for OnStartModule {
         })
     }
 
-    async fn start(&mut self) -> Result<()> {
-        let config = self.configs()?;
-        let delay_ms = config.get_integer_or(CONFIG_DELAY, DELAY_MS_DEFAULT);
-
-        let ma = self.ma().clone();
-        let module_id = self.id().to_string();
-
-        self.runtime()?.spawn(async move {
+    async fn patch_started(&mut self) -> Result<()> {
+        let delay_ms = self.configs()?.get_integer_or(CONFIG_DELAY, 0);
+        if delay_ms > 0 {
+            // Waited here and not in a spawned task, so that stopping the
+            // module drops the wait along with the signal.
             tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
-
-            if let Err(e) = ma
-                .send_module_out(
-                    module_id,
-                    ModuleContext::new(),
-                    PORT_UNIT.to_string(),
-                    Value::unit(),
-                )
-                .await
-            {
-                log::error!("Failed to send delayed output: {}", e);
-            }
-        });
-
-        Ok(())
+        }
+        self.output(ModuleContext::new(), PORT_UNIT, Value::unit())
+            .await
     }
 }
 
