@@ -155,6 +155,13 @@ async fn test_remove_after_connect_module() {
         ma.add_connection(&patch_id, connection).await.unwrap();
     }
 
+    let before = ma.get_patch_spec(&patch_id).await.unwrap();
+    let node_id = |id: &str| {
+        let module = before.modules.iter().find(|a| a.id == id).unwrap();
+        module.node_id.clone()
+    };
+    let (node1_id, node3_id) = (node_id(&agent1_id), node_id(&agent3_id));
+
     // Removing the middle module takes its incoming and outgoing connections
     // out of the patch spec too, so a save writes no connection to a module
     // that is gone.
@@ -162,7 +169,18 @@ async fn test_remove_after_connect_module() {
     let patch_spec = ma.get_patch_spec(&patch_id).await.unwrap();
     assert!(!patch_spec.modules.iter().any(|a| a.id == agent2_id));
     assert_eq!(patch_spec.connections, vec![bypass]);
-    assert!(!patch_spec.to_json().unwrap().contains(&agent2_id));
+
+    // A file names modules by node id, and a connection to a module the
+    // patch no longer has would keep the runtime id it was made with.
+    let saved = ma::PatchSpec::from_json(&patch_spec.to_json().unwrap()).unwrap();
+    let saved_ids: Vec<&str> = saved.modules.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(saved_ids, [node1_id.as_str(), node3_id.as_str()]);
+    let saved_ends: Vec<(&str, &str)> = saved
+        .connections
+        .iter()
+        .map(|c| (c.source.as_str(), c.target.as_str()))
+        .collect();
+    assert_eq!(saved_ends, [(node1_id.as_str(), node3_id.as_str())]);
 
     ma.quit();
 }
