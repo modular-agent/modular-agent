@@ -28,7 +28,6 @@ const CONFIG_MAX_SIZE: &str = "max_size";
 const CONFIG_MAX_TOKENS: &str = "max_tokens";
 const CONFIG_MESSAGE: &str = "message";
 const CONFIG_PREAMBLE: &str = "preamble";
-const CONFIG_PRUNE_FILE: &str = "prune_file";
 const CONFIG_SESSION_DIR: &str = "session_dir";
 const CONFIG_SESSION_ID: &str = "session_id";
 const CONFIG_SUMMARIZE_MODEL: &str = "summarize_model";
@@ -727,12 +726,13 @@ fn prunable_entry_ids(
 
 /// Emits the current context window on `messages`, or nothing when the
 /// context does not end with a user message or tool result. With `prune`
-/// set and a window budget active, entries outside the window are removed —
-/// from the store first (per [`MessagesModule::prune_store`]), then from
-/// the cache, so a cancellation mid-way leaves a superset that the next
-/// emit re-trims. With `summarize_model` configured, the removed history is
-/// first folded into the rolling summary; the window is emitted *before*
-/// the summarization request, so the downstream turn never waits on it.
+/// set and a window budget active, entries outside the window are released
+/// to the store first (which drops them only if it holds the session in
+/// memory), then removed from the cache, so a cancellation mid-way leaves a
+/// superset that the next emit re-trims. With `summarize_model` configured,
+/// the removed history is first folded into the rolling summary; the window
+/// is emitted *before* the summarization request, so the downstream turn
+/// never waits on it.
 async fn emit_window(module: &mut MessagesModule, ctx: ModuleContext, prune: bool) -> Result<()> {
     let configs = module.configs()?;
     let max_context_tokens = configs.get_integer_or_default(CONFIG_MAX_CONTEXT_TOKENS);
@@ -751,7 +751,7 @@ async fn emit_window(module: &mut MessagesModule, ctx: ModuleContext, prune: boo
         match ModelIdentifier::parse(&summarize_model) {
             Ok(id) => Some(id),
             Err(e) => {
-                log::warn!("Invalid summarize_model; evicted history will be deleted: {e}");
+                log::warn!("Invalid summarize_model; evicted history is not summarized: {e}");
                 None
             }
         }
@@ -803,14 +803,12 @@ async fn emit_window(module: &mut MessagesModule, ctx: ModuleContext, prune: boo
     Ok(())
 }
 
-/// Remove pruned entries — from the store when
-/// [`MessagesModule::prune_store`] says so, always from the cache.
+/// Release pruned entries to the store, then remove them from the cache.
+/// A store that persists the session keeps them.
 async fn remove_prunable(module: &mut MessagesModule, ids: &[String]) -> Result<()> {
-    if module.prune_store()? {
-        let store = module.store()?;
-        let session_id = module.state.session_id()?.to_string();
-        store.remove_entries(&session_id, ids).await?;
-    }
+    let store = module.store()?;
+    let session_id = module.state.session_id()?.to_string();
+    store.release_entries(&session_id, ids).await?;
     let state = &mut module.state;
     state.entries.retain(|e| !ids.iter().any(|id| id == e.id()));
     Ok(())
@@ -1055,7 +1053,9 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// `session_dir` empty the history lives in memory only: it is retained
 /// across module stop/start within the same process and lost when the
 /// process exits. With `session_dir` set, each session is persisted as
-/// `<session_dir>/<session_id>.jsonl` and survives restarts.
+/// `<session_dir>/<session_id>.jsonl` and survives restarts. A session file
+/// is only ever appended to: it keeps the whole conversation, whatever the
+/// limits below are.
 ///
 /// The conversation context is emitted on `messages` only when the arriving
 /// message — the last non-streaming message of the input — is a user
@@ -1071,8 +1071,8 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// With `max_context_tokens` and/or `max_messages` set (> 0), the emitted
 /// window is limited: starting from the latest user message, earlier
 /// user-headed exchanges are added newest-first until a limit would be
-/// exceeded. History that fell out of the window is deleted — from a
-/// session file only while `prune_file` is on. The limits are soft: the
+/// exceeded. History that fell out of the window is not sent again, and a
+/// session kept in memory drops it. The limits are soft: the
 /// minimal window — the system message plus the latest user message
 /// (through the tool result, when a tool exchange is in flight) — is always
 /// emitted even when it exceeds them, the system message is never trimmed
@@ -1088,7 +1088,7 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// are not re-trimmed.
 ///
 /// With `summarize_model` set to a provider-prefixed model, history that
-/// falls out of the window is not deleted outright: it is folded into a
+/// falls out of the window is not just left out: it is folded into a
 /// rolling summary — the previous summary merged with the newly evicted
 /// messages by one non-streaming LLM request, without retries — and
 /// recorded as a compaction marker. The emitted window then always starts
@@ -1101,9 +1101,10 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// temporarily exceed the budgets; the emitted window stays bounded) and
 /// the next eviction retries, covering it along with anything evicted
 /// since. An unparsable `summarize_model` disables summarization with a
-/// warning and history is deleted as usual. The marker is appended to a
-/// session file even with `prune_file` off — the file then keeps the full
-/// log plus the marker, and replay takes the last marker.
+/// warning, and history leaves the window unsummarized. In a session file
+/// the marker is appended after the messages it summarizes, which stay in
+/// the file; a restart resumes from the last marker and does not summarize
+/// them again.
 ///
 /// An input on `reset` starts a new session: a fresh `session_id` is issued,
 /// written back to the config, and emitted on the `session_id` port, then an
@@ -1160,27 +1161,20 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// - `session_dir`: Directory for the JSONL session files. Empty: sessions
 ///   are kept in memory only (default: "")
 /// - `max_context_tokens`: Estimated-token budget for the emitted window;
-///   history outside the window is deleted (see `prune_file`). 0 disables
-///   the limit (default: 0)
+///   history outside the window is not sent again. 0 disables the limit
+///   (default: 0)
 /// - `max_messages`: Maximum number of emitted messages, counting the
 ///   system message and an injected compaction summary; history outside the
-///   window is deleted (see `prune_file`). 0 disables the limit (default: 0)
+///   window is not sent again. 0 disables the limit (default: 0)
 /// - `max_message_tokens`: Estimated-token cap for each arriving non-system
 ///   message; the middle of an oversized message is cut before it is
 ///   stored. 0 disables the cap (default: 0)
 /// - `summarize_model`: Provider-prefixed model (e.g. "openai/gpt-5-nano")
-///   that folds evicted history into a rolling summary instead of deleting
-///   it. Empty: evicted history is deleted (default: "")
+///   that folds history leaving the window into a rolling summary. Empty:
+///   it leaves the window unsummarized (default: "")
 /// - `summary_max_tokens`: Approximate token bound for the rolling summary,
 ///   passed as prompt guidance and as the request's output-token cap.
 ///   0: no bound (default: 0)
-/// - `prune_file`: With `session_dir` set, also delete history that fell out
-///   of the window from the session file; memory always drops it. Beware:
-///   resuming a long session with a window limit set irreversibly deletes
-///   everything outside the window on the first emit, and when two modules
-///   share one session file, a rewrite by one can lose an append the other
-///   made meanwhile. Turn off to keep the full history on disk
-///   (default: true)
 /// - `session_id`: Session that inputs are appended to; can change while
 ///   the module is running. Empty: a new session is created and its id is
 ///   written back to this config. A copy made for an instance replaces it
@@ -1200,7 +1194,6 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
     integer_config(name=CONFIG_MAX_MESSAGE_TOKENS),
     string_config(name=CONFIG_SUMMARIZE_MODEL, default=""),
     integer_config(name=CONFIG_SUMMARY_MAX_TOKENS, detail),
-    boolean_config(name=CONFIG_PRUNE_FILE, default=true, detail),
     string_config(name=CONFIG_SESSION_ID, default="", detail),
     hint(width = 2, height = 1),
 )]
@@ -1258,15 +1251,6 @@ impl MessagesModule {
         }
         Ok(store.clone())
     }
-
-    /// Whether pruned entries are also removed from the store. The
-    /// in-memory store is always pruned (it *is* the memory being bounded);
-    /// a session file only while `prune_file` is on.
-    fn prune_store(&self) -> Result<bool> {
-        let configs = self.configs()?;
-        Ok(configs.get_string_or_default(CONFIG_SESSION_DIR).is_empty()
-            || configs.get_bool_or(CONFIG_PRUNE_FILE, true))
-    }
 }
 
 #[async_trait]
@@ -1303,7 +1287,7 @@ impl AsModule for MessagesModule {
 
         // Drop the cache so the session is reloaded even when its id is
         // unchanged: the store may be a different one, and a session file
-        // can hold more than the cache kept (`prune_file` off).
+        // holds what the cache has dropped.
         self.state = SessionState::default();
         if !self.instance_session_taken
             && let Some(instance) = self.instance().cloned()
@@ -2656,12 +2640,7 @@ mod tests {
 
     #[tokio::test]
     async fn messages_module_prunes_only_the_active_session() {
-        let dir = tempfile::tempdir().unwrap();
         let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
-            (
-                CONFIG_SESSION_DIR,
-                Value::string(dir.path().to_string_lossy()),
-            ),
             (CONFIG_MAX_MESSAGES, Value::integer(2)),
             (CONFIG_SESSION_ID, Value::string("thread-a")),
         ])
@@ -2696,7 +2675,13 @@ mod tests {
         .await;
         assert_eq!(texts(&recv_messages(&probe_rx).await), ["b2"]);
 
-        let store = JsonlSessionStore::new(dir.path());
+        let module = ma.get_module(&module_id).unwrap();
+        let mut guard = module.lock().await;
+        let store = guard
+            .as_module_mut::<MessagesModule>()
+            .unwrap()
+            .store()
+            .unwrap();
         assert_eq!(store.load("thread-b").await.unwrap().len(), 1);
         assert_eq!(store.load("thread-a").await.unwrap().len(), 2);
     }
@@ -2721,51 +2706,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn messages_module_prune_file_controls_file_deletion() {
-        for (prune_file, expected_file_entries) in [(true, 1usize), (false, 3usize)] {
-            let dir = tempfile::tempdir().unwrap();
-            let (ma, _patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
-                (
-                    CONFIG_SESSION_DIR,
-                    Value::string(dir.path().to_string_lossy()),
-                ),
-                (CONFIG_MAX_CONTEXT_TOKENS, Value::integer(15)),
-                (CONFIG_PRUNE_FILE, Value::boolean(prune_file)),
-            ])
-            .await;
+    async fn messages_module_file_keeps_history_that_left_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ma, patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
+            (
+                CONFIG_SESSION_DIR,
+                Value::string(dir.path().to_string_lossy()),
+            ),
+            (CONFIG_MAX_CONTEXT_TOKENS, Value::integer(15)),
+        ])
+        .await;
 
-            send(
-                &ma,
-                &module_id,
-                PORT_MESSAGE,
-                Message::user("x".repeat(40)).into(),
-            )
-            .await;
-            assert_eq!(recv_messages(&probe_rx).await.len(), 1);
-            send(
-                &ma,
-                &module_id,
-                PORT_MESSAGE,
-                Message::assistant("y".repeat(40)).into(),
-            )
-            .await;
-            send(
-                &ma,
-                &module_id,
-                PORT_MESSAGE,
-                Message::user("u2".to_string()).into(),
-            )
-            .await;
-            assert_eq!(recv_messages(&probe_rx).await.len(), 1);
+        // 10 tokens each: the pair does not fit next to a later user message.
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("x".repeat(40)).into(),
+        )
+        .await;
+        assert_eq!(recv_messages(&probe_rx).await.len(), 1);
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::assistant("y".repeat(40)).into(),
+        )
+        .await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("u2".to_string()).into(),
+        )
+        .await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["u2"]);
 
-            let session_id = session_id_config(&ma, &module_id).await;
-            let store = JsonlSessionStore::new(dir.path());
-            assert_eq!(
-                store.load(&session_id).await.unwrap().len(),
-                expected_file_entries,
-                "prune_file = {prune_file}"
-            );
-        }
+        let session_id = session_id_config(&ma, &module_id).await;
+        let store = JsonlSessionStore::new(dir.path());
+        assert_eq!(store.load(&session_id).await.unwrap().len(), 3);
+
+        // A restart reads the whole file back; the window is still the
+        // budgeted one, and the file goes on growing.
+        ma.stop_patch(&patch_id).await.unwrap();
+        ma.start_patch(&patch_id).await.unwrap();
+        wait_until_started(&ma, &module_id).await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::assistant("a2".to_string()).into(),
+        )
+        .await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("u3".to_string()).into(),
+        )
+        .await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["u2", "a2", "u3"]);
+        assert_eq!(store.load(&session_id).await.unwrap().len(), 5);
     }
 
     /// Serves canned OpenAI /chat/completions responses over a raw TCP
@@ -3085,8 +3086,8 @@ mod tests {
 
     #[cfg(feature = "openai")]
     #[tokio::test]
-    async fn messages_module_file_summarizes_without_pruning_file() {
-        let (url, _request_rx) = spawn_mock_openai(vec![Ok("SUM")]).await;
+    async fn messages_module_file_resumes_from_the_last_marker_without_summarizing_again() {
+        let (url, mut request_rx) = spawn_mock_openai(vec![Ok("SUM"), Ok("SUM2")]).await;
         let dir = tempfile::tempdir().unwrap();
         let (ma, patch_id, module_id, probe_rx, _session_rx) = setup_messages_module(vec![
             (
@@ -3098,7 +3099,6 @@ mod tests {
                 CONFIG_SUMMARIZE_MODEL,
                 Value::string(mock_openai_model(&url)),
             ),
-            (CONFIG_PRUNE_FILE, Value::boolean(false)),
         ])
         .await;
 
@@ -3125,10 +3125,11 @@ mod tests {
         )
         .await;
         assert_eq!(recv_messages(&probe_rx).await.len(), 1);
+        let prompt = request_prompt(&request_rx.recv().await.unwrap());
+        assert!(prompt.contains(&"x".repeat(40)));
 
-        // The marker is appended even though deletions are off: the file
-        // keeps the full log plus the marker, and replay takes the last
-        // marker.
+        // The marker follows the messages it summarizes, which stay in the
+        // file.
         let session_id = session_id_config(&ma, &module_id).await;
         let store = JsonlSessionStore::new(dir.path());
         let entries = store.load(&session_id).await.unwrap();
@@ -3146,6 +3147,43 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].text(), format!("{SUMMARY_PREFIX}SUM"));
         assert_eq!(messages[1].text(), "u2");
+
+        // The next eviction, with the whole file loaded, merges only what
+        // left the window since the marker into its summary.
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::assistant("b".repeat(40)).into(),
+        )
+        .await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("u3".to_string()).into(),
+        )
+        .await;
+        let messages = recv_messages(&probe_rx).await;
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text(), format!("{SUMMARY_PREFIX}SUM"));
+        assert_eq!(messages[1].text(), "u3");
+        let prompt = request_prompt(&request_rx.recv().await.unwrap());
+        assert!(prompt.contains("Current summary:\nSUM"));
+        assert!(prompt.contains(&"b".repeat(40)));
+        assert!(!prompt.contains(&"x".repeat(40)));
+        assert!(!prompt.contains(&"y".repeat(40)));
+
+        assert_eq!(
+            entry_stats(&ma, &module_id).await,
+            (1, 1, Some("SUM2".to_string()))
+        );
+        let entries = store.load(&session_id).await.unwrap();
+        assert_eq!(entries.len(), 7);
+        assert!(matches!(
+            entries.last().unwrap(),
+            SessionEntry::Compaction { summary, .. } if summary == "SUM2"
+        ));
     }
 
     #[test]
