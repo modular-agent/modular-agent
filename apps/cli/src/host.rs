@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use axum::http::StatusCode;
 use axum::routing::get;
-use modular_agent_core::mcp::{register_tools_from_mcp_json, shutdown_all_mcp_connections};
+use modular_agent_core::mcp::register_tools_from_mcp_json;
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
 use modular_agent_core::workspace::{
     OpenOptions, Settings, SettingsSource, WarningKind, Workspace,
@@ -86,7 +86,7 @@ impl Host {
 
         let ready = Arc::new(AtomicBool::new(false));
         let http = async {
-            register_mcp_tools(&workspace).await?;
+            register_mcp_tools(&ma, &workspace).await?;
             match server.listen {
                 Some(addr) => {
                     let patches_dir = if explicit {
@@ -107,7 +107,7 @@ impl Host {
             Err(e) => {
                 // rmcp kills a dropped child process from a spawned task, which
                 // the exiting runtime may never run.
-                if let Err(e) = shutdown_all_mcp_connections().await {
+                if let Err(e) = ma.shutdown(server.shutdown_timeout).await {
                     log::error!("Failed to stop MCP servers: {e}");
                 }
                 return Err(e);
@@ -220,12 +220,12 @@ fn apply_global_configs(ma: &ModularAgent, workspace: &Workspace) -> Result<()> 
 
 /// Registers the tools of the MCP servers in the workspace's `mcp.json`, if
 /// it has one.
-async fn register_mcp_tools(workspace: &Workspace) -> Result<()> {
+async fn register_mcp_tools(ma: &ModularAgent, workspace: &Workspace) -> Result<()> {
     let path = workspace.mcp_json_path();
     if !path.exists() {
         return Ok(());
     }
-    let tools = register_tools_from_mcp_json(&path)
+    let tools = register_tools_from_mcp_json(ma, &path)
         .await
         .with_context(|| format!("Failed to register MCP tools from {}", path.display()))?;
     for tool in &tools {

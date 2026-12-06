@@ -128,7 +128,7 @@ The flag is about where a flow goes, not about saving resources:
   They are ports without being listed in `inputs` / `outputs` as well, and come after
   the ports listed there; list one in both only to place it among them.
 - Neither, for a type that only holds something expensive or exclusive: a connection, a
-  client, a device, a model. Keep that in a process-wide cache keyed by its configuration
+  client, a device, a model. Keep that in core's resources, keyed by its configuration
   (see "DB connection caching") and let the nodes be copied; every node, in any patch,
   then uses the one resource.
 
@@ -281,22 +281,26 @@ Error::IoError(format!("Network error: {}", e))
 
 ## Connection Caching Pattern (DB Modules)
 
-All database modules use this pattern for connection pooling:
+A connection, client or device is not kept in a `static`. Ask core for it by the
+settings it is made from; modules that pass equal keys share one, and it is released
+when the last of them lets go:
 
 ```rust
-static CLIENT_MAP: OnceLock<Mutex<BTreeMap<String, Client>>> = OnceLock::new();
-
-fn get_client_map() -> &'static Mutex<BTreeMap<String, Client>> {
-    CLIENT_MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
+async fn get_client(ma: &ModularAgent, url: &str) -> Result<Resource<Client>> {
+    ma.resource(url.to_string(), || create_client(url)).await
 }
 
-async fn get_client(url: &str) -> Result<Client, Error> {
-    let mut map = get_client_map().lock().unwrap();
-    if let Some(client) = map.get(url) {
-        return Ok(client.clone());
-    }
-    let client = create_client(url).await?;
-    map.insert(url.to_string(), client.clone());
-    Ok(client)
-}
+// in process():
+let client = get_client(self.ma(), &url).await?;
+client.query(...).await?;   // Resource<Client> derefs to Client
 ```
+
+Hold the `Resource` for as long as the module uses it — for one call, or in a field
+from `start()` to `stop()` for a connection that has to stay open. `resource_with` takes
+`ResourceOptions`: `idle(duration)` keeps the resource for a user that comes back, and
+`close(|r| async { ... })` closes it with an async function. Call `retire()` on a
+resource that has ended by itself, so the next caller makes a new one. See "Resources"
+in `crates/modular-agent-core/CLAUDE.md`.
+
+The out-of-tree database packages still carry the older form, a `static` map per
+package that is never released.

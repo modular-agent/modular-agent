@@ -266,6 +266,35 @@ It is keyed by `ctx.ctx_key()`, so the items of a map are flows of their own.
 - It is for bookkeeping within a flow. A value that has to outlast its flow is a
   `Saved<T>` field.
 
+## Resources
+
+`ModularAgent::resource(key, init)` (`resource.rs`) is where modules keep what they open
+once and use together: an API client, a server connection, a device. Callers that pass
+equal keys get a `Resource<R>` each — it derefs to `R` — of one resource. Resources of
+different types never share a key.
+
+- **Key**: what the resource is made from — the connection settings themselves, not a
+  name for them — so changed settings give another resource, and the old one goes when
+  its users do.
+- **Making**: `init` runs once however many callers arrive together; the others wait. A
+  failed `init` is not kept, and the next caller runs its own.
+- **Release**: with the last `Resource`. `resource_with` takes `ResourceOptions`: `idle`
+  keeps the resource that long for a user that comes back (`Duration::MAX`: until
+  shutdown), and `close` closes it with an async function instead of dropping it. The key
+  stays taken until the resource is closed, so the next caller waits instead of opening
+  a device or a port that is still held. The options of the caller that makes the
+  resource apply.
+- **`Resource::retire`** takes a resource that has ended by itself off its key: those
+  who hold it keep it, and the next caller makes a new one.
+- Settings that are not part of the key — two formats asked of one camera — are the
+  caller's to check against the resource it got, and to refuse.
+- **Shutdown**: `ModularAgent::shutdown` closes the resources nobody uses and waits up to
+  5 s for them; one still in use closes when its users let go. `quit()` closes nothing.
+- Nothing is saved: a module made again gets a new resource the first time it asks.
+- **In core**: the MCP connections (`mcp.rs`), keyed by server name and config, kept
+  while idle because a local server is a process that may hold state between calls, and
+  retired when a call fails at the transport.
+
 ## Built-in Channel Modules
 
 External modules use the process-wide channels, where a host talks to a patch:
@@ -336,7 +365,7 @@ ma.start_patch(&id).await?;
 ma.write_channel(&ChannelKey::global("input"), ModuleContext::new(), Value::string("hello")).await;
 if let Some(value) = rx.recv().await { /* handle output */ }
 
-// 5. Cleanup: stops running patches, waits for tasks, drains MCP connections;
+// 5. Cleanup: stops running patches, waits for tasks, closes the resources;
 //    errors with Error::ShutdownTimeout after the timeout.
 ma.shutdown(Duration::from_secs(5)).await?;
 ```
@@ -370,7 +399,8 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `value.rs` | Value type system and serialization |
 | `definition.rs` | Module metadata and configuration specs |
 | `tool.rs` | Tool trait and registry for LLM tool calling |
-| `mcp.rs` | MCP server connections with pooling |
+| `resource.rs` | `Resource<R>`, `ResourceOptions` and `ModularAgent::resource`: what modules share by key, released with its last user |
+| `mcp.rs` | MCP tools from `mcp.json`: `register_tools_from_mcp_json(&ma, path)`, one connection per server |
 | `mcp_server.rs` | Built-in MCP server: `mcp_router` returns an axum Router for `/mcp`; the host binds and serves it, and must call `McpServerHandle::stop` before its graceful shutdown (open SSE streams otherwise keep it waiting) |
 | `workspace.rs` | `Workspace`: layered settings.json (user / workspace / command line), patch paths, global configs, auto-start |
 | `env.rs` | `user_config_dir`, `CONFIG_DIR_NAME` (`.modular_agent`), `CONFIG_DIR_ENV` (`MA_CONFIG_DIR`) and `expand_vars` (`${VAR}`); exported from the crate root without a feature gate, and used by the llm crate for `models.json` |

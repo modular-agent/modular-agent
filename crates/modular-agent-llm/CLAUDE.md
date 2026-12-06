@@ -19,7 +19,7 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | completion.rs | Text completion modules |
 | embeddings.rs | Embeddings modules |
 | responses.rs | OpenAI Responses API integration |
-| provider.rs | Model prefix routing (`openai/`, `claude/`, custom providers), client cache |
+| provider.rs | Model prefix routing (`openai/`, `claude/`, custom providers), client key |
 | openai_client.rs | OpenAI API client wrapper |
 
 ## Features
@@ -82,10 +82,10 @@ variables: the environment is read only where `apiKey` says `${VAR}`
   Arc<Provider> }`. `ProviderKind` is the API spoken; custom providers pick it
   with `api` (`openai-completions` / `anthropic-messages`).
 - **Clients**: `openai_client::get_client` / `claude_client::get_client` take
-  `&Provider` and keep one client per provider ID for the whole process
-  (`ClientCache` in a `static`), so modules share connections and a module
-  created per call reuses them. Entries are never replaced, which is safe
-  because the settings behind a provider ID cannot change in-process. An absent
+  the `ModularAgent` and a `&Provider` and return a `Resource` of the client
+  core holds for the provider's connection settings (`ClientKey`: base URL and
+  expanded API key), so modules share connections. A client outlives its last
+  user by `CLIENT_IDLE` (60 s), so a module created per call reuses it. An absent
   key sends no auth header. ResponsesModule drops `previous_response_id` when
   the provider changes, since response IDs are server-local.
 - **Tests** never read the user's files: under `cfg(test)` `current()` returns

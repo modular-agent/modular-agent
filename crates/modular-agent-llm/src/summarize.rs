@@ -2,7 +2,7 @@
 //! rolling summary of evicted history: the prompt builder, the transcript
 //! renderer, and a provider-routed single-request summarizer.
 
-use modular_agent_core::{Error, Message, ModuleContext, Result};
+use modular_agent_core::{Error, Message, ModularAgent, ModuleContext, Result};
 
 use crate::provider::ModelIdentifier;
 use crate::retry::RetryPolicy;
@@ -31,6 +31,7 @@ pub(crate) const SUMMARY_TIMEOUT_SECS: i64 = 300;
     allow(unused_variables)
 )]
 pub(crate) async fn summarize(
+    ma: &ModularAgent,
     ctx: &ModuleContext,
     model_id: &ModelIdentifier,
     prompt: String,
@@ -42,7 +43,7 @@ pub(crate) async fn summarize(
     let message: Message = match model_id.provider {
         #[cfg(feature = "openai")]
         crate::provider::ProviderKind::OpenAI => {
-            let client = openai_client::get_client(&model_id.config)?;
+            let client = openai_client::get_client(ma, &model_id.config).await?;
             let mut request = serde_json::json!({
                 "model": model_id.model_name,
                 "messages": [openai_client::message_to_chat_json(&Message::user(prompt))],
@@ -64,7 +65,7 @@ pub(crate) async fn summarize(
         }
         #[cfg(feature = "claude")]
         crate::provider::ProviderKind::Claude => {
-            let client = claude_client::get_client(&model_id.config)?;
+            let client = claude_client::get_client(ma, &model_id.config).await?;
             // Same non-streaming default as ChatModule: cap at 8192 so a
             // runaway generation cannot outlive the per-attempt timeout.
             let default_cap = crate::capabilities::resolve_entry(model_id)

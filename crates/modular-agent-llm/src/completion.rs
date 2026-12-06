@@ -171,7 +171,7 @@ impl CompletionModule {
         top_p: f64,
         retry: RetryPolicy,
     ) -> Result<()> {
-        let client = openai_client::get_client(&model_id.config)?;
+        let client = openai_client::get_client(self.ma(), &model_id.config).await?;
         let model_name = model_id.model_name.as_str();
 
         // Build the prompt with system message if provided

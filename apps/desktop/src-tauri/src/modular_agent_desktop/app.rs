@@ -500,7 +500,7 @@ async fn start_mcp_services(app: &AppHandle) -> Result<()> {
         return Ok(());
     }
 
-    let tools = register_tools_from_mcp_json(mcp_path).await?;
+    let tools = register_tools_from_mcp_json(app.ma(), mcp_path).await?;
     log::info!("Registered {} tools:", tools.len());
     for tool in tools {
         log::info!("  - {}", tool);

@@ -97,7 +97,7 @@ impl EmbeddingsModule {
         model_id: &ModelIdentifier,
         config_options: ValueMap<String, Value>,
     ) -> Result<()> {
-        let client = openai_client::get_client(&model_id.config)?;
+        let client = openai_client::get_client(self.ma(), &model_id.config).await?;
         let model_name = model_id.model_name.as_str();
 
         if port == PORT_STRING {
