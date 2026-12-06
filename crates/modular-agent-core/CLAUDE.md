@@ -213,7 +213,10 @@ reads and writes them; a module has no save or restore code.
   released in the same call included. A start puts the entries not written yet after the
   ones it reads. Without an address the field keeps what it holds and writes it once the
   patch has a name. `SessionEntry` (`session.rs`) is the entry type of the LLM
-  conversation history, and `build_context` turns a journal of them into messages.
+  conversation history: messages, plus the markers that change how they are read
+  (`Compaction`, `Retraction`), since nothing in a journal is changed or removed.
+  `build_context` turns a journal of them into the messages to send, `build_history`
+  into the whole conversation.
 - **Stores** (`SavedStore`, synchronous): `InMemorySavedStore` is the default and drops a
   patch's values in `remove_patch` (`patch_closed`), so values outlast stopping the patch
   and the release of its instances, not closing it. `DirSavedStore` keeps one file per
@@ -240,6 +243,13 @@ reads and writes them; a module has no save or restore code.
   value, so it takes effect at the next start. Removing a node or deleting a patch file
   removes no values. `saved_instances(patch_name, node_id)` lists the instances a node has
   anything saved for.
+- **Reading from another module**: `saved_instance_keys(patch_id)` is the keys of the
+  persistent instances any node the patch has now saved something for (Saved Instances
+  emits it), and `read_saved_journal(patch_id, node_id, instance, field)` the stored
+  entries of a journal another node of the patch writes — released ones included where
+  the store keeps them, unwritten ones not. A module passes its own `patch_id()` and
+  `instance()`, so it reads within its patch and instance; both are empty where nothing
+  is saved.
 
 ## Built-in Channel Modules
 
@@ -256,8 +266,8 @@ an instance, on channels only that instance has:
 
 ## Built-in Instance Modules
 
-Both are shared, with one port on the instance side; what is connected between them is
-copied for each instance.
+The first two are shared, with one port on the instance side; what is connected between
+them is copied for each instance.
 
 - **EnterInstanceModule** (`Enter Instance`): passes a value on in the instance named
   by what the value has at the `key` path (dot-separated; a string or an integer). A
@@ -266,6 +276,10 @@ copied for each instance.
   set.
 - **ExitInstanceModule** (`Exit Instance`): passes a value on unchanged, from the
   modules of an instance to the shared ones. The flow keeps its key.
+- **SavedInstancesModule** (`Saved Instances`): shared, both ports on the shared side. On
+  any input it emits the keys of the persistent instances the patch has saved values
+  for, sorted — the keys to send through an Enter Instance to go on where an instance
+  left off. The primary instance has no key and is not listed.
 
 **CustomToolModule** (`Custom Tool`, `tool.rs`) is shared with both ports on the instance
 side: what is connected between `tool_in` and `tool_out` is copied for each instance.
@@ -333,7 +347,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `edge.rs` | `EdgeQueue` (one connection's bounded queue) and `Inlet` (a module's incoming queues), `EdgePolicy` |
 | `message.rs` | Delivery of module outputs into the connection queues |
 | `instance.rs` | `InstanceKey`, the sides of a patch's modules, its instances (copying, release), and routing by key where a shared module feeds a per-instance one |
-| `instance_module.rs` | EnterInstanceModule, ExitInstanceModule: the modules the instances of a patch begin and end at |
+| `instance_module.rs` | EnterInstanceModule, ExitInstanceModule: the modules the instances of a patch begin and end at; SavedInstancesModule: the keys of the instances with saved values |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
 | `saved.rs` | `Saved<T>`, `SavedJournal<T>`, `SavedStore` with its memory and directory implementations, and the reading and writing of a module's saved fields |
 | `channel_module.rs` | ExternalChannelInModule, ExternalChannelOutModule, LocalChannelInModule, LocalChannelOutModule: the modules that read and write channels |

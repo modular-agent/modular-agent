@@ -1,19 +1,21 @@
 //! The entries of an LLM conversation history.
 //!
 //! A session is an append-only log of [`SessionEntry`] records: finalized
-//! chat [`Message`]s and non-destructive [`SessionEntry::Compaction`]
-//! markers. A module keeps one in a
-//! [`SavedJournal<SessionEntry>`](crate::SavedJournal) field, which is what
-//! saves it. [`build_context`] converts an entry log into the message list to
-//! send to an LLM, honoring the most recent compaction.
+//! chat [`Message`]s and the markers that change how they are read, a
+//! [`SessionEntry::Compaction`] or a [`SessionEntry::Retraction`]. A module
+//! keeps one in a [`SavedJournal<SessionEntry>`](crate::SavedJournal) field,
+//! which is what saves it. [`build_context`] converts an entry log into the
+//! message list to send to an LLM, honoring the most recent compaction;
+//! [`build_history`] into the whole conversation. Neither returns a retracted
+//! message.
 //!
 //! # Invariants
 //!
 //! 1. **Only finalized messages are entries.** Callers must append only
 //!    messages with `streaming == false`; partial streaming emissions and
 //!    their id-based dedup/replacement stay in the caller's memory.
-//! 2. **No entry is updated.** Compaction is recorded as a new entry that
-//!    changes how the context is *built*.
+//! 2. **No entry is updated or removed.** A compaction and a retraction are
+//!    each recorded as a new entry that changes how the log is *read*.
 
 #![cfg(feature = "llm")]
 
@@ -69,6 +71,21 @@ pub enum SessionEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens_before: Option<u64>,
     },
+
+    /// A retraction marker: the messages from `first_retracted_id` up to this
+    /// entry no longer count, system messages excepted. They stay in the log.
+    Retraction {
+        /// Unique entry id (UUID v4).
+        id: String,
+        /// Reserved for future tree/fork support; always `None` for now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_id: Option<String>,
+        /// RFC3339 timestamp of when the entry was recorded.
+        timestamp: String,
+        /// Entry id of the first Message entry taken back. A marker whose
+        /// entry is not in the log before it takes nothing back.
+        first_retracted_id: String,
+    },
 }
 
 impl SessionEntry {
@@ -96,13 +113,79 @@ impl SessionEntry {
         }
     }
 
+    /// Creates a Retraction entry with a freshly generated UUID v4 id and
+    /// the current time as timestamp.
+    pub fn retraction(first_retracted_id: String) -> Self {
+        SessionEntry::Retraction {
+            id: new_uuid(),
+            parent_id: None,
+            timestamp: now_rfc3339(),
+            first_retracted_id,
+        }
+    }
+
     /// The entry's unique id.
     pub fn id(&self) -> &str {
         match self {
             SessionEntry::Message { id, .. } => id,
             SessionEntry::Compaction { id, .. } => id,
+            SessionEntry::Retraction { id, .. } => id,
         }
     }
+}
+
+/// For each entry, whether a [`SessionEntry::Retraction`] takes it back.
+///
+/// A system message is never taken back: one that arrived after the
+/// retracted response is the prompt the next response is wanted for.
+fn retracted(entries: &[SessionEntry]) -> Vec<bool> {
+    let mut retracted = vec![false; entries.len()];
+    for (end, entry) in entries.iter().enumerate() {
+        let SessionEntry::Retraction {
+            first_retracted_id, ..
+        } = entry
+        else {
+            continue;
+        };
+        let Some(start) = entries[..end].iter().position(
+            |e| matches!(e, SessionEntry::Message { id, .. } if id == first_retracted_id),
+        ) else {
+            continue;
+        };
+        for (flag, entry) in retracted[start..end].iter_mut().zip(&entries[start..end]) {
+            *flag |=
+                matches!(entry, SessionEntry::Message { message, .. } if message.role != "system");
+        }
+    }
+    retracted
+}
+
+/// The messages of `entries` from `start` on that were not retracted, each
+/// with the id of its entry.
+fn live_messages(
+    entries: &[SessionEntry],
+    retracted: &[bool],
+    start: usize,
+) -> impl Iterator<Item = (Option<String>, Message)> {
+    entries[start..]
+        .iter()
+        .zip(&retracted[start..])
+        .filter(|(_, retracted)| !**retracted)
+        .filter_map(|(entry, _)| match entry {
+            SessionEntry::Message { id, message, .. } => Some((Some(id.clone()), message.clone())),
+            _ => None,
+        })
+}
+
+/// Builds the whole conversation from a session's entry log: the messages
+/// of every Message entry in append order, without the retracted ones.
+///
+/// Compaction markers are ignored. The messages they summarize are in the
+/// log as long as nothing dropped them from it.
+pub fn build_history(entries: &[SessionEntry]) -> Vec<Message> {
+    live_messages(entries, &retracted(entries), 0)
+        .map(|(_, message)| message)
+        .collect()
 }
 
 /// Builds the LLM context from a session's entry log.
@@ -118,6 +201,9 @@ impl SessionEntry {
 /// followed by all Message entries positioned *after* that Compaction entry.
 ///
 /// Entries before the cut are dropped from the returned context only.
+///
+/// Either way, the messages a [`SessionEntry::Retraction`] takes back are
+/// left out.
 pub fn build_context(entries: &[SessionEntry]) -> Vec<Message> {
     build_context_with_ids(entries)
         .into_iter()
@@ -139,8 +225,9 @@ pub fn build_context_with_ids(entries: &[SessionEntry]) -> Vec<(Option<String>, 
         _ => None,
     });
 
+    let retracted = retracted(entries);
     let Some((compaction_index, summary, first_kept_id)) = last_compaction else {
-        return entries.iter().filter_map(entry_id_message).collect();
+        return live_messages(entries, &retracted, 0).collect();
     };
 
     let mut context = vec![(
@@ -151,15 +238,8 @@ pub fn build_context_with_ids(entries: &[SessionEntry]) -> Vec<(Option<String>, 
         .iter()
         .position(|e| matches!(e, SessionEntry::Message { id, .. } if id == first_kept_id))
         .unwrap_or(compaction_index + 1);
-    context.extend(entries[start..].iter().filter_map(entry_id_message));
+    context.extend(live_messages(entries, &retracted, start));
     context
-}
-
-fn entry_id_message(entry: &SessionEntry) -> Option<(Option<String>, Message)> {
-    match entry {
-        SessionEntry::Message { id, message, .. } => Some((Some(id.clone()), message.clone())),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -184,6 +264,30 @@ mod tests {
             first_kept_id: first_kept_id.to_string(),
             tokens_before: Some(1000),
         }
+    }
+
+    fn role_entry(id: &str, role: &str, text: &str) -> SessionEntry {
+        let mut message = Message::user(text.to_string());
+        message.role = role.to_string();
+        SessionEntry::Message {
+            id: id.to_string(),
+            parent_id: None,
+            timestamp: now_rfc3339(),
+            message,
+        }
+    }
+
+    fn retraction_entry(id: &str, first_retracted_id: &str) -> SessionEntry {
+        SessionEntry::Retraction {
+            id: id.to_string(),
+            parent_id: None,
+            timestamp: now_rfc3339(),
+            first_retracted_id: first_retracted_id.to_string(),
+        }
+    }
+
+    fn texts(messages: &[Message]) -> Vec<String> {
+        messages.iter().map(|m| m.text()).collect()
     }
 
     // build_context tests
@@ -263,7 +367,92 @@ mod tests {
         assert_eq!(context[2].0.as_deref(), Some("e3"));
     }
 
+    // Retraction tests
+
+    #[test]
+    fn test_retraction_takes_back_up_to_the_marker() {
+        let entries = vec![
+            role_entry("e1", "user", "question"),
+            role_entry("e2", "assistant", "call"),
+            role_entry("e3", "tool", "result"),
+            role_entry("e4", "assistant", "first answer"),
+            retraction_entry("r1", "e2"),
+            role_entry("e5", "assistant", "second answer"),
+        ];
+        assert_eq!(
+            texts(&build_context(&entries)),
+            ["question", "second answer"]
+        );
+        assert_eq!(
+            texts(&build_history(&entries)),
+            ["question", "second answer"]
+        );
+    }
+
+    #[test]
+    fn test_retraction_keeps_a_system_message() {
+        let entries = vec![
+            role_entry("e1", "user", "question"),
+            role_entry("e2", "assistant", "answer"),
+            role_entry("e3", "system", "new prompt"),
+            retraction_entry("r1", "e2"),
+        ];
+        assert_eq!(texts(&build_context(&entries)), ["question", "new prompt"]);
+    }
+
+    #[test]
+    fn test_retraction_of_an_absent_entry_takes_nothing_back() {
+        let entries = vec![
+            role_entry("e1", "user", "question"),
+            role_entry("e2", "assistant", "answer"),
+            retraction_entry("r1", "nonexistent"),
+            // Points forward: not an entry before the marker.
+            retraction_entry("r2", "e3"),
+            role_entry("e3", "user", "next"),
+        ];
+        assert_eq!(
+            texts(&build_context(&entries)),
+            ["question", "answer", "next"]
+        );
+    }
+
+    #[test]
+    fn test_retraction_applies_behind_a_compaction() {
+        let entries = vec![
+            role_entry("e1", "user", "old"),
+            role_entry("e2", "assistant", "old answer"),
+            role_entry("e3", "user", "kept"),
+            role_entry("e4", "assistant", "first answer"),
+            compaction_entry("c1", "the summary", "e3"),
+            retraction_entry("r1", "e4"),
+            role_entry("e5", "assistant", "second answer"),
+        ];
+        assert_eq!(
+            texts(&build_context(&entries)),
+            [
+                "[Conversation summary]\nthe summary",
+                "kept",
+                "second answer"
+            ]
+        );
+        // The whole conversation has what the compaction summarized.
+        assert_eq!(
+            texts(&build_history(&entries)),
+            ["old", "old answer", "kept", "second answer"]
+        );
+    }
+
     // Serde tests
+
+    #[test]
+    fn test_session_entry_retraction_serde_round_trip() {
+        let entry = retraction_entry("r1", "e1");
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!(json["type"], serde_json::json!("retraction"));
+        assert_eq!(json["first_retracted_id"], serde_json::json!("e1"));
+        let restored: SessionEntry = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, entry);
+    }
 
     #[test]
     fn test_session_entry_message_serde_round_trip() {
