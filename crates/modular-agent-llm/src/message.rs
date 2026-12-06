@@ -1169,7 +1169,7 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// - `max_message_tokens`: Estimated-token cap for each arriving non-system
 ///   message; the middle of an oversized message is cut before it is
 ///   stored. 0 disables the cap (default: 0)
-/// - `summarize_model`: Provider-prefixed model (e.g. "openai/gpt-5-nano")
+/// - `summarize_model`: Provider-prefixed model (e.g. "openai/gpt-6-luna")
 ///   that folds history leaving the window into a rolling summary. Empty:
 ///   it leaves the window unsummarized (default: "")
 /// - `summary_max_tokens`: Approximate token bound for the rolling summary,

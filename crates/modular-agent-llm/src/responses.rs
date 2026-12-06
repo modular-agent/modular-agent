@@ -30,7 +30,7 @@ const CONFIG_TOOLS: &str = "tools";
 const CONFIG_TOP_P: &str = "top_p";
 const CONFIG_USE_CONVERSATION_STATE: &str = "use_conversation_state";
 
-const DEFAULT_MODEL: &str = "openai/gpt-5-mini";
+const DEFAULT_MODEL: &str = "openai/gpt-6.1-terra";
 
 /// Responses Module using OpenAI Responses API.
 ///
@@ -45,7 +45,7 @@ const DEFAULT_MODEL: &str = "openai/gpt-5-mini";
 /// - Better performance with reasoning models
 ///
 /// # Configuration
-/// - `model`: Model name (default: "gpt-5-mini")
+/// - `model`: Model name (default: "openai/gpt-6.1-terra")
 /// - `stream`: Enable streaming mode
 /// - `use_conversation_state`: Use server-side conversation state
 /// - `tools`: Tool patterns to enable (regex, newline-separated)

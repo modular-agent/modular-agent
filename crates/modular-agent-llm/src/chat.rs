@@ -35,18 +35,24 @@ const CONFIG_TIMEOUT_SECS: &str = "timeout_secs";
 const CONFIG_TOOLS: &str = "tools";
 const CONFIG_TOP_P: &str = "top_p";
 
-const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
+const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-6-luna";
 
 /// Chat Module that routes to different LLM providers based on model prefix.
 ///
 /// # Model Format
-/// - `openai/gpt-5-mini` - Uses OpenAI API
+/// - `openai/gpt-6-luna` - Uses OpenAI API
 /// - `claude/claude-sonnet-4-5-20250514` - Uses Claude API
 /// - `lmstudio/qwen3-30b-a3b` - Uses a provider defined in `models.json`
 /// - `openai/qwen/qwen3-vl-8b` - Slashes after the prefix are preserved in model name
 ///
 /// Endpoints, API keys and per-model limits come from `models.json`
 /// (`~/.modular_agent/models.json`, then the workspace's).
+///
+/// On the official OpenAI endpoint, Luna tool calls require
+/// `reasoning_effort: "none"`. This is supplied when unspecified; an explicit
+/// incompatible effort is an error. Set `thinking_level` to `minimal`, or use
+/// Responses for tools with reasoning. Compatible endpoints keep their own
+/// reasoning settings without this adjustment.
 ///
 /// # Ports
 /// - Input `message`: User/tool message (or message array) to send to the model
@@ -68,7 +74,7 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
 ///   requests several
 ///
 /// # Configuration
-/// - `model`: Provider-prefixed model name (default: "openai/gpt-5-nano")
+/// - `model`: Provider-prefixed model name (default: "openai/gpt-6-luna")
 /// - `stream`: Enable streaming mode
 /// - `emit_partial_messages`: Re-send accumulated partial messages on the
 ///   `message` port while streaming. When false, only the final message is
@@ -362,6 +368,7 @@ impl ChatModule {
             request["top_p"] = top_p.into();
         }
         apply_openai_thinking(&mut request, &thinking);
+        apply_luna_tool_effort(&mut request, model_id.config.base_url())?;
         // Set after merge_options so user options cannot strip the key.
         if let Some(key) = prompt_cache_key {
             request["prompt_cache_key"] = key.into();
@@ -1191,6 +1198,31 @@ fn apply_claude_thinking(
     }
 }
 
+// Apply this after options and thinking config: the final model/tools/effort
+// are what the server sees. API dialect alone does not identify OpenAI's service.
+#[cfg(feature = "openai")]
+fn apply_luna_tool_effort(request: &mut serde_json::Value, base_url: &str) -> Result<()> {
+    if base_url.trim_end_matches('/') != crate::provider::DEFAULT_OPENAI_API_BASE
+        || request.get("model").and_then(|v| v.as_str()) != Some("gpt-6-luna")
+        || !request
+            .get("tools")
+            .and_then(|v| v.as_array())
+            .is_some_and(|v| !v.is_empty())
+    {
+        return Ok(());
+    }
+    match request.get("reasoning_effort") {
+        None | Some(serde_json::Value::Null) => {
+            request["reasoning_effort"] = "none".into();
+            Ok(())
+        }
+        Some(effort) if effort.as_str() == Some("none") => Ok(()),
+        _ => Err(Error::InvalidConfig(
+            "GPT-6 Luna tools in OpenAI Chat Completions require reasoning_effort=none. Set thinking_level=minimal, set options.reasoning_effort to none, or use Responses for tools with reasoning.".into(),
+        )),
+    }
+}
+
 /// Send the clamped thinking level as the Chat Completions `reasoning_effort`
 /// parameter. Registry entries without a provider-side value cannot be
 /// expressed on OpenAI and are skipped.
@@ -1281,9 +1313,53 @@ pub(crate) fn stream_error_final(mut message: Message, error: &Error) -> Option<
 #[cfg(any(feature = "openai", feature = "claude"))]
 mod tests {
     use super::*;
-
     use modular_agent_core::ConnectionSpec;
     use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
+
+    #[cfg(feature = "openai")]
+    #[test]
+    fn luna_tools_only_adjust_official_openai_requests() {
+        use serde_json::json;
+        let base = crate::provider::DEFAULT_OPENAI_API_BASE;
+        let request = json!({"model": "gpt-6-luna", "tools": [{"type": "function"}]});
+        for effort in [None, Some(serde_json::Value::Null), Some(json!("none"))] {
+            let mut req = request.clone();
+            if let Some(effort) = effort {
+                req["reasoning_effort"] = effort;
+            }
+            apply_luna_tool_effort(&mut req, base).unwrap();
+            assert_eq!(req["reasoning_effort"], "none");
+        }
+        let mut conflict = request.clone();
+        conflict["reasoning_effort"] = json!("high");
+        assert!(apply_luna_tool_effort(&mut conflict, base).is_err());
+
+        // Both custom provider IDs and a replaced built-in base URL resolve
+        // to the configured endpoint; neither inherits the official rule.
+        for provider in ["lmstudio", "openai"] {
+            let mut config =
+                json!({"providers": {provider: {"baseUrl": "http://localhost:1234/v1"}}});
+            if provider != "openai" {
+                config["providers"][provider]["api"] = json!("openai-completions");
+            }
+            let config = crate::models_config::test_support::config_from_json(&config.to_string());
+            let endpoint = config.provider(provider).unwrap().base_url();
+            for original in [&request, &conflict] {
+                let mut req = original.clone();
+                apply_luna_tool_effort(&mut req, endpoint).unwrap();
+                assert_eq!(&req, original);
+            }
+        }
+        for mut req in [
+            json!({"model": "gpt-6-luna"}),
+            json!({"model": "gpt-6-luna", "tools": []}),
+            json!({"model": "other", "tools": [{}]}),
+        ] {
+            let original = req.clone();
+            apply_luna_tool_effort(&mut req, base).unwrap();
+            assert_eq!(req, original);
+        }
+    }
 
     /// Build a running patch with a ChatModule whose `source_port` feeds a
     /// probe, so stream-loop emits can be observed end to end.

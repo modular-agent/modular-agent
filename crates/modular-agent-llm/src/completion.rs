@@ -25,16 +25,24 @@ const CONFIG_TEMPERATURE: &str = "temperature";
 const CONFIG_TIMEOUT_SECS: &str = "timeout_secs";
 const CONFIG_TOP_P: &str = "top_p";
 
-const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
+const DEFAULT_CONFIG_MODEL: &str = "";
 
-/// Completion Module that routes to different LLM providers based on model prefix.
+/// Text completion through a provider's legacy `/completions` endpoint.
+///
+/// Set a model explicitly; there is no default model. Compatible servers such as
+/// LM Studio can be used if they implement this endpoint. For current OpenAI
+/// models, use Chat or Responses instead.
 ///
 /// # Model Format
-/// - `openai/gpt-3.5-turbo-instruct` - Uses OpenAI API
 /// - `lmstudio/qwen3-30b-a3b` - Uses a provider defined in `models.json`
 ///
+/// # Ports
+/// - Input `prompt`: Text to complete
+/// - Output `message`: Assistant message containing the completion
+/// - Output `response`: Raw completion response
+///
 /// # Configuration
-/// - `model`: Provider-prefixed model name (default: "openai/gpt-3.5-turbo-instruct")
+/// - `model`: Required provider-prefixed model name (default: empty)
 /// - `system`: System prompt prepended to the request
 /// - `max_tokens`: Maximum output tokens. `0` uses the API default; a positive
 ///   value is clamped to the model's known limit (unknown models, including
@@ -81,8 +89,10 @@ impl AsModule for CompletionModule {
     #[cfg_attr(not(feature = "openai"), allow(unused_variables))]
     async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
         let config_model = self.configs()?.get_string_or_default(CONFIG_MODEL);
-        if config_model.is_empty() {
-            return Ok(());
+        if config_model.trim().is_empty() {
+            return Err(Error::InvalidConfig(
+                "Completion requires an explicit model for a provider supporting the legacy /completions endpoint. Use Chat or Responses for current OpenAI models.".into(),
+            ));
         }
 
         // Parse model identifier to determine provider
@@ -200,5 +210,145 @@ impl CompletionModule {
             .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "openai"))]
+mod tests {
+    use super::*;
+    use modular_agent_core::ConnectionSpec;
+    use modular_agent_core::test_utils::{TestProbeModule, probe_receiver};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn explicit_model_keeps_legacy_request_and_both_outputs() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let provider = format!("completion-test-{}", addr.port());
+        crate::models_config::test_support::register_test_provider(&provider,
+            &serde_json::json!({"baseUrl": format!("http://{addr}/v1"), "api": "openai-completions"}).to_string());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            let (header_end, content_length) = loop {
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    assert!(headers.starts_with("POST /v1/completions HTTP/1.1"));
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap();
+                    break (end + 4, length);
+                }
+            };
+            while bytes.len() < header_end + content_length {
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            let body: serde_json::Value =
+                serde_json::from_slice(&bytes[header_end..header_end + content_length]).unwrap();
+            assert_eq!(body["model"], "local-model");
+            assert_eq!(body["prompt"], "System\n\nHello");
+            assert_eq!(body["max_tokens"], 32);
+            assert_eq!(body["temperature"], 0.2);
+            assert_eq!(body["seed"], 7);
+            assert!(body.get("reasoning_effort").is_none());
+            let response = serde_json::json!({"id":"legacy-result", "choices":[{"text":"OK","index":0,"finish_reason":"stop"}]}).to_string();
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
+        });
+        let ma = ModularAgent::init().unwrap();
+        ma.ready().await.unwrap();
+        let patch = ma.new_patch().unwrap();
+        let mut spec = ma
+            .get_module_definition(CompletionModule::DEF_NAME)
+            .unwrap()
+            .to_spec();
+        spec.configs = Some(
+            [
+                (
+                    "model".into(),
+                    Value::string(format!("{provider}/local-model")),
+                ),
+                ("system".into(), Value::string("System")),
+                ("max_tokens".into(), Value::integer(32)),
+                ("temperature".into(), Value::number(0.2)),
+                (
+                    "options".into(),
+                    Value::from_serialize(&serde_json::json!({"seed":7})).unwrap(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let module_id = ma.add_module(patch.clone(), spec).await.unwrap();
+        let mut probes = Vec::new();
+        for port in [PORT_MESSAGE, PORT_RESPONSE] {
+            let probe = ma
+                .add_module(
+                    patch.clone(),
+                    ma.get_module_definition(TestProbeModule::DEF_NAME)
+                        .unwrap()
+                        .to_spec(),
+                )
+                .await
+                .unwrap();
+            ma.add_connection(
+                &patch,
+                ConnectionSpec {
+                    source: module_id.clone(),
+                    source_handle: port.into(),
+                    target: probe.clone(),
+                    target_handle: "value".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            probes.push(probe);
+        }
+        ma.start_patch(&patch).await.unwrap();
+        let message_rx = probe_receiver(&ma, &probes[0]).await.unwrap();
+        let response_rx = probe_receiver(&ma, &probes[1]).await.unwrap();
+        let module = ma.get_module(&module_id).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            module
+                .lock()
+                .await
+                .process(
+                    ModuleContext::new(),
+                    PORT_PROMPT.into(),
+                    Value::string("Hello"),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                message_rx
+                    .recv()
+                    .await
+                    .unwrap()
+                    .1
+                    .as_message()
+                    .unwrap()
+                    .text(),
+                "OK"
+            );
+            let response = serde_json::to_value(response_rx.recv().await.unwrap().1).unwrap();
+            assert_eq!(response["id"], "legacy-result");
+            assert_eq!(response["choices"][0]["text"], "OK");
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+        ma.stop_patch(&patch).await.unwrap();
     }
 }
