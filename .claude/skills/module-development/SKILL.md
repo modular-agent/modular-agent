@@ -301,6 +301,3 @@ from `start()` to `stop()` for a connection that has to stay open. `resource_wit
 `close(|r| async { ... })` closes it with an async function. Call `retire()` on a
 resource that has ended by itself, so the next caller makes a new one. See "Resources"
 in `crates/modular-agent-core/CLAUDE.md`.
-
-The out-of-tree database packages still carry the older form, a `static` map per
-package that is never released.
