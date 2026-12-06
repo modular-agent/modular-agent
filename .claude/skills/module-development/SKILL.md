@@ -232,6 +232,12 @@ self.count.set(n);
   (`ModularAgent::clear_saved`, MCP tool `clear_saved`).
 - Modules of a patch without a name and copies of a scoped instance are not saved; there
   the field behaves like an ordinary one.
+- A value that grows — a history, a log — is a `SavedJournal<T>` (`T`: serde), saved the
+  same way but one entry at a time: `append(entry)`, `entries()` for the ones the module
+  still reads, `release(|entry| ...)` for the ones it is done with (they leave the field
+  and memory; a workspace keeps them in the file and a start reads them back), and
+  `rotate()` to start over, leaving what was written as it is. Nothing in a journal is
+  changed or removed: record a correction as another entry.
 - Not for `Value`, contexts, or resources (clients, sockets, task handles).
 
 ## Output, Back-pressure and Aborted Flows
