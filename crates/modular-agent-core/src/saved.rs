@@ -48,7 +48,7 @@
 //! values also outlast the process; hosts that open a workspace pass one with
 //! [`ModularAgent::set_saved_store`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1026,6 +1026,65 @@ impl ModularAgent {
         self.saved_store.read().instances(patch_name, node_id)
     }
 
+    /// The keys of the persistent instances for which a node of the patch
+    /// `patch_id` has saved values or journals, sorted. What a node that is
+    /// no longer in the patch left behind does not count.
+    pub fn saved_instance_keys(&self, patch_id: &str) -> Result<Vec<String>> {
+        let nodes = self.primary_node_ids(patch_id);
+        let store = self.saved_store.read();
+        let Some(patch) = self.saved_patch_name(patch_id) else {
+            return Ok(Vec::new());
+        };
+        let mut keys = BTreeSet::new();
+        for node in &nodes {
+            for instance in store.instances(&patch, node)? {
+                if let SavedInstance::Key(key) = instance {
+                    keys.insert(key);
+                }
+            }
+        }
+        Ok(keys.into_iter().collect())
+    }
+
+    /// The entries of the journal `field` that the node `node_id` of the
+    /// patch `patch_id` has in `instance` (`None`: the primary one), oldest
+    /// first: the ones its module released included, as far as the store
+    /// keeps them, and without the ones the module has not written yet. Empty
+    /// where nothing is saved.
+    ///
+    /// This is how a module reads a journal that another module of its patch
+    /// writes, passing its own patch id and instance.
+    pub fn read_saved_journal<T: DeserializeOwned>(
+        &self,
+        patch_id: &str,
+        node_id: &str,
+        instance: Option<&InstanceId>,
+        field: &str,
+    ) -> Result<Vec<T>> {
+        let store = self.saved_store.read();
+        let Some(mut address) = self.saved_address(patch_id, node_id, instance) else {
+            return Ok(Vec::new());
+        };
+        address.field = field.to_string();
+        store
+            .read_journal(&address)?
+            .into_iter()
+            .map(|(_, json)| serde_json::from_value(json).map_err(|e| unreadable(&address, e)))
+            .collect()
+    }
+
+    /// The name the values of the patch `patch_id` are saved under. `None`
+    /// for a patch without a name.
+    fn saved_patch_name(&self, patch_id: &str) -> Option<String> {
+        // Not through the patch: this runs inside the module's start(),
+        // which Patch::start calls with the patch locked.
+        self.patch_names
+            .lock()
+            .iter()
+            .find(|(_, id)| id.as_str() == patch_id)
+            .map(|(name, _)| name.clone())
+    }
+
     /// The address of the values of one module, without the field. `None`
     /// for a module whose values are not saved.
     fn saved_address(
@@ -1044,16 +1103,8 @@ impl ModularAgent {
         if node_id.is_empty() {
             return None;
         }
-        // Not through the patch: this runs inside the module's start(),
-        // which Patch::start calls with the patch locked.
-        let patch = self
-            .patch_names
-            .lock()
-            .iter()
-            .find(|(_, id)| id.as_str() == patch_id)
-            .map(|(name, _)| name.clone())?;
         Some(SavedAddress {
-            patch,
+            patch: self.saved_patch_name(patch_id)?,
             node: node_id.to_string(),
             instance,
             field: String::new(),

@@ -1117,6 +1117,19 @@ impl ModularAgent {
         }
     }
 
+    /// The node ids of the modules the patch has now: those of its primary
+    /// instance.
+    pub(crate) fn primary_node_ids(&self, patch_id: &str) -> Vec<String> {
+        self.instances
+            .state
+            .lock()
+            .nodes
+            .values()
+            .filter(|node| node.patch_id == patch_id && node.instance.is_none())
+            .map(|node| node.node_id.clone())
+            .collect()
+    }
+
     /// Records a change to a module's spec. Called by the module itself,
     /// from every function that edits its spec.
     pub(crate) fn record_module_spec(&self, module_id: &str, spec: &ModuleSpec) {

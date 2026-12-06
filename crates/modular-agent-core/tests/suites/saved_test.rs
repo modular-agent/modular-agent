@@ -16,6 +16,7 @@ use crate::common::net::Net;
 
 const ENTER_DEF: &str = "modular_agent_core::instance_module::EnterInstanceModule";
 const EXIT_DEF: &str = "modular_agent_core::instance_module::ExitInstanceModule";
+const SAVED_INSTANCES_DEF: &str = "modular_agent_core::instance_module::SavedInstancesModule";
 
 const PATCH: &str = "Folder/Counters";
 
@@ -235,6 +236,61 @@ async fn a_scoped_instance_and_an_unnamed_patch_save_nothing() {
 
     assert!(!saved.exists(), "nothing was to be written");
     ma.quit();
+}
+
+/// What Saved Instances emits for the fixture's patch as values come in.
+async fn saved_instances_lists_keys(ma: ModularAgent) {
+    let fixture = fixture().await;
+    let counters = fixture.run(&ma, Some(PATCH)).await;
+    let net = &counters.net;
+
+    net.stop().await;
+    let source = net.source().await;
+    let lister = net.module(SAVED_INSTANCES_DEF, &[]).await;
+    let probe = net.probe().await;
+    net.connect((&source, PORT_OUT), (&lister, "unit")).await;
+    net.connect((&lister, "keys"), (&probe, "value")).await;
+    let probe = net.probe_receiver(&probe).await;
+    net.start().await;
+
+    let keys = async || {
+        net.emit(&source, Value::unit()).await;
+        let (_, keys) = probe.recv().await.unwrap();
+        keys.to_json()
+    };
+
+    assert_eq!(keys().await, serde_json::json!([]));
+
+    assert_eq!(counters.count("b").await, 1);
+    assert_eq!(counters.count("a").await, 1);
+    // The primary instance has a value and no key.
+    assert_eq!(counters.plain_count().await, 1);
+    assert_eq!(keys().await, serde_json::json!(["a", "b"]));
+
+    // Saved, not running: the list is the same once the instances are gone.
+    net.stop().await;
+    net.start().await;
+    assert_eq!(keys().await, serde_json::json!(["a", "b"]));
+
+    // What a removed node left behind is not the patch's any more.
+    let spec = ma.get_patch_spec(&net.patch_id).await.unwrap();
+    let counter = spec
+        .modules
+        .iter()
+        .find(|m| m.node_id == fixture.counter)
+        .unwrap();
+    ma.remove_module(&net.patch_id, &counter.id).await.unwrap();
+    assert_eq!(keys().await, serde_json::json!([]));
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn saved_instances_lists_the_keys_with_saved_values() {
+    saved_instances_lists_keys(setup().await).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    saved_instances_lists_keys(setup_with_dir(dir.path()).await).await;
 }
 
 /// Two `ModularAgent`s on one directory stand in for two processes running

@@ -2,7 +2,7 @@ use im::{Vector, vector};
 use modular_agent_core::{
     AsModule, ContentBlock, Error, Message, MessageContent, ModularAgent, Module, ModuleContext,
     ModuleData, ModuleOutput, ModuleSpec, Result, SavedJournal, SessionEntry, Value, async_trait,
-    build_context_with_ids, estimate_message_tokens, modular_agent,
+    build_context_with_ids, build_history, estimate_message_tokens, modular_agent,
 };
 
 use crate::provider::ModelIdentifier;
@@ -16,6 +16,8 @@ const CATEGORY: &str = "LLM/Message";
 const PORT_MESSAGE: &str = "message";
 const PORT_MESSAGES: &str = "messages";
 const PORT_RESET: &str = "reset";
+const PORT_RETRACT: &str = "retract";
+const PORT_UNIT: &str = "unit";
 
 const CONFIG_MAX_CONTEXT_TOKENS: &str = "max_context_tokens";
 const CONFIG_MAX_MESSAGES: &str = "max_messages";
@@ -23,9 +25,14 @@ const CONFIG_MAX_MESSAGE_TOKENS: &str = "max_message_tokens";
 const CONFIG_MAX_SIZE: &str = "max_size";
 const CONFIG_MAX_TOKENS: &str = "max_tokens";
 const CONFIG_MESSAGE: &str = "message";
+const CONFIG_NODE_ID: &str = "node_id";
 const CONFIG_PREAMBLE: &str = "preamble";
 const CONFIG_SUMMARIZE_MODEL: &str = "summarize_model";
 const CONFIG_SUMMARY_MAX_TOKENS: &str = "summary_max_tokens";
+
+/// Name of the Messages module's history field, which is the name its
+/// journal is saved under: what Message History reads.
+const HISTORY_FIELD: &str = "history";
 
 /// Old patches stored the history in a hidden `messages` config;
 /// `reconcile_spec()` renames it to `_messages` for lazy migration.
@@ -300,9 +307,10 @@ fn append_messages(
 }
 
 /// `process()` body of the Messages module: `reset` starts the history
-/// over, a unit input re-emits the current window, and anything else is
-/// appended as messages — emitting the context window only when the arriving
-/// message is a user message or tool result.
+/// over, `retract` takes the last response back, a unit input re-emits the
+/// current window, and anything else is appended as messages — emitting the
+/// context window only when the arriving message is a user message or tool
+/// result.
 async fn process_session_input(
     module: &mut MessagesModule,
     ctx: ModuleContext,
@@ -314,6 +322,10 @@ async fn process_session_input(
         return module
             .output(ctx, PORT_MESSAGES, Value::array_default())
             .await;
+    }
+
+    if port == PORT_RETRACT {
+        return retract(module, ctx).await;
     }
 
     if value.is_unit() {
@@ -396,6 +408,44 @@ async fn process_session_input(
     }
 }
 
+/// Takes back the response to the latest user message — everything after
+/// that message, system messages aside — and emits the window again, which
+/// then ends with the user message.
+///
+/// Only a finished response is taken back: the history has to end with an
+/// assistant message that calls no tool. While a response is being made the
+/// history ends with the user message, a tool call or a tool result, and
+/// what is still on its way would land behind a retraction; nothing is
+/// appended or emitted then.
+async fn retract(module: &mut MessagesModule, ctx: ModuleContext) -> Result<()> {
+    let context = build_context_with_ids(module.history.entries());
+    let turns: Vec<_> = context.iter().filter(|(_, m)| m.role != "system").collect();
+
+    let finished = turns.last().is_some_and(|(_, last)| {
+        last.role == "assistant"
+            && last
+                .tool_calls
+                .as_ref()
+                .is_none_or(|calls| calls.is_empty())
+    });
+    let Some(user) = turns.iter().rposition(|(_, m)| m.role == "user") else {
+        return Ok(());
+    };
+    // The injected summary is a user message without an entry: a response
+    // right behind it has no user message to be made again from.
+    if !finished || turns[user].0.is_none() {
+        return Ok(());
+    }
+    let Some((Some(first_retracted_id), _)) = turns.get(user + 1) else {
+        return Ok(());
+    };
+
+    module
+        .history
+        .append(SessionEntry::retraction(first_retracted_id.clone()));
+    emit_window(module, ctx, false).await
+}
+
 /// The context window selected by [`select_window`]: indices into the built
 /// context of the first kept non-system message and of the pinned system
 /// message, plus whether the injected summary head is pinned.
@@ -409,7 +459,8 @@ struct Window {
 ///
 /// Returns `None` when nothing should be emitted: the context is empty,
 /// does not end with a user message or tool result, or ends with a tool
-/// result but holds no user message to head the window.
+/// result but holds no user message to head the window. A system message is
+/// pinned wherever it stands, so one at the end does not count as the end.
 ///
 /// The last system message is pinned (hoisted to the front of the output);
 /// other system messages are excluded. The minimal window — the latest user
@@ -429,7 +480,7 @@ fn select_window(
     max_messages: i64,
     pin_summary_head: bool,
 ) -> Option<Window> {
-    let last = context.last()?;
+    let last = context.iter().rev().find(|m| m.role != "system")?;
     if last.role != "user" && last.role != "tool" {
         return None;
     }
@@ -505,7 +556,8 @@ struct Prunable {
 
 /// Entry ids that fell out of the window and can be removed from the
 /// session: Message entries before the first kept one (except the pinned
-/// system message's), plus compaction markers — all of them when the
+/// system message's), the retraction markers before it — what they take
+/// back lies before them — plus compaction markers — all of them when the
 /// injected summary fell out of the window, all but the latest when it is
 /// kept (a pinned summary is always kept). Everything a kept marker still
 /// hides lies before its first kept entry, so removal never changes what
@@ -541,6 +593,7 @@ fn prunable_entry_ids(
             SessionEntry::Message { id, .. } => {
                 (i < cut_index && pinned_entry_id != Some(id.as_str())).then(|| id.clone())
             }
+            SessionEntry::Retraction { id, .. } => (i < cut_index).then(|| id.clone()),
         })
         .collect();
 
@@ -619,7 +672,15 @@ async fn emit_window(module: &mut MessagesModule, ctx: ModuleContext, prune: boo
         }
         match &summarize_model_id {
             Some(model_id) => {
-                summarize_and_prune(module, &ctx, prunable, model_id, summary_max_tokens).await?;
+                summarize_and_prune(
+                    module,
+                    &ctx,
+                    prunable,
+                    &context_ids,
+                    model_id,
+                    summary_max_tokens,
+                )
+                .await?;
             }
             None => remove_prunable(module, &prunable.ids),
         }
@@ -638,7 +699,9 @@ fn remove_prunable(module: &mut MessagesModule, ids: &[String]) {
 /// then prune it: previous summary + newly evicted messages → new summary,
 /// recorded as a compaction marker so
 /// [`build_context`](modular_agent_core::build_context) injects it and a
-/// restart replays it.
+/// restart replays it. `context_ids` are the entry ids of the context the
+/// window was selected over: a retracted message is not among them, and is
+/// pruned without being summarized.
 ///
 /// The summarization request runs once, with no retries — the module
 /// processes inputs serially, and retrying here would stall the whole
@@ -650,6 +713,7 @@ async fn summarize_and_prune(
     module: &mut MessagesModule,
     ctx: &ModuleContext,
     prunable: Prunable,
+    context_ids: &[Option<String>],
     model_id: &ModelIdentifier,
     summary_max_tokens: i64,
 ) -> Result<()> {
@@ -681,7 +745,9 @@ async fn summarize_and_prune(
         .enumerate()
         .filter_map(|(i, e)| match e {
             SessionEntry::Message { id, message, .. }
-                if i >= boundary && prunable.ids.iter().any(|p| p == id) =>
+                if i >= boundary
+                    && prunable.ids.iter().any(|p| p == id)
+                    && context_ids.iter().flatten().any(|c| c == id) =>
             {
                 Some(message.clone())
             }
@@ -920,6 +986,18 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// `messages`. In a workspace the conversation so far stays in its file and
 /// the new one gets a file of its own.
 ///
+/// An input on `retract` takes back the response to the latest user message
+/// — the assistant's answer together with the tool calls and tool results
+/// that led to it — and emits the context again, now ending with that user
+/// message, so a downstream Chat module makes the response again. The
+/// retracted messages stay in the saved file, marked as taken back; they are
+/// not sent again, after a restart either, and are not summarized. A system
+/// message that arrived after the response is kept. Only a finished response
+/// is taken back: while one is being made — the history ends with the user
+/// message, a tool call or a tool result — `retract` does nothing, and
+/// neither does it when there is no response to a user message. To make a
+/// response again after a failed one, send a unit value to `message`.
+///
 /// A copy made for an instance of the patch (the modules between Enter
 /// Instance and Exit Instance) has a history of its own. To keep one
 /// conversation per chat thread, make the thread id the key of an Enter
@@ -940,6 +1018,8 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 ///   without appending — and emits nothing when the context does not end
 ///   with a user message or tool result
 /// - Input `reset`: Start a new conversation and emit an empty array
+/// - Input `retract`: Any value; take back the last response and emit the
+///   context window again. Nothing happens while a response is being made
 /// - Output `messages`: Prompt-ready context window as an array of messages
 ///
 /// # Configuration
@@ -965,7 +1045,7 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 #[modular_agent(
     title="Messages",
     category=CATEGORY,
-    inputs=[PORT_MESSAGE, PORT_RESET],
+    inputs=[PORT_MESSAGE, PORT_RESET, PORT_RETRACT],
     outputs=[PORT_MESSAGES],
     integer_config(name=CONFIG_MAX_CONTEXT_TOKENS),
     integer_config(name=CONFIG_MAX_MESSAGES),
@@ -1039,6 +1119,73 @@ impl AsModule for MessagesModule {
 
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
         process_session_input(self, ctx, port, value).await
+    }
+}
+
+/// Read the whole conversation a Messages module has saved.
+///
+/// On any input, the messages of the conversation are emitted as one array,
+/// oldest first: all of them, including the ones the Messages module no
+/// longer sends because they fell out of its limits or were folded into a
+/// summary. Messages taken back with `retract` are left out, and so is the
+/// injected summary. Use it to show a conversation without sending a
+/// message: right after the patch starts, for example, by wiring an On Start
+/// module to the input.
+///
+/// The Messages module is named by its node id. The conversation read is the
+/// one of the instance this module is in. Placed between the same Enter
+/// Instance and Exit Instance as the Messages module, it reads the
+/// conversation of the key its input arrived with. Placed outside them, it
+/// reads the conversation of a Messages module that is outside them too.
+/// Only the current conversation is read, not the ones before a `reset`.
+///
+/// The messages come from where the application saves them, so the array is
+/// empty when nothing is saved: in a patch without a name, in an instance
+/// made for a single call, and for a node id that is not a Messages module
+/// of this patch. An application that does not save to files keeps only the
+/// messages still within the limits of the Messages module.
+///
+/// # Ports
+/// - Input `unit`: Any value; emits the conversation
+/// - Output `messages`: Array of all messages of the conversation
+///
+/// # Configuration
+/// - `node_id`: Node id of the Messages module to read: the `id` the module
+///   has in the patch file. An empty value is an error
+#[modular_agent(
+    title="Message History",
+    category=CATEGORY,
+    inputs=[PORT_UNIT],
+    outputs=[PORT_MESSAGES],
+    string_config(name=CONFIG_NODE_ID),
+    hint(width = 2, height = 1),
+)]
+pub struct MessageHistoryModule {
+    data: ModuleData,
+}
+
+#[async_trait]
+impl AsModule for MessageHistoryModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, _value: Value) -> Result<()> {
+        let node_id = self.configs()?.get_string_or_default(CONFIG_NODE_ID);
+        if node_id.is_empty() {
+            return Err(Error::InvalidConfig("node_id is not set".to_string()));
+        }
+        let entries: Vec<SessionEntry> = self.ma().read_saved_journal(
+            self.patch_id(),
+            &node_id,
+            self.instance(),
+            HISTORY_FIELD,
+        )?;
+        let messages = build_history(&entries).into_iter().map(Value::from);
+        self.output(ctx, PORT_MESSAGES, Value::array(messages.collect()))
+            .await
     }
 }
 
@@ -1263,7 +1410,8 @@ mod tests {
     use im::hashmap;
     use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
     use modular_agent_core::{
-        ChannelKey, ConnectionSpec, DirSavedStore, ModuleStatus, SavedInstance,
+        ChannelKey, ConnectionSpec, DirSavedStore, ModuleStatus, SavedInstance, ToolCall,
+        ToolCallFunction,
     };
 
     /// The prefix `build_context` (modular-agent-core) puts on the injected
@@ -1406,9 +1554,13 @@ mod tests {
         );
     }
 
+    /// What [`saved_texts`] shows for a retraction marker.
+    const RETRACTION: &str = "[retraction]";
+
     /// What the history file of `instance` (`primary`, or `key/<key>`) has
-    /// in generation `generation`: the text of each message, and the summary
-    /// of each compaction marker the way a window shows it.
+    /// in generation `generation`: the text of each message, the summary of
+    /// each compaction marker the way a window shows it, and [`RETRACTION`]
+    /// for a retraction marker.
     fn saved_texts(dir: &Path, instance: &str, generation: u64) -> Vec<String> {
         let path = dir.join(format!(
             "{PATCH}/{NODE}/{instance}/history.{generation}.jsonl"
@@ -1419,6 +1571,7 @@ mod tests {
             .map(|line| match serde_json::from_str(line).unwrap() {
                 SessionEntry::Message { message, .. } => message.text(),
                 SessionEntry::Compaction { summary, .. } => format!("{SUMMARY_PREFIX}{summary}"),
+                SessionEntry::Retraction { .. } => RETRACTION.to_string(),
             })
             .collect()
     }
@@ -1533,6 +1686,284 @@ mod tests {
         .await;
         assert_eq!(texts(&recv_messages(&probe_rx).await), ["a", "b", "c"]);
         assert_eq!(saved_texts(dir.path(), "primary", 0), ["a", "b", "c"]);
+    }
+
+    /// An assistant message that calls a tool.
+    fn calling(text: &str) -> Message {
+        let mut message = Message::assistant(text.to_string());
+        message.tool_calls = Some(vector![ToolCall {
+            function: ToolCallFunction {
+                name: "t".to_string(),
+                parameters: serde_json::json!({}),
+                id: None,
+                parse_error: None,
+            },
+        }]);
+        message
+    }
+
+    /// How many entries of the history the module holds.
+    async fn held_entries(ma: &ModularAgent, module_id: &str) -> usize {
+        let module = ma.get_module(module_id).unwrap();
+        let mut guard = module.lock().await;
+        let target = guard.as_module_mut::<MessagesModule>().unwrap();
+        target.history.entries().len()
+    }
+
+    #[tokio::test]
+    async fn messages_module_retract_takes_the_response_back_and_emits_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ma, _patch_id, module_id, probe_rx) =
+            setup_messages_module_in(Some(dir.path()), vec![]).await;
+
+        send(&ma, &module_id, PORT_MESSAGE, plain("user", "q").into()).await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["q"]);
+        send(&ma, &module_id, PORT_MESSAGE, calling("call").into()).await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("tool", "result").into(),
+        )
+        .await;
+        assert_eq!(
+            texts(&recv_messages(&probe_rx).await),
+            ["q", "call", "result"]
+        );
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("assistant", "first").into(),
+        )
+        .await;
+
+        // The whole response goes, tool exchange included, and the window
+        // ends with the user message again.
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["q"]);
+        assert_eq!(
+            saved_texts(dir.path(), "primary", 0),
+            ["q", "call", "result", "first", RETRACTION]
+        );
+
+        // Nothing is left to take back until the next response is in.
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_no_emit(&probe_rx).await;
+
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("assistant", "second").into(),
+        )
+        .await;
+        ma.quit();
+
+        // The retracted response stays out after a restart.
+        let (ma, _patch_id, module_id, probe_rx) =
+            setup_messages_module_in(Some(dir.path()), vec![]).await;
+        send(&ma, &module_id, PORT_MESSAGE, plain("user", "next").into()).await;
+        assert_eq!(
+            texts(&recv_messages(&probe_rx).await),
+            ["q", "second", "next"]
+        );
+        assert_eq!(
+            saved_texts(dir.path(), "primary", 0),
+            ["q", "call", "result", "first", RETRACTION, "second", "next"]
+        );
+    }
+
+    #[tokio::test]
+    async fn messages_module_retract_does_nothing_while_a_response_is_being_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ma, _patch_id, module_id, probe_rx) =
+            setup_messages_module_in(Some(dir.path()), vec![]).await;
+
+        // An empty history, then a response that answers no user message.
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_no_emit(&probe_rx).await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("assistant", "hello").into(),
+        )
+        .await;
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_no_emit(&probe_rx).await;
+
+        // The history ends with the user message, the tool call and the
+        // tool result in turn.
+        send(&ma, &module_id, PORT_MESSAGE, plain("user", "q").into()).await;
+        recv_messages(&probe_rx).await;
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_no_emit(&probe_rx).await;
+
+        send(&ma, &module_id, PORT_MESSAGE, calling("call").into()).await;
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_no_emit(&probe_rx).await;
+
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("tool", "result").into(),
+        )
+        .await;
+        recv_messages(&probe_rx).await;
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_no_emit(&probe_rx).await;
+
+        assert_eq!(
+            saved_texts(dir.path(), "primary", 0),
+            ["hello", "q", "call", "result"]
+        );
+    }
+
+    #[tokio::test]
+    async fn messages_module_retract_keeps_a_system_message_that_came_after() {
+        let (ma, _patch_id, module_id, probe_rx) = setup_messages_module(vec![]).await;
+
+        send(&ma, &module_id, PORT_MESSAGE, plain("user", "q").into()).await;
+        recv_messages(&probe_rx).await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("assistant", "a").into(),
+        )
+        .await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("system", "new prompt").into(),
+        )
+        .await;
+
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["new prompt", "q"]);
+    }
+
+    /// Put a Message History module that reads the node `node_id`, and a
+    /// probe on its output, into the patch. Returns the ids of both.
+    async fn add_history_module(
+        ma: &ModularAgent,
+        patch_id: &str,
+        node_id: &str,
+    ) -> (String, String) {
+        let history = add_module_with(
+            ma,
+            patch_id,
+            MessageHistoryModule::DEF_NAME,
+            vec![(CONFIG_NODE_ID, Value::string(node_id))],
+        )
+        .await;
+        let probe = add_module_with(ma, patch_id, TestProbeModule::DEF_NAME, vec![]).await;
+        ma.add_connection(
+            patch_id,
+            ConnectionSpec {
+                source: history.clone(),
+                source_handle: PORT_MESSAGES.into(),
+                target: probe.clone(),
+                target_handle: "value".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        (history, probe)
+    }
+
+    /// What Message History emits for a conversation that outgrew its
+    /// window, with a retracted response in it. The history is saved to
+    /// `dir`, or in memory for `None`.
+    async fn history_of_a_limited_window(dir: Option<&Path>) -> Vec<String> {
+        let ma = init(dir).await;
+        let patch_id = ma.new_patch_with_name(PATCH.to_string()).unwrap();
+        let (history_id, history_probe) = add_history_module(&ma, &patch_id, NODE).await;
+        let (module_id, probe_rx) = start_messages_patch(
+            &ma,
+            &patch_id,
+            vec![(CONFIG_MAX_MESSAGES, Value::integer(2))],
+        )
+        .await;
+        wait_until_started(&ma, &history_id).await;
+        let history_rx = probe_receiver(&ma, &history_probe).await.unwrap();
+
+        send(&ma, &module_id, PORT_MESSAGE, plain("user", "u1").into()).await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["u1"]);
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("assistant", "a1").into(),
+        )
+        .await;
+        // The first exchange leaves the window.
+        send(&ma, &module_id, PORT_MESSAGE, plain("user", "u2").into()).await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["u2"]);
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("assistant", "a2").into(),
+        )
+        .await;
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["u2"]);
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            plain("assistant", "a3").into(),
+        )
+        .await;
+        // The second leaves it too, with the retracted response and its
+        // marker.
+        send(&ma, &module_id, PORT_MESSAGE, plain("user", "u3").into()).await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["u3"]);
+        assert_eq!(held_entries(&ma, &module_id).await, 1);
+
+        send(&ma, &history_id, PORT_UNIT, Value::unit()).await;
+        texts(&recv_messages(&history_rx).await)
+    }
+
+    #[tokio::test]
+    async fn message_history_has_what_left_the_window_and_not_what_was_retracted() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            history_of_a_limited_window(Some(dir.path())).await,
+            ["u1", "a1", "u2", "a3", "u3"]
+        );
+        // A store in memory keeps only what the Messages module holds.
+        assert_eq!(history_of_a_limited_window(None).await, ["u3"]);
+    }
+
+    #[tokio::test]
+    async fn message_history_is_empty_where_nothing_is_saved() {
+        let ma = init(None).await;
+        // A patch without a name saves nothing.
+        let patch_id = ma.new_patch().unwrap();
+        let (history_id, history_probe) = add_history_module(&ma, &patch_id, NODE).await;
+        let (unset_id, _) = add_history_module(&ma, &patch_id, "").await;
+        let (module_id, probe_rx) = start_messages_patch(&ma, &patch_id, vec![]).await;
+        wait_until_started(&ma, &history_id).await;
+        let history_rx = probe_receiver(&ma, &history_probe).await.unwrap();
+
+        send(&ma, &module_id, PORT_MESSAGE, plain("user", "q").into()).await;
+        recv_messages(&probe_rx).await;
+        send(&ma, &history_id, PORT_UNIT, Value::unit()).await;
+        assert!(recv_messages(&history_rx).await.is_empty());
+
+        let unset = ma.get_module(&unset_id).unwrap();
+        let result = unset
+            .lock()
+            .await
+            .process(ModuleContext::new(), PORT_UNIT.to_string(), Value::unit())
+            .await;
+        assert!(matches!(result, Err(Error::InvalidConfig(_))));
     }
 
     #[tokio::test]
@@ -1794,6 +2225,92 @@ mod tests {
 
         assert_eq!(entry_stats(&ma, &copy).await, (1, 0, None));
         assert!(ma.saved_instances(PATCH, NODE).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn message_history_reads_the_conversation_of_its_own_instance() {
+        const ASK: &str = "ask";
+
+        let (ma, patch_id, _module_id, probe_rx) = setup_messages_in_instances(None).await;
+
+        // ExtIn -> Enter Instance -> Message History -> Exit Instance ->
+        // probe, next to the Messages module and keyed the same way.
+        ma.stop_patch(&patch_id).await.unwrap();
+        let ext_in = add_module_with(
+            &ma,
+            &patch_id,
+            EXT_IN_DEF,
+            vec![("name", Value::string(ASK))],
+        )
+        .await;
+        let enter = add_module_with(
+            &ma,
+            &patch_id,
+            ENTER_DEF,
+            vec![("key", Value::string(THREAD))],
+        )
+        .await;
+        let history = add_module_with(
+            &ma,
+            &patch_id,
+            MessageHistoryModule::DEF_NAME,
+            vec![(CONFIG_NODE_ID, Value::string(NODE))],
+        )
+        .await;
+        let exit = add_module_with(&ma, &patch_id, EXIT_DEF, vec![]).await;
+        let probe_id = add_module_with(&ma, &patch_id, TestProbeModule::DEF_NAME, vec![]).await;
+        for (source, source_handle, target, target_handle) in [
+            (&ext_in, "value", &enter, "value"),
+            (&enter, "value", &history, PORT_UNIT),
+            (&history, PORT_MESSAGES, &exit, "value"),
+            (&exit, "value", &probe_id, "value"),
+        ] {
+            ma.add_connection(
+                &patch_id,
+                ConnectionSpec {
+                    source: source.clone(),
+                    source_handle: source_handle.into(),
+                    target: target.clone(),
+                    target_handle: target_handle.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        ma.start_patch(&patch_id).await.unwrap();
+        wait_until_patch_started(&ma, &patch_id).await;
+        let history_rx = probe_receiver(&ma, &probe_id).await.unwrap();
+
+        say(&ma, "a", "from a").await;
+        recv_messages(&probe_rx).await;
+        say(&ma, "b", "from b").await;
+        recv_messages(&probe_rx).await;
+        say(&ma, "a", "more from a").await;
+        recv_messages(&probe_rx).await;
+
+        // The Messages module writes its history after it has emitted the
+        // window awaited above, so ask until the answer has it.
+        let history_of = async |thread: &str, expected: &[&str]| {
+            for _ in 0..100 {
+                let value = Value::from_json(serde_json::json!({ (THREAD): thread }));
+                ma.write_channel(
+                    &ChannelKey::global(ASK),
+                    ModuleContext::new(),
+                    value.unwrap(),
+                )
+                .await;
+                if texts(&recv_messages(&history_rx).await) == expected {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("the history of {thread} never was {expected:?}");
+        };
+        history_of("a", &["from a", "more from a"]).await;
+        history_of("b", &["from b"]).await;
+        // An instance nothing was said in has an empty conversation.
+        history_of("c", &[]).await;
     }
 
     #[tokio::test]
@@ -2403,6 +2920,7 @@ mod tests {
                     markers += 1;
                     summary = Some(s.clone());
                 }
+                SessionEntry::Retraction { .. } => {}
             }
         }
         (messages, markers, summary)
@@ -2502,6 +3020,65 @@ mod tests {
         let messages = recv_messages(&probe_rx).await;
         assert_eq!(messages[0].text(), format!("{SUMMARY_PREFIX}SUM2"));
         assert_eq!(messages[1].text(), "uu");
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn messages_module_does_not_summarize_a_retracted_response() {
+        let (url, mut request_rx) = spawn_mock_openai(vec![Ok("SUM")]).await;
+        let (ma, _patch_id, module_id, probe_rx) = setup_messages_module(vec![
+            (CONFIG_MAX_CONTEXT_TOKENS, Value::integer(15)),
+            (
+                CONFIG_SUMMARIZE_MODEL,
+                Value::string(mock_openai_model(&url)),
+            ),
+        ])
+        .await;
+
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("x".repeat(40)).into(),
+        )
+        .await;
+        recv_messages(&probe_rx).await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::assistant("r".repeat(40)).into(),
+        )
+        .await;
+        send(&ma, &module_id, PORT_RETRACT, Value::unit()).await;
+        assert_eq!(recv_messages(&probe_rx).await.len(), 1);
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::assistant("y".repeat(40)).into(),
+        )
+        .await;
+        send(
+            &ma,
+            &module_id,
+            PORT_MESSAGE,
+            Message::user("zzzzzzzz".to_string()).into(),
+        )
+        .await;
+        assert_eq!(texts(&recv_messages(&probe_rx).await), ["zzzzzzzz"]);
+
+        let prompt = request_prompt(&request_rx.recv().await.unwrap());
+        assert!(prompt.contains(&"y".repeat(40)));
+        assert!(!prompt.contains(&"r".repeat(40)));
+
+        // The retracted response and its marker left with the rest: the
+        // latest user message and the summary's marker remain.
+        assert_eq!(
+            entry_stats(&ma, &module_id).await,
+            (1, 1, Some("SUM".to_string()))
+        );
+        assert_eq!(held_entries(&ma, &module_id).await, 2);
     }
 
     #[cfg(feature = "openai")]
@@ -2791,6 +3368,17 @@ mod tests {
         assert!(
             select_window(&[plain("assistant", "a"), plain("tool", "t")], 0, 0, false).is_none()
         );
+
+        // A system message at the end is not the tail.
+        let context = [plain("user", "u"), plain("system", "s")];
+        let window = select_window(&context, 0, 0, false).unwrap();
+        assert_eq!((window.cut, window.pinned_system), (0, Some(1)));
+        let context = [
+            plain("user", "u"),
+            plain("assistant", "a"),
+            plain("system", "s"),
+        ];
+        assert!(select_window(&context, 0, 0, false).is_none());
     }
 
     #[test]
