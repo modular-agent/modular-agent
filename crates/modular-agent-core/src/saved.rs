@@ -31,6 +31,15 @@
 //! - What is stored is a copy of the field, not a transaction: a value set
 //!   before `process()` failed or was dropped is written all the same.
 //!
+//! # Journals
+//!
+//! A [`SavedJournal<T>`] is a saved value that grows: the module appends
+//! entries, and what was written is never changed. It has the address, the
+//! reading and the writing of a `Saved` field. The field holds the entries the
+//! module still reads; the ones it releases leave the field, and whether they
+//! leave the store is up to the store. Rotating the journal starts it over
+//! and leaves what was written where it is.
+//!
 //! # Stores
 //!
 //! [`InMemorySavedStore`] is what a [`ModularAgent`] starts with: values last
@@ -41,6 +50,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -102,18 +112,34 @@ impl<T> Saved<T> {
     }
 }
 
-/// What core needs of a [`Saved`] field without knowing its type. Implemented
-/// for every `Saved<T>` and used through the `#[modular_agent]` macro.
+/// What core needs of a saved field without knowing its type. Implemented
+/// for every `Saved<T>` and `SavedJournal<T>`, and used through the
+/// `#[modular_agent]` macro.
 #[doc(hidden)]
 pub trait SavedSlot {
+    /// Whether the field holds something the store was not told of.
     fn is_dirty(&self) -> bool;
 
-    fn to_json(&self) -> serde_json::Result<JsonValue>;
+    /// Takes what the store has at `address`.
+    fn load(&mut self, store: &dyn SavedStore, address: &SavedAddress) -> Result<()>;
 
-    fn mark_written(&mut self);
+    /// Tells the store at `address` what it was not told of.
+    fn flush(&mut self, store: &dyn SavedStore, address: &SavedAddress) -> Result<()>;
 
-    /// Takes the stored value, or the initial one when there is none.
-    fn restore(&mut self, stored: Option<JsonValue>) -> serde_json::Result<()>;
+    /// Called in place of [`flush`](Self::flush) for a module that has no
+    /// address.
+    fn discard_unsaved(&mut self) {}
+}
+
+fn unreadable(address: &SavedAddress, e: serde_json::Error) -> Error {
+    Error::SavedUnreadable {
+        address: address.to_string(),
+        message: e.to_string(),
+    }
+}
+
+fn unwritable(address: &SavedAddress, e: serde_json::Error) -> Error {
+    Error::SerializationError(format!("{address}: {e}"))
 }
 
 impl<T: Serialize + DeserializeOwned + Clone> SavedSlot for Saved<T> {
@@ -121,22 +147,265 @@ impl<T: Serialize + DeserializeOwned + Clone> SavedSlot for Saved<T> {
         self.dirty
     }
 
-    fn to_json(&self) -> serde_json::Result<JsonValue> {
-        serde_json::to_value(&self.value)
-    }
-
-    fn mark_written(&mut self) {
-        self.dirty = false;
-    }
-
-    fn restore(&mut self, stored: Option<JsonValue>) -> serde_json::Result<()> {
-        self.value = match stored {
-            Some(json) => serde_json::from_value(json)?,
+    fn load(&mut self, store: &dyn SavedStore, address: &SavedAddress) -> Result<()> {
+        // Set while the module had no address, and not written since.
+        if self.dirty {
+            return Ok(());
+        }
+        self.value = match store.read(address)? {
+            Some(json) => serde_json::from_value(json).map_err(|e| unreadable(address, e))?,
             None => self.initial.clone(),
         };
+        Ok(())
+    }
+
+    fn flush(&mut self, store: &dyn SavedStore, address: &SavedAddress) -> Result<()> {
+        let value = serde_json::to_value(&self.value).map_err(|e| unwritable(address, e))?;
+        store.write(address, &value)?;
         self.dirty = false;
         Ok(())
     }
+}
+
+/// A field of a module that core saves as it grows: a log the module adds
+/// entries to and never rewrites. See the [module docs](self).
+///
+/// ```ignore
+/// #[modular_agent(title = "Log", category = "Example", inputs = ["in"], outputs = ["lines"])]
+/// struct LogModule {
+///     data: ModuleData,
+///     lines: SavedJournal<String>,
+/// }
+///
+/// // in new()
+/// lines: SavedJournal::new(),
+///
+/// // in process()
+/// self.lines.append(line);
+/// let all = self.lines.entries();
+/// ```
+#[derive(Debug)]
+pub struct SavedJournal<T> {
+    entries: Vec<T>,
+
+    /// For each of `entries`, where it stands with the store.
+    marks: Vec<Mark>,
+
+    /// What the store was not told of and `entries` no longer shows: entries
+    /// that left the field before they were written, and rotations. Each
+    /// carries the stamp of when it happened.
+    unsent: Vec<(u64, Unsent<T>)>,
+
+    /// Numbers of the written entries released since the store was told.
+    released: Vec<u64>,
+
+    next_stamp: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Mark {
+    /// Written, under this number.
+    Stored(u64),
+
+    /// Not written yet. The stamp orders it among what else is not.
+    New(u64),
+}
+
+#[derive(Debug)]
+enum Unsent<T> {
+    Entry(T),
+    Rotation,
+}
+
+impl<T> Default for SavedJournal<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            marks: Vec::new(),
+            unsent: Vec::new(),
+            released: Vec::new(),
+            next_stamp: 0,
+        }
+    }
+}
+
+impl<T> SavedJournal<T> {
+    /// A journal that is empty until saved entries are read for it.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The entries the module has not released, oldest first.
+    pub fn entries(&self) -> &[T] {
+        &self.entries
+    }
+
+    /// Adds an entry. It is written to the store when the call into the
+    /// module returns.
+    pub fn append(&mut self, entry: T) {
+        let stamp = self.stamp();
+        self.entries.push(entry);
+        self.marks.push(Mark::New(stamp));
+    }
+
+    /// Gives up the entries `released` returns `true` for: they leave
+    /// [`entries`](Self::entries) at once. A store that holds the journal in
+    /// memory drops them, which is what bounds its size; one that writes
+    /// files keeps them, and they are back the next time the module starts.
+    pub fn release(&mut self, mut released: impl FnMut(&T) -> bool) {
+        let entries = std::mem::take(&mut self.entries);
+        let marks = std::mem::take(&mut self.marks);
+        for (entry, mark) in entries.into_iter().zip(marks) {
+            if !released(&entry) {
+                self.entries.push(entry);
+                self.marks.push(mark);
+                continue;
+            }
+            match mark {
+                Mark::Stored(number) => self.released.push(number),
+                // Still to be written: a store that keeps released entries
+                // keeps this one too.
+                Mark::New(stamp) => self.unsent.push((stamp, Unsent::Entry(entry))),
+            }
+        }
+    }
+
+    /// Starts the journal over: [`entries`](Self::entries) is empty, and
+    /// what is appended from here on is all a later start reads. What was
+    /// written before stays where the store put it.
+    pub fn rotate(&mut self) {
+        // Their numbers belong to what the rotation leaves behind.
+        self.released.clear();
+        let entries = std::mem::take(&mut self.entries);
+        let marks = std::mem::take(&mut self.marks);
+        for (entry, mark) in entries.into_iter().zip(marks) {
+            if let Mark::New(stamp) = mark {
+                self.unsent.push((stamp, Unsent::Entry(entry)));
+            }
+        }
+        let stamp = self.stamp();
+        self.unsent.push((stamp, Unsent::Rotation));
+    }
+
+    fn stamp(&mut self) -> u64 {
+        let stamp = self.next_stamp;
+        self.next_stamp += 1;
+        stamp
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> SavedSlot for SavedJournal<T> {
+    fn is_dirty(&self) -> bool {
+        !self.unsent.is_empty()
+            || !self.released.is_empty()
+            || self.marks.iter().any(|mark| matches!(mark, Mark::New(_)))
+    }
+
+    fn load(&mut self, store: &dyn SavedStore, address: &SavedAddress) -> Result<()> {
+        // A rotation the store was not told of comes after all it has.
+        let rotated = self
+            .unsent
+            .iter()
+            .any(|(_, unsent)| matches!(unsent, Unsent::Rotation));
+        let stored = if rotated {
+            Vec::new()
+        } else {
+            store.read_journal(address)?
+        };
+        let mut entries = Vec::with_capacity(stored.len());
+        let mut marks = Vec::with_capacity(stored.len());
+        for (number, json) in stored {
+            entries.push(serde_json::from_value(json).map_err(|e| unreadable(address, e))?);
+            marks.push(Mark::Stored(number));
+        }
+        // The entries not written yet follow what the store has.
+        let held = std::mem::take(&mut self.entries)
+            .into_iter()
+            .zip(std::mem::take(&mut self.marks));
+        for (entry, mark) in held {
+            if matches!(mark, Mark::New(_)) {
+                entries.push(entry);
+                marks.push(mark);
+            }
+        }
+        self.entries = entries;
+        self.marks = marks;
+        // Whatever of them the store still has was just read back.
+        self.released.clear();
+        Ok(())
+    }
+
+    fn flush(&mut self, store: &dyn SavedStore, address: &SavedAddress) -> Result<()> {
+        #[derive(Clone, Copy)]
+        enum Step {
+            Unsent(usize),
+            Held(usize),
+        }
+
+        // Everything not written, in the order it happened: an entry that
+        // was released may have been appended after one still held.
+        self.unsent.sort_by_key(|(stamp, _)| *stamp);
+        let mut steps: Vec<(u64, Step)> = self
+            .unsent
+            .iter()
+            .enumerate()
+            .map(|(i, (stamp, _))| (*stamp, Step::Unsent(i)))
+            .collect();
+        for (i, mark) in self.marks.iter().enumerate() {
+            if let Mark::New(stamp) = mark {
+                steps.push((*stamp, Step::Held(i)));
+            }
+        }
+        steps.sort_by_key(|(stamp, _)| *stamp);
+
+        // Numbers of entries written here that the field no longer holds.
+        let mut gone = Vec::new();
+        let mut sent = 0;
+        let mut written = Ok(());
+        for (_, step) in steps {
+            let done = match step {
+                Step::Held(i) => write_entry(store, address, &self.entries[i])
+                    .map(|number| self.marks[i] = Mark::Stored(number)),
+                Step::Unsent(i) => match &self.unsent[i].1 {
+                    Unsent::Entry(entry) => {
+                        write_entry(store, address, entry).map(|number| gone.push(number))
+                    }
+                    Unsent::Rotation => store.rotate_journal(address).map(|()| gone.clear()),
+                },
+            };
+            if let Err(e) = done {
+                written = Err(e);
+                break;
+            }
+            if matches!(step, Step::Unsent(_)) {
+                sent += 1;
+            }
+        }
+        // What was written stays written when a later step failed.
+        self.unsent.drain(..sent);
+        self.released.extend(gone);
+        written?;
+
+        store.release_journal(address, &self.released)?;
+        self.released.clear();
+        Ok(())
+    }
+
+    fn discard_unsaved(&mut self) {
+        // The entries held stay as they are, to be written once the module
+        // has an address.
+        self.unsent.clear();
+        self.released.clear();
+    }
+}
+
+fn write_entry<T: Serialize>(
+    store: &dyn SavedStore,
+    address: &SavedAddress,
+    entry: &T,
+) -> Result<u64> {
+    let json = serde_json::to_value(entry).map_err(|e| unwritable(address, e))?;
+    store.append_journal(address, &json)
 }
 
 /// The instance part of a [`SavedAddress`].
@@ -187,15 +456,43 @@ impl fmt::Display for SavedAddress {
 ///
 /// The calls are synchronous: a value is written from wherever a module was
 /// just called, `configs_changed()` included. A `Saved` value is replaced
-/// whole on every write, so it is meant to be small.
+/// whole on every write, so it is meant to be small; a journal is written
+/// one entry at a time.
 pub trait SavedStore: Send + Sync {
     /// The value at `address`, or `None` when nothing is stored there.
     fn read(&self, address: &SavedAddress) -> Result<Option<JsonValue>>;
 
     fn write(&self, address: &SavedAddress, value: &JsonValue) -> Result<()>;
 
-    /// Removes the values of `patch`: all of them, or only those of `node`,
-    /// of `instance`, or of both. Removing what is not there succeeds.
+    /// Appends `entry` to the journal at `address` and returns its number.
+    /// Numbers grow in the order entries are appended, and start over when
+    /// the journal is rotated.
+    fn append_journal(&self, address: &SavedAddress, entry: &JsonValue) -> Result<u64>;
+
+    /// The entries appended to the journal at `address` since it was last
+    /// rotated, oldest first and each with its number, without those the
+    /// store dropped when they were released.
+    fn read_journal(&self, address: &SavedAddress) -> Result<Vec<(u64, JsonValue)>>;
+
+    /// Says that the module no longer reads the entries of the journal at
+    /// `address` with these numbers. A store that holds the journal in
+    /// memory drops them; one that outlasts the process keeps them, and
+    /// [`read_journal`](Self::read_journal) goes on returning them.
+    fn release_journal(&self, address: &SavedAddress, numbers: &[u64]) -> Result<()>;
+
+    /// Starts the journal at `address` over, so that
+    /// [`read_journal`](Self::read_journal) returns only what is appended
+    /// from here on. A store that outlasts the process keeps what was
+    /// written before, out of the journal's way.
+    fn rotate_journal(&self, address: &SavedAddress) -> Result<()>;
+
+    /// The instances for which the node `node` of `patch` has values or
+    /// journals, the primary one first.
+    fn instances(&self, patch: &str, node: &str) -> Result<Vec<SavedInstance>>;
+
+    /// Removes the values and journals of `patch`: all of them, or only
+    /// those of `node`, of `instance`, or of both. Removing what is not
+    /// there succeeds.
     fn clear(
         &self,
         patch: &str,
@@ -203,9 +500,9 @@ pub trait SavedStore: Send + Sync {
         instance: Option<&SavedInstance>,
     ) -> Result<()>;
 
-    /// Moves the values of the patch named `from` to the name `to`. Values
-    /// already under `to` are left over from an earlier patch of that name
-    /// and are dropped. Does nothing when `from` has no values.
+    /// Moves the values and journals of the patch named `from` to the name
+    /// `to`. What is already under `to` is left over from an earlier patch
+    /// of that name and is dropped. Does nothing when `from` has neither.
     fn rename_patch(&self, from: &str, to: &str) -> Result<()>;
 
     /// Called when the patch named `patch` has been removed from the
@@ -214,10 +511,49 @@ pub trait SavedStore: Send + Sync {
 }
 
 /// [`SavedStore`] that holds the values in memory. They last until their
-/// patch is removed, or the store is dropped.
+/// patch is removed, or the store is dropped. Of a journal it holds the
+/// entries that were not released, and none from before a rotation.
 #[derive(Debug, Default)]
 pub struct InMemorySavedStore {
-    values: Mutex<BTreeMap<SavedAddress, JsonValue>>,
+    saved: Mutex<Memory>,
+}
+
+#[derive(Debug, Default)]
+struct Memory {
+    values: BTreeMap<SavedAddress, JsonValue>,
+    journals: BTreeMap<SavedAddress, MemoryJournal>,
+}
+
+#[derive(Debug, Default)]
+struct MemoryJournal {
+    /// Number of the next entry: one that was released keeps its number.
+    next: u64,
+    entries: Vec<(u64, JsonValue)>,
+}
+
+impl Memory {
+    fn addresses(&self) -> impl Iterator<Item = &SavedAddress> {
+        self.values.keys().chain(self.journals.keys())
+    }
+
+    fn retain(&mut self, keep: impl Fn(&SavedAddress) -> bool) {
+        self.values.retain(|address, _| keep(address));
+        self.journals.retain(|address, _| keep(address));
+    }
+}
+
+fn rename_patch_in<V>(map: &mut BTreeMap<SavedAddress, V>, from: &str, to: &str) {
+    let moved: Vec<_> = std::mem::take(map)
+        .into_iter()
+        .filter(|(address, _)| address.patch != to)
+        .map(|(mut address, value)| {
+            if address.patch == from {
+                address.patch = to.to_string();
+            }
+            (address, value)
+        })
+        .collect();
+    map.extend(moved);
 }
 
 impl InMemorySavedStore {
@@ -228,12 +564,59 @@ impl InMemorySavedStore {
 
 impl SavedStore for InMemorySavedStore {
     fn read(&self, address: &SavedAddress) -> Result<Option<JsonValue>> {
-        Ok(self.values.lock().get(address).cloned())
+        Ok(self.saved.lock().values.get(address).cloned())
     }
 
     fn write(&self, address: &SavedAddress, value: &JsonValue) -> Result<()> {
-        self.values.lock().insert(address.clone(), value.clone());
+        self.saved
+            .lock()
+            .values
+            .insert(address.clone(), value.clone());
         Ok(())
+    }
+
+    fn append_journal(&self, address: &SavedAddress, entry: &JsonValue) -> Result<u64> {
+        let mut saved = self.saved.lock();
+        let journal = saved.journals.entry(address.clone()).or_default();
+        let number = journal.next;
+        journal.next += 1;
+        journal.entries.push((number, entry.clone()));
+        Ok(number)
+    }
+
+    fn read_journal(&self, address: &SavedAddress) -> Result<Vec<(u64, JsonValue)>> {
+        let saved = self.saved.lock();
+        Ok(saved
+            .journals
+            .get(address)
+            .map(|journal| journal.entries.clone())
+            .unwrap_or_default())
+    }
+
+    fn release_journal(&self, address: &SavedAddress, numbers: &[u64]) -> Result<()> {
+        if let Some(journal) = self.saved.lock().journals.get_mut(address) {
+            journal
+                .entries
+                .retain(|(number, _)| !numbers.contains(number));
+        }
+        Ok(())
+    }
+
+    fn rotate_journal(&self, address: &SavedAddress) -> Result<()> {
+        self.saved.lock().journals.remove(address);
+        Ok(())
+    }
+
+    fn instances(&self, patch: &str, node: &str) -> Result<Vec<SavedInstance>> {
+        let saved = self.saved.lock();
+        let mut instances: Vec<_> = saved
+            .addresses()
+            .filter(|address| address.patch == patch && address.node == node)
+            .map(|address| address.instance.clone())
+            .collect();
+        instances.sort();
+        instances.dedup();
+        Ok(instances)
     }
 
     fn clear(
@@ -242,7 +625,7 @@ impl SavedStore for InMemorySavedStore {
         node: Option<&str>,
         instance: Option<&SavedInstance>,
     ) -> Result<()> {
-        self.values.lock().retain(|address, _| {
+        self.saved.lock().retain(|address| {
             address.patch != patch
                 || node.is_some_and(|node| address.node != node)
                 || instance.is_some_and(|instance| address.instance != *instance)
@@ -254,36 +637,28 @@ impl SavedStore for InMemorySavedStore {
         if from == to {
             return Ok(());
         }
-        let mut values = self.values.lock();
-        if !values.keys().any(|address| address.patch == from) {
+        let mut saved = self.saved.lock();
+        if !saved.addresses().any(|address| address.patch == from) {
             return Ok(());
         }
-        let moved: Vec<_> = std::mem::take(&mut *values)
-            .into_iter()
-            .filter(|(address, _)| address.patch != to)
-            .map(|(mut address, value)| {
-                if address.patch == from {
-                    address.patch = to.to_string();
-                }
-                (address, value)
-            })
-            .collect();
-        values.extend(moved);
+        rename_patch_in(&mut saved.values, from, to);
+        rename_patch_in(&mut saved.journals, from, to);
         Ok(())
     }
 
     fn patch_closed(&self, patch: &str) {
-        self.values
-            .lock()
-            .retain(|address, _| address.patch != patch);
+        self.saved.lock().retain(|address| address.patch != patch);
     }
 }
 
-/// [`SavedStore`] that keeps each value in a file of its own:
+/// [`SavedStore`] that keeps each value in a file of its own, and each
+/// journal in a file it appends a line per entry to:
 ///
 /// ```text
 /// <dir>/<patch>/<node>/primary/<field>.json
+/// <dir>/<patch>/<node>/primary/<field>.<n>.jsonl
 /// <dir>/<patch>/<node>/key/<key>/<field>.json
+/// <dir>/<patch>/<node>/key/<key>/<field>.<n>.jsonl
 /// ```
 ///
 /// `<patch>` is the patch name with `/` written as `%2F`, so a patch in a
@@ -293,10 +668,20 @@ impl SavedStore for InMemorySavedStore {
 /// case must not meet in one directory on a file system that ignores case.
 ///
 /// A value is written to a temporary file that then replaces the old one, so
-/// a file is never left half written. The store keeps no lock and no index:
+/// a file is never left half written.
+///
+/// A journal file is only ever appended to: released entries stay in it, and
+/// a rotation leaves it as it is and starts the file with the next `<n>`.
+/// The journal is the file with the highest `<n>`, and an entry's number is
+/// where its line starts in that file. A last line a crash cut off is
+/// discarded when the journal is read; a whole line that is not JSON makes
+/// the journal unreadable.
+///
+/// The store keeps no lock and no index:
 /// processes that run different patches, or different instances of one
 /// patch, write different files. Two processes running the same instance of
-/// the same patch are not supported; the value written last stays.
+/// the same patch are not supported; the value written last stays, and their
+/// journal entries end up in one file.
 #[derive(Debug, Clone)]
 pub struct DirSavedStore {
     dir: PathBuf,
@@ -312,11 +697,45 @@ impl DirSavedStore {
         self.dir.join(patch.replace('%', "%25").replace('/', "%2F"))
     }
 
-    fn value_path(&self, address: &SavedAddress) -> PathBuf {
+    /// The directory of the files for `address` and the fields next to it.
+    fn fields_dir(&self, address: &SavedAddress) -> PathBuf {
         self.patch_dir(&address.patch)
             .join(encode_component(&address.node))
             .join(instance_dir(&address.instance))
+    }
+
+    fn value_path(&self, address: &SavedAddress) -> PathBuf {
+        self.fields_dir(address)
             .join(format!("{}.json", encode_component(&address.field)))
+    }
+
+    fn journal_path(&self, address: &SavedAddress, generation: u64) -> PathBuf {
+        self.fields_dir(address).join(format!(
+            "{}.{generation}.jsonl",
+            encode_component(&address.field)
+        ))
+    }
+
+    /// The highest `<n>` the journal at `address` has a file for.
+    fn journal_generation(&self, address: &SavedAddress) -> Result<Option<u64>> {
+        let dir = self.fields_dir(address);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error("read", &dir, e)),
+        };
+        let prefix = format!("{}.", encode_component(&address.field));
+        let mut newest = None;
+        for entry in entries {
+            let name = entry.map_err(|e| io_error("read", &dir, e))?.file_name();
+            let generation = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&prefix))
+                .and_then(|name| name.strip_suffix(".jsonl"))
+                .and_then(|n| n.parse::<u64>().ok());
+            newest = newest.max(generation);
+        }
+        Ok(newest)
     }
 }
 
@@ -348,6 +767,27 @@ fn encode_component(text: &str) -> String {
         }
     }
     encoded
+}
+
+/// The text [`encode_component`] made `name` from, or `None` for a name it
+/// does not make.
+fn decode_component(name: &str) -> Option<String> {
+    if name == "%" {
+        return Some(String::new());
+    }
+    let mut bytes = Vec::with_capacity(name.len());
+    let mut rest = name.as_bytes();
+    while let [first, tail @ ..] = rest {
+        if *first == b'%' {
+            let hex = std::str::from_utf8(tail.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            bytes.push(*first);
+            rest = tail;
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 fn io_error(what: &str, path: &Path, e: std::io::Error) -> Error {
@@ -400,6 +840,113 @@ impl SavedStore for DirSavedStore {
         })
     }
 
+    fn append_journal(&self, address: &SavedAddress, entry: &JsonValue) -> Result<u64> {
+        let generation = self.journal_generation(address)?.unwrap_or(0);
+        let path = self.journal_path(address, generation);
+        let mut line =
+            serde_json::to_vec(entry).map_err(|e| Error::SerializationError(e.to_string()))?;
+        line.push(b'\n');
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| io_error("create", parent, e))?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&path)
+            .map_err(|e| io_error("open", &path, e))?;
+        let number = file
+            .metadata()
+            .map_err(|e| io_error("read", &path, e))?
+            .len();
+        file.write_all(&line)
+            .map_err(|e| io_error("write", &path, e))?;
+        Ok(number)
+    }
+
+    fn read_journal(&self, address: &SavedAddress) -> Result<Vec<(u64, JsonValue)>> {
+        let Some(generation) = self.journal_generation(address)? else {
+            return Ok(Vec::new());
+        };
+        let path = self.journal_path(address, generation);
+        let content = std::fs::read(&path).map_err(|e| io_error("read", &path, e))?;
+        // Every append ends with a newline, so what follows the last one is
+        // an entry a crash cut off. It leaves the file as well: the next
+        // entry would otherwise be appended to it.
+        let complete = content
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |i| i + 1);
+        if complete < content.len() {
+            log::warn!("Discarding the incomplete last line of {}", path.display());
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_len(complete as u64))
+                .map_err(|e| io_error("repair", &path, e))?;
+        }
+        let mut entries = Vec::new();
+        let mut number = 0;
+        for line in content[..complete].split_inclusive(|byte| *byte == b'\n') {
+            let entry = serde_json::from_slice(line).map_err(|e| Error::SavedUnreadable {
+                address: address.to_string(),
+                message: format!(
+                    "the line at byte {number} of {} is not JSON: {e}",
+                    path.display()
+                ),
+            })?;
+            entries.push((number, entry));
+            number += line.len() as u64;
+        }
+        Ok(entries)
+    }
+
+    fn release_journal(&self, _address: &SavedAddress, _numbers: &[u64]) -> Result<()> {
+        Ok(())
+    }
+
+    fn rotate_journal(&self, address: &SavedAddress) -> Result<()> {
+        let Some(generation) = self.journal_generation(address)? else {
+            return Ok(());
+        };
+        let current = self.journal_path(address, generation);
+        let length = std::fs::metadata(&current)
+            .map_err(|e| io_error("read", &current, e))?
+            .len();
+        // Nothing to leave behind: the file is the fresh start already.
+        if length == 0 {
+            return Ok(());
+        }
+        let next = self.journal_path(address, generation + 1);
+        std::fs::File::create(&next)
+            .map(drop)
+            .map_err(|e| io_error("create", &next, e))
+    }
+
+    fn instances(&self, patch: &str, node: &str) -> Result<Vec<SavedInstance>> {
+        let node_dir = self.patch_dir(patch).join(encode_component(node));
+        let mut instances = Vec::new();
+        if node_dir.join("primary").is_dir() {
+            instances.push(SavedInstance::Primary);
+        }
+        let keys_dir = node_dir.join("key");
+        match std::fs::read_dir(&keys_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let name = entry
+                        .map_err(|e| io_error("read", &keys_dir, e))?
+                        .file_name();
+                    if let Some(key) = name.to_str().and_then(decode_component) {
+                        instances.push(SavedInstance::Key(key));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error("read", &keys_dir, e)),
+        }
+        instances.sort();
+        Ok(instances)
+    }
+
     fn clear(
         &self,
         patch: &str,
@@ -449,9 +996,9 @@ impl ModularAgent {
         *self.saved_store.write() = store;
     }
 
-    /// Removes saved values of the patch named `patch_name`, loaded or not:
-    /// all of them, or only those of the node `node_id`, of `instance`, or
-    /// of both.
+    /// Removes saved values and journals of the patch named `patch_name`,
+    /// loaded or not: all of them, or only those of the node `node_id`, of
+    /// `instance`, or of both.
     ///
     /// A module that is running keeps the value it has and writes it again
     /// the next time it changes. The store is read on start, so stop the
@@ -470,6 +1017,13 @@ impl ModularAgent {
     /// [`rename_patch`](Self::rename_patch) does it for a loaded patch.
     pub fn rename_saved(&self, from: &str, to: &str) -> Result<()> {
         self.saved_store.write().rename_patch(from, to)
+    }
+
+    /// The instances for which the node `node_id` of the patch named
+    /// `patch_name` has saved values or journals, the primary one first. The
+    /// patch need not be loaded.
+    pub fn saved_instances(&self, patch_name: &str, node_id: &str) -> Result<Vec<SavedInstance>> {
+        self.saved_store.read().instances(patch_name, node_id)
     }
 
     /// The address of the values of one module, without the field. `None`
@@ -506,8 +1060,7 @@ impl ModularAgent {
         })
     }
 
-    /// Reads the saved values of a module into `fields`. A field that was
-    /// set and not written yet keeps its value.
+    /// Reads the saved values of a module into `fields`.
     pub(crate) fn load_saved(
         &self,
         patch_id: &str,
@@ -522,21 +1075,14 @@ impl ModularAgent {
             return Ok(());
         };
         for (name, slot) in fields {
-            if slot.is_dirty() {
-                continue;
-            }
             address.field = name.to_string();
-            let stored = store.read(&address)?;
-            slot.restore(stored).map_err(|e| Error::SavedUnreadable {
-                address: address.to_string(),
-                message: e.to_string(),
-            })?;
+            slot.load(&**store, &address)?;
         }
         Ok(())
     }
 
-    /// Writes the fields of a module that were set since they were last
-    /// written. One that fails stays set and is written the next time.
+    /// Writes what the fields of a module hold and the store was not told
+    /// of. A field that fails keeps it and is written the next time.
     pub(crate) fn flush_saved(
         &self,
         patch_id: &str,
@@ -546,6 +1092,9 @@ impl ModularAgent {
     ) -> Result<()> {
         let store = self.saved_store.read();
         let Some(mut address) = self.saved_address(patch_id, node_id, instance) else {
+            for (_, slot) in fields {
+                slot.discard_unsaved();
+            }
             return Ok(());
         };
         for (name, slot) in fields {
@@ -553,11 +1102,7 @@ impl ModularAgent {
                 continue;
             }
             address.field = name.to_string();
-            let value = slot
-                .to_json()
-                .map_err(|e| Error::SerializationError(format!("{address}: {e}")))?;
-            store.write(&address, &value)?;
-            slot.mark_written();
+            slot.flush(&**store, &address)?;
         }
         Ok(())
     }
@@ -719,21 +1264,300 @@ mod tests {
     }
 
     #[test]
-    fn saved_restores_the_initial_value_and_tracks_changes() {
+    fn saved_takes_the_stored_value_or_the_initial_one() {
+        let store = InMemorySavedStore::new();
+        let a = address("p", "n1", SavedInstance::Primary, "f");
         let mut saved = Saved::new(vec![1]);
         assert!(!saved.is_dirty());
         saved.set(vec![2]);
         assert!(saved.is_dirty());
-        assert_eq!(saved.to_json().unwrap(), serde_json::json!([2]));
-        saved.mark_written();
+        saved.flush(&store, &a).unwrap();
         assert!(!saved.is_dirty());
+        assert_eq!(store.read(&a).unwrap(), Some(serde_json::json!([2])));
 
-        saved.restore(Some(serde_json::json!([3, 4]))).unwrap();
+        store.write(&a, &serde_json::json!([3, 4])).unwrap();
+        saved.load(&store, &a).unwrap();
         assert_eq!(saved.get(), &[3, 4]);
-        saved.restore(None).unwrap();
+        store.clear("p", None, None).unwrap();
+        saved.load(&store, &a).unwrap();
         assert_eq!(saved.get(), &[1]);
 
-        assert!(saved.restore(Some(serde_json::json!("text"))).is_err());
+        store.write(&a, &serde_json::json!("text")).unwrap();
+        assert!(matches!(
+            saved.load(&store, &a),
+            Err(Error::SavedUnreadable { .. })
+        ));
         assert_eq!(saved.get(), &[1]);
+
+        // Set and not written: the stored value does not replace it.
+        saved.set(vec![5]);
+        saved.load(&store, &a).unwrap();
+        assert_eq!(saved.get(), &[5]);
+    }
+
+    fn stored_entries(store: &dyn SavedStore, a: &SavedAddress) -> Vec<JsonValue> {
+        let entries = store.read_journal(a).unwrap();
+        entries.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn journal_entries_come_back_in_order_with_growing_numbers() {
+        for (store, _dir) in stores() {
+            let a = address("Folder/Patch", "n1", key("K"), "log");
+            assert!(store.read_journal(&a).unwrap().is_empty());
+            let numbers: Vec<u64> = (0..3)
+                .map(|i| {
+                    store
+                        .append_journal(&a, &serde_json::json!({"i": i}))
+                        .unwrap()
+                })
+                .collect();
+            assert!(numbers.is_sorted_by(|a, b| a < b));
+
+            let read = store.read_journal(&a).unwrap();
+            let read_numbers: Vec<u64> = read.iter().map(|(number, _)| *number).collect();
+            assert_eq!(read_numbers, numbers);
+            assert_eq!(read[2].1, serde_json::json!({"i": 2}));
+
+            for other in [
+                address("Folder/Patch", "n1", key("k"), "log"),
+                address("Folder/Patch", "n1", key("K"), "other"),
+            ] {
+                assert!(store.read_journal(&other).unwrap().is_empty(), "{other}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_memory_store_drops_released_entries() {
+        for (store, dir) in stores() {
+            let a = address("p", "n1", SavedInstance::Primary, "log");
+            let numbers: Vec<u64> = (0..3)
+                .map(|i| store.append_journal(&a, &serde_json::json!(i)).unwrap())
+                .collect();
+            store.release_journal(&a, &numbers[..2]).unwrap();
+            let left = stored_entries(&*store, &a);
+            if dir.is_some() {
+                assert_eq!(left, [0, 1, 2]);
+            } else {
+                assert_eq!(left, [2]);
+            }
+            // A released number is not handed out again.
+            let next = store.append_journal(&a, &serde_json::json!(3)).unwrap();
+            assert!(next > numbers[2]);
+        }
+    }
+
+    #[test]
+    fn a_rotated_journal_starts_over() {
+        for (store, dir) in stores() {
+            let a = address("p", "n1", SavedInstance::Primary, "log");
+            store.rotate_journal(&a).unwrap();
+            store.append_journal(&a, &serde_json::json!("old")).unwrap();
+            store.rotate_journal(&a).unwrap();
+            // Nothing was appended since: there is nothing to leave behind.
+            store.rotate_journal(&a).unwrap();
+            assert!(store.read_journal(&a).unwrap().is_empty());
+
+            store.append_journal(&a, &serde_json::json!("new")).unwrap();
+            assert_eq!(stored_entries(&*store, &a), ["new"]);
+
+            if let Some(dir) = dir {
+                let fields = dir.path().join("p/n1/primary");
+                assert_eq!(file_names(&fields), ["log.0.jsonl", "log.1.jsonl"]);
+                let old = std::fs::read_to_string(fields.join("log.0.jsonl")).unwrap();
+                assert_eq!(old, "\"old\"\n");
+            }
+        }
+    }
+
+    #[test]
+    fn dir_store_discards_a_cut_off_line_and_reports_a_broken_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DirSavedStore::new(dir.path());
+        let a = address("p", "n1", SavedInstance::Primary, "log");
+        store.append_journal(&a, &serde_json::json!(1)).unwrap();
+        let path = dir.path().join("p/n1/primary/log.0.jsonl");
+
+        std::fs::write(&path, "1\n{\"cut").unwrap();
+        assert_eq!(stored_entries(&store, &a), [1]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n");
+        store.append_journal(&a, &serde_json::json!(2)).unwrap();
+        assert_eq!(stored_entries(&store, &a), [1, 2]);
+
+        std::fs::write(&path, "1\n{\n2\n").unwrap();
+        let Err(Error::SavedUnreadable { address, .. }) = store.read_journal(&a) else {
+            panic!("a broken line must not read as a journal");
+        };
+        assert_eq!(address, a.to_string());
+    }
+
+    #[test]
+    fn instances_are_those_a_node_has_values_or_journals_for() {
+        for (store, _dir) in stores() {
+            let one = serde_json::json!(1);
+            store
+                .write(&address("p", "n1", SavedInstance::Primary, "f"), &one)
+                .unwrap();
+            store
+                .append_journal(&address("p", "n1", key("Thread 1"), "log"), &one)
+                .unwrap();
+            store
+                .append_journal(&address("p", "n1", key(""), "log"), &one)
+                .unwrap();
+            store
+                .write(&address("p", "n2", key("other"), "f"), &one)
+                .unwrap();
+
+            assert_eq!(
+                store.instances("p", "n1").unwrap(),
+                [SavedInstance::Primary, key(""), key("Thread 1")]
+            );
+            assert!(store.instances("p", "n9").unwrap().is_empty());
+            assert!(store.instances("q", "n1").unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn journals_are_renamed_closed_and_cleared_with_the_values() {
+        for (store, dir) in stores() {
+            let old = address("old", "n1", key("k"), "log");
+            let new = address("new", "n1", key("k"), "log");
+            store.append_journal(&old, &serde_json::json!(1)).unwrap();
+            store
+                .append_journal(&new, &serde_json::json!("stale"))
+                .unwrap();
+
+            store.rename_patch("old", "new").unwrap();
+            assert!(store.read_journal(&old).unwrap().is_empty());
+            assert_eq!(stored_entries(&*store, &new), [1]);
+
+            store.patch_closed("new");
+            assert_eq!(store.read_journal(&new).unwrap().is_empty(), dir.is_none());
+
+            store.append_journal(&new, &serde_json::json!(2)).unwrap();
+            store.clear("new", Some("n1"), Some(&key("k"))).unwrap();
+            assert!(store.read_journal(&new).unwrap().is_empty());
+        }
+    }
+
+    fn journal_of(texts: &[&str]) -> SavedJournal<String> {
+        let mut journal = SavedJournal::new();
+        for text in texts {
+            journal.append(text.to_string());
+        }
+        journal
+    }
+
+    #[test]
+    fn journal_writes_what_was_appended_and_reads_it_back() {
+        for (store, _dir) in stores() {
+            let a = address("p", "n1", SavedInstance::Primary, "log");
+            let mut journal = SavedJournal::<String>::new();
+            assert!(!journal.is_dirty());
+            journal.append("a".to_string());
+            journal.append("b".to_string());
+            assert!(journal.is_dirty());
+            journal.flush(&*store, &a).unwrap();
+            assert!(!journal.is_dirty());
+            assert_eq!(stored_entries(&*store, &a), ["a", "b"]);
+
+            let mut again = SavedJournal::<String>::new();
+            again.load(&*store, &a).unwrap();
+            assert_eq!(again.entries(), ["a", "b"]);
+            assert!(!again.is_dirty());
+        }
+    }
+
+    #[test]
+    fn journal_release_leaves_the_field_at_once_and_only_the_memory_store() {
+        for (store, dir) in stores() {
+            let a = address("p", "n1", SavedInstance::Primary, "log");
+            let mut journal = journal_of(&["a", "b", "c"]);
+            journal.flush(&*store, &a).unwrap();
+
+            // One that was written and one that was not.
+            journal.append("d".to_string());
+            journal.release(|text| text == "a" || text == "d");
+            assert_eq!(journal.entries(), ["b", "c"]);
+            journal.append("e".to_string());
+            journal.flush(&*store, &a).unwrap();
+            assert!(!journal.is_dirty());
+
+            let stored = stored_entries(&*store, &a);
+            if dir.is_some() {
+                assert_eq!(stored, ["a", "b", "c", "d", "e"]);
+            } else {
+                assert_eq!(stored, ["b", "c", "e"]);
+            }
+        }
+    }
+
+    #[test]
+    fn journal_rotation_starts_over_in_the_field_and_in_the_store() {
+        for (store, dir) in stores() {
+            let a = address("p", "n1", SavedInstance::Primary, "log");
+            let mut journal = journal_of(&["a"]);
+            journal.flush(&*store, &a).unwrap();
+
+            journal.append("b".to_string());
+            journal.rotate();
+            assert!(journal.entries().is_empty());
+            journal.append("c".to_string());
+            journal.flush(&*store, &a).unwrap();
+            assert_eq!(stored_entries(&*store, &a), ["c"]);
+
+            let mut again = SavedJournal::<String>::new();
+            again.load(&*store, &a).unwrap();
+            assert_eq!(again.entries(), ["c"]);
+
+            if let Some(dir) = dir {
+                let old = dir.path().join("p/n1/primary/log.0.jsonl");
+                assert_eq!(std::fs::read_to_string(old).unwrap(), "\"a\"\n\"b\"\n");
+            }
+        }
+    }
+
+    #[test]
+    fn journal_without_an_address_keeps_its_entries_to_write_later() {
+        let store = InMemorySavedStore::new();
+        let a = address("p", "n1", SavedInstance::Primary, "log");
+        let mut journal = journal_of(&["a", "b"]);
+        journal.release(|text| text == "a");
+        journal.discard_unsaved();
+        assert_eq!(journal.entries(), ["b"]);
+
+        journal.flush(&store, &a).unwrap();
+        assert_eq!(stored_entries(&store, &a), ["b"]);
+    }
+
+    #[test]
+    fn journal_load_puts_unwritten_entries_after_the_stored_ones() {
+        let store = InMemorySavedStore::new();
+        let a = address("p", "n1", SavedInstance::Primary, "log");
+        store
+            .append_journal(&a, &serde_json::json!("stored"))
+            .unwrap();
+        let mut journal = journal_of(&["new"]);
+        journal.load(&store, &a).unwrap();
+        assert_eq!(journal.entries(), ["stored", "new"]);
+        journal.flush(&store, &a).unwrap();
+        assert_eq!(stored_entries(&store, &a), ["stored", "new"]);
+
+        store.append_journal(&a, &serde_json::json!(1)).unwrap();
+        assert!(matches!(
+            journal.load(&store, &a),
+            Err(Error::SavedUnreadable { .. })
+        ));
+        assert_eq!(journal.entries(), ["stored", "new"]);
     }
 }

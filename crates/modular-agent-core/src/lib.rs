@@ -133,13 +133,11 @@ pub use output::ModuleOutput;
 pub use patch::{Patch, PatchInfo, validate_patch_name};
 pub use registry::ModuleRegistration;
 pub use saved::{
-    DirSavedStore, InMemorySavedStore, Saved, SavedAddress, SavedInstance, SavedSlot, SavedStore,
+    DirSavedStore, InMemorySavedStore, Saved, SavedAddress, SavedInstance, SavedJournal, SavedSlot,
+    SavedStore,
 };
 #[cfg(feature = "llm")]
-pub use session::{
-    InMemorySessionStore, JsonlSessionStore, SessionEntry, SessionMeta, SessionStore,
-    build_context, build_context_with_ids,
-};
+pub use session::{SessionEntry, build_context, build_context_with_ids};
 pub use spec::{ConnectionSpec, ModuleSpec, PatchSpec, PatchSpecs};
 pub use stream::StreamEvent;
 pub use value::{Value, ValueMap, parse_index};

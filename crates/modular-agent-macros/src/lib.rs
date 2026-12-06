@@ -408,8 +408,8 @@ fn expand_modular_agent(
     let ident = &item.ident;
     let generics = item.generics.clone();
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
-    // Fields of type `Saved<..>`, found the way `data: ModuleData` is: by the
-    // last segment of the type's path.
+    // Fields of type `Saved<..>` or `SavedJournal<..>`, found the way
+    // `data: ModuleData` is: by the last segment of the type's path.
     let saved_fields: Vec<_> = item
         .fields
         .iter()
@@ -419,7 +419,7 @@ fn expand_modular_agent(
                     .path
                     .segments
                     .last()
-                    .is_some_and(|seg| seg.ident == "Saved") =>
+                    .is_some_and(|seg| seg.ident == "Saved" || seg.ident == "SavedJournal") =>
             {
                 let name = ident.unraw().to_string();
                 Some(quote! {

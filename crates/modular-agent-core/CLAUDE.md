@@ -186,9 +186,9 @@ its primary instance and runs as before.
 ## Saved Values
 
 A module keeps a value across being made again by declaring it as a field of type
-`Saved<T>` (`saved.rs`). The macro lists such fields in `HasModuleData::saved_fields`, and
-the blanket `Module` impl (`module.rs`) reads and writes them; a module has no save or
-restore code.
+`Saved<T>`, or `SavedJournal<T>` for a log it appends to (`saved.rs`). The macro lists
+such fields in `HasModuleData::saved_fields`, and the blanket `Module` impl (`module.rs`)
+reads and writes them; a module has no save or restore code.
 
 - **Address** (`SavedAddress`): patch name, node id, instance (`SavedInstance::Primary` or
   `Key(value)` of a persistent instance), field name. It comes from where the module is,
@@ -204,18 +204,32 @@ restore code.
   write is reported as a module error and retried with the next one; it does not fail the
   call. A `process()` dropped on cancellation is followed by no write, the `stop()` after
   it is. Nothing is transactional: what is stored is a copy of the field.
+- **Journals** (`SavedJournal<T>`): `append`, `entries`, `release`, `rotate`. The field
+  holds the entries the module still reads. A released entry leaves the field at once; the
+  store is told with the next write, and `InMemorySavedStore` drops it while
+  `DirSavedStore` keeps it, so a start reads it back. `rotate` starts the journal over: the
+  memory store drops what it had, the directory store leaves the file and starts the one
+  with the next number. Entries are written in the order they were appended, the ones
+  released in the same call included. A start puts the entries not written yet after the
+  ones it reads. Without an address the field keeps what it holds and writes it once the
+  patch has a name. `SessionEntry` (`session.rs`) is the entry type of the LLM
+  conversation history, and `build_context` turns a journal of them into messages.
 - **Stores** (`SavedStore`, synchronous): `InMemorySavedStore` is the default and drops a
   patch's values in `remove_patch` (`patch_closed`), so values outlast stopping the patch
   and the release of its instances, not closing it. `DirSavedStore` keeps one file per
   value, written through a temporary file and a rename, with no lock and no index:
   `<dir>/<patch>/<node>/primary/<field>.json` and `.../key/<key>/<field>.json`, the patch
   name with `/` as `%2F` and the other parts percent-encoded down to lowercase letters,
-  digits, `.`, `_`, `-` (keys that differ only in case must not share a directory). Both
+  digits, `.`, `_`, `-` (keys that differ only in case must not share a directory). A
+  journal is `<field>.<n>.jsonl` next to them, one line per entry and only ever appended
+  to; the file with the highest `<n>` is the journal, an entry's number is the offset of
+  its line, and a last line cut off by a crash is discarded on reading. Both
   hosts pass one on `Workspace::saved_dir()` (`.modular_agent/saved`) with
   `set_saved_store`, before any patch is loaded.
 - **Processes**: several processes can run on one workspace. Different patches, and
   different instances of one patch, write different files. The same instance of the same
-  patch in two processes is not supported and not detected; the value written last stays.
+  patch in two processes is not supported and not detected; the value written last stays,
+  and journal entries of both end up in one file.
 - **Rename and removal**: `rename_patch` moves the values to the new name, dropping
   whatever was left under it. The `saved_store` lock orders this against writes: a read or
   write holds it shared from the name lookup (`patch_names`, never the patch's mutex,
@@ -224,7 +238,8 @@ restore code.
   `clear_saved(patch_name, node_id, instance)` removes values by patch, node, instance or
   both (the built-in MCP server exposes it as `clear_saved`); a running module keeps its
   value, so it takes effect at the next start. Removing a node or deleting a patch file
-  removes no values.
+  removes no values. `saved_instances(patch_name, node_id)` lists the instances a node has
+  anything saved for.
 
 ## Built-in Channel Modules
 
@@ -320,7 +335,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `instance.rs` | `InstanceKey`, the sides of a patch's modules, its instances (copying, release), and routing by key where a shared module feeds a per-instance one |
 | `instance_module.rs` | EnterInstanceModule, ExitInstanceModule: the modules the instances of a patch begin and end at |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
-| `saved.rs` | `Saved<T>`, `SavedStore` with its memory and directory implementations, and the reading and writing of a module's saved fields |
+| `saved.rs` | `Saved<T>`, `SavedJournal<T>`, `SavedStore` with its memory and directory implementations, and the reading and writing of a module's saved fields |
 | `channel_module.rs` | ExternalChannelInModule, ExternalChannelOutModule, LocalChannelInModule, LocalChannelOutModule: the modules that read and write channels |
 | `value.rs` | Value type system and serialization |
 | `definition.rs` | Module metadata and configuration specs |

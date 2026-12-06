@@ -43,7 +43,7 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | AssistantMessageModule | LLM/Message | Append assistant message |
 | SystemMessageModule | LLM/Message | Prepend system message |
 | PreambleModule | LLM/Message | Add preamble once |
-| MessagesModule | LLM/Message | Message history in a session, in memory or as JSONL session files (`session_dir`); `session_id` can switch sessions while running, and replies return to the session of their flow; emits a prompt-ready window on user/tool arrivals, bounded by `max_context_tokens`/`max_messages`/`max_message_tokens`; `summarize_model` folds history that left the window into a rolling LLM summary; history outside the window is dropped from an in-memory session and kept in a session file, which is only ever appended to |
+| MessagesModule | LLM/Message | Conversation history in a `SavedJournal<SessionEntry>` field (`history`), so core decides where it is kept: one per node and instance, and the instance key is what tells conversations apart; emits a prompt-ready window on user/tool arrivals, bounded by `max_context_tokens`/`max_messages`/`max_message_tokens`; `summarize_model` folds history that left the window into a rolling LLM summary; history outside the window is released (dropped by the memory store, kept in the file, which is only ever appended to); `reset` rotates the journal |
 | MessagesForPromptModule | LLM/Message | Trim a session-less message stream to a max_tokens/max_size budget |
 
 ## Default models

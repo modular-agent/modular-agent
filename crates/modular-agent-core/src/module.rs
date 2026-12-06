@@ -238,7 +238,8 @@ pub trait HasModuleData {
 
     fn mut_data(&mut self) -> &mut ModuleData;
 
-    /// The [`Saved`](crate::Saved) fields of the module, by field name.
+    /// The [`Saved`](crate::Saved) and [`SavedJournal`](crate::SavedJournal)
+    /// fields of the module, by field name.
     /// `#[modular_agent]` lists them; a hand-written implementation has
     /// none unless it does the same.
     #[doc(hidden)]
