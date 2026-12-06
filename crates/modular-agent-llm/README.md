@@ -161,7 +161,7 @@ unconstrained without an error.
 
 The ResponsesModule uses OpenAI's new Responses API, which provides:
 
-- Server-side conversation state via `previous_response_id`
+- Server-side conversation state via `previous_response_id`. The module saves the id of its last response, so the conversation goes on after the patch is stopped and started and, in a workspace, after the application restarts; the `reset` port and a change of provider start a new one
 - Semantic streaming events
 - Better performance with reasoning models (GPT-5, etc.)
 

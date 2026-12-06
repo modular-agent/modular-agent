@@ -45,7 +45,7 @@ cargo test -p modular-agent-core --features test-utils --test stress_test
    - A module has a runtime id (`ModuleSpec::id` in a loaded patch: process-unique, reassigned on every load, the key of every runtime map and event) and a node id (`node_id`: fixed for the life of the node, unique within the patch). A patch file stores the node id as `id` and its connections refer to it; `Patch::new` adopts the file's `id` as the node id, and `PatchSpec::to_json` — the one place both hosts serialize a patch for disk — converts back. New node ids are 16 hex digits from `id::new_node_id`; `id::update_ids` keeps a node id that is free in the target patch and replaces one that is taken, so a paste gets a new id and an undone delete keeps its own. `validate_patch_name` (`patch.rs`) is the one rule for patch names used as paths; the MCP server, the workspace and the desktop app all call it.
    - A connection stays inside one patch. `add_connection_internal`, the only place a connection is registered, rejects one whose source or target is not a module of the patch (`Error::ModuleNotInPatch`), whichever API it came through. On load, a connection naming an id none of the patch's modules has is dropped from the patch — a save does not write it back — and logged at warn; `id::update_ids` sets such connections apart, because the stale id could otherwise equal a runtime id handed out in the same load.
 
-7. **Workspace** (`workspace.rs`, feature `workspace`): any directory with a `.modular_agent/`, which holds `settings.json`, `patches/` and, optionally, `mcp.json` and the llm crate's `models.json`. Settings are layered, lowest precedence first: the user's `settings.json` (in `user_config_dir()`: `$MA_CONFIG_DIR`, else `~/.modular_agent`), the workspace's, and the command line's (`--settings`, parsed by `Settings::from_arg`).
+7. **Workspace** (`workspace.rs`, feature `workspace`): any directory with a `.modular_agent/`, which holds `settings.json`, `patches/`, `saved/` (the modules' saved values, see Saved Values) and, optionally, `mcp.json` and the llm crate's `models.json`. Settings are layered, lowest precedence first: the user's `settings.json` (in `user_config_dir()`: `$MA_CONFIG_DIR`, else `~/.modular_agent`), the workspace's, and the command line's (`--settings`, parsed by `Settings::from_arg`).
    - `Workspace::open(dir, OpenOptions { config_dir, overrides })`: hosts pass `user_config_dir()` as `config_dir` (`None` opens without user settings) and the `--settings` value as `overrides`. The home directory is a workspace like any other; its `.modular_agent/` is the user's config directory, so there the two files are one source, `SettingsSource::User` — `own_source()` tells which source this workspace's own `settings.json` is.
    - Every source has the same schema, `Settings` (unknown top-level keys are an error): `modules` (global configs; a higher source overrides a lower one per module and key, the value replaced whole), `mcp_server` (`McpServerSettings` for the host's built-in MCP server, overridden field by field; `mcp_server()` returns the merged result) and `auto_start_patches` (read only from the workspace's own `settings.json`, since the names refer to the `patches/` next to it; an error in `--settings`).
    - Reading: `sources()`, `settings(source)`, `settings_path(source)`, `auto_start_patches()`, `patches_dir()`, `mcp_json_path()`, `config_dir()`. Writing: `settings_mut(source)`, `set_module_config(source, def, key, value)` (`None` removes the key), `auto_start_patches_mut()`, then `save(source)`, which creates the directory on first save; the command line cannot be saved.
@@ -183,6 +183,49 @@ its primary instance and runs as before.
   id, which is in no patch spec. `QueueDepths` includes the queues into instances. The
   built-in MCP server exposes `get_patch_sides` and `get_patch_instances`.
 
+## Saved Values
+
+A module keeps a value across being made again by declaring it as a field of type
+`Saved<T>` (`saved.rs`). The macro lists such fields in `HasModuleData::saved_fields`, and
+the blanket `Module` impl (`module.rs`) reads and writes them; a module has no save or
+restore code.
+
+- **Address** (`SavedAddress`): patch name, node id, instance (`SavedInstance::Primary` or
+  `Key(value)` of a persistent instance), field name. It comes from where the module is,
+  never from a context. A module of a patch without a name, or a copy of a scoped
+  instance, has no address: its `Saved` fields behave like ordinary ones.
+- **Reading**: at the top of every `Module::start`, before `AsModule::start`. A field the
+  store has nothing for gets the value it was constructed with; a field that was set and
+  not written yet (the patch had no name then) keeps its value. A value that cannot be
+  read (`Error::SavedUnreadable`, whose message carries the address) fails the start like
+  an error from `start()`: it is never replaced by the initial value.
+- **Writing**: after `start`, `process`, `patch_started`, `stop` and `configs_changed`
+  return, for the fields `Saved::set` was called on since their last write. A failed
+  write is reported as a module error and retried with the next one; it does not fail the
+  call. A `process()` dropped on cancellation is followed by no write, the `stop()` after
+  it is. Nothing is transactional: what is stored is a copy of the field.
+- **Stores** (`SavedStore`, synchronous): `InMemorySavedStore` is the default and drops a
+  patch's values in `remove_patch` (`patch_closed`), so values outlast stopping the patch
+  and the release of its instances, not closing it. `DirSavedStore` keeps one file per
+  value, written through a temporary file and a rename, with no lock and no index:
+  `<dir>/<patch>/<node>/primary/<field>.json` and `.../key/<key>/<field>.json`, the patch
+  name with `/` as `%2F` and the other parts percent-encoded down to lowercase letters,
+  digits, `.`, `_`, `-` (keys that differ only in case must not share a directory). Both
+  hosts pass one on `Workspace::saved_dir()` (`.modular_agent/saved`) with
+  `set_saved_store`, before any patch is loaded.
+- **Processes**: several processes can run on one workspace. Different patches, and
+  different instances of one patch, write different files. The same instance of the same
+  patch in two processes is not supported and not detected; the value written last stays.
+- **Rename and removal**: `rename_patch` moves the values to the new name, dropping
+  whatever was left under it. The `saved_store` lock orders this against writes: a read or
+  write holds it shared from the name lookup (`patch_names`, never the patch's mutex,
+  which `Patch::start` holds) to the store call, a rename exclusively. `rename_saved` does
+  the move for a patch that is not loaded, for a host that renames the file itself.
+  `clear_saved(patch_name, node_id, instance)` removes values by patch, node, instance or
+  both (the built-in MCP server exposes it as `clear_saved`); a running module keeps its
+  value, so it takes effect at the next start. Removing a node or deleting a patch file
+  removes no values.
+
 ## Built-in Channel Modules
 
 External modules use the process-wide channels, where a host talks to a patch:
@@ -277,6 +320,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `instance.rs` | `InstanceKey`, the sides of a patch's modules, its instances (copying, release), and routing by key where a shared module feeds a per-instance one |
 | `instance_module.rs` | EnterInstanceModule, ExitInstanceModule: the modules the instances of a patch begin and end at |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
+| `saved.rs` | `Saved<T>`, `SavedStore` with its memory and directory implementations, and the reading and writing of a module's saved fields |
 | `channel_module.rs` | ExternalChannelInModule, ExternalChannelOutModule, LocalChannelInModule, LocalChannelOutModule: the modules that read and write channels |
 | `value.rs` | Value type system and serialization |
 | `definition.rs` | Module metadata and configuration specs |

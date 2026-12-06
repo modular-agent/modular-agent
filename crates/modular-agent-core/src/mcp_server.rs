@@ -85,6 +85,7 @@ use crate::definition::ModuleDefinition;
 use crate::error::{Error, Result};
 use crate::modular_agent::{ModularAgent, ModularAgentEvent};
 use crate::patch::validate_patch_name;
+use crate::saved::SavedInstance;
 use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
 use crate::value::Value;
 
@@ -803,6 +804,20 @@ struct SavePatchParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ClearSavedParams {
+    /// Patch name (not the id); the patch does not have to be open.
+    patch_name: String,
+    /// Only the values of the node with this node id (the "node_id" of a
+    /// module in get_patch_spec).
+    node_id: Option<String>,
+    /// Only the values of the instance with this key.
+    instance_key: Option<String>,
+    /// Only the values of the primary instance. Not together with
+    /// instance_key.
+    primary: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WriteChannelParams {
     /// Channel name (the name configured on an ExternalChannelInModule in a
     /// running patch).
@@ -1404,6 +1419,33 @@ impl McpServer {
     ) -> Result<CallToolResult, McpError> {
         match self.ma.stop_patch(&p.patch_id).await {
             Ok(()) => ok_text("Patch stopped"),
+            Err(e) => err_text(e.to_string()),
+        }
+    }
+
+    /// Remove values that modules of a patch have saved (the values a
+    /// module keeps across restarts, such as the conversation a Responses
+    /// module continues): all of the patch's, or only those of one node, of
+    /// one instance, or both. Use it when a module fails to start with
+    /// "Saved value at ... cannot be read", passing the patch, node and
+    /// instance the message names. Stop the patch first: a running module
+    /// keeps its value and reads the store only when it starts.
+    #[tool]
+    async fn clear_saved(
+        &self,
+        Parameters(p): Parameters<ClearSavedParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let instance = match (p.instance_key, p.primary.unwrap_or(false)) {
+            (Some(_), true) => return err_text("Pass either instance_key or primary, not both."),
+            (Some(key), false) => Some(SavedInstance::Key(key)),
+            (None, true) => Some(SavedInstance::Primary),
+            (None, false) => None,
+        };
+        match self
+            .ma
+            .clear_saved(&p.patch_name, p.node_id.as_deref(), instance.as_ref())
+        {
+            Ok(()) => ok_text("Saved values removed"),
             Err(e) => err_text(e.to_string()),
         }
     }
@@ -2172,6 +2214,48 @@ mod tests {
             assert!(is_error(&result));
             assert!(result_text(&result).contains("not found"));
             assert!(result.structured_content.is_none());
+
+            ma.quit();
+        }
+
+        #[tokio::test]
+        async fn clear_saved_removes_what_its_arguments_select() {
+            use crate::saved::{InMemorySavedStore, SavedAddress, SavedStore};
+
+            let (ma, server, _patch_id) = setup().await;
+            let store = Arc::new(InMemorySavedStore::new());
+            ma.set_saved_store(store.clone());
+            let address = |instance: SavedInstance| SavedAddress {
+                patch: "P".into(),
+                node: "n1".into(),
+                instance,
+                field: "count".into(),
+            };
+            let primary = address(SavedInstance::Primary);
+            let keyed = address(SavedInstance::Key("k".into()));
+            store.write(&primary, &serde_json::json!(1)).unwrap();
+            store.write(&keyed, &serde_json::json!(2)).unwrap();
+            let clear = |instance_key: Option<&str>, primary: Option<bool>| {
+                server.clear_saved(Parameters(ClearSavedParams {
+                    patch_name: "P".into(),
+                    node_id: Some("n1".into()),
+                    instance_key: instance_key.map(str::to_string),
+                    primary,
+                }))
+            };
+
+            let result = complete(clear(Some("k"), Some(true)).await);
+            assert!(is_error(&result));
+            assert!(store.read(&keyed).unwrap().is_some());
+
+            let result = complete(clear(Some("k"), None).await);
+            assert!(!is_error(&result), "{}", result_text(&result));
+            assert!(store.read(&keyed).unwrap().is_none());
+            assert!(store.read(&primary).unwrap().is_some());
+
+            let result = complete(clear(None, Some(true)).await);
+            assert!(!is_error(&result), "{}", result_text(&result));
+            assert!(store.read(&primary).unwrap().is_none());
 
             ma.quit();
         }
