@@ -8,7 +8,7 @@
 //!
 //! The mock server appends a `START <pid>` line to the file named by
 //! `MOCK_MCP_LOG` on startup, so the driver can count how many server
-//! processes the connection pool spawned and verify reconnect behavior
+//! processes the tool calls spawned and verify reconnect behavior
 //! ("exactly once") as well as child-process reclamation on shutdown.
 
 extern crate modular_agent_core as ma;
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ma::mcp::{register_tools_from_mcp_json, shutdown_all_mcp_connections};
+use ma::mcp::register_tools_from_mcp_json;
 use ma::tool::{Tool, get_tool};
 use ma::{ModularAgent, ModuleContext, Value};
 
@@ -80,7 +80,10 @@ async fn run_scenarios() {
     let log_path = scratch.join("spawns.log");
     let config_path = write_mcp_json(&scratch, &log_path);
 
-    let tools = register_tools_from_mcp_json(&config_path).await.unwrap();
+    let magent = ModularAgent::init().unwrap();
+    let tools = register_tools_from_mcp_json(&magent, &config_path)
+        .await
+        .unwrap();
     for name in ["mock__ping", "mock__fail", "mock__die_now"] {
         assert!(tools.contains(&name.to_string()), "missing tool {name}");
     }
@@ -120,16 +123,16 @@ async fn run_scenarios() {
         "transport failure must reconnect exactly once"
     );
 
-    // The retry failure marked the replacement connection dead; the next call
-    // must discard it, reconnect exactly once, and succeed.
+    // The retry failure retired the replacement connection; the next call
+    // must reconnect exactly once, and succeed.
     assert_pong(&call(&ping).await.unwrap());
     assert_eq!(
         spawned_pids(&log_path).len(),
         3,
-        "recovery from a dead pooled connection must spawn exactly one new server"
+        "recovery from a retired connection must spawn exactly one new server"
     );
 
-    // A server that dies out-of-band (pool entry NOT marked dead) is
+    // A server that dies out-of-band (connection NOT retired) is
     // detected by the failed call, reconnected exactly once, and the
     // retried call succeeds transparently.
     let pid = *spawned_pids(&log_path).last().unwrap();
@@ -142,19 +145,19 @@ async fn run_scenarios() {
         "out-of-band server death must reconnect exactly once"
     );
 
-    // ModularAgent::shutdown drains the pool and reclaims the child process.
+    // ModularAgent::shutdown closes the connection and reclaims the child
+    // process.
     let pid = *spawned_pids(&log_path).last().unwrap();
     assert!(process_alive(pid), "server process should be running");
-    let magent = ModularAgent::init().unwrap();
     magent.shutdown(Duration::from_secs(5)).await.unwrap();
     wait_until_dead(pid).await;
 
-    // The pool was drained, so the next call establishes a fresh connection.
+    // The connection is gone, so the next call establishes a fresh one.
     assert_pong(&call(&ping).await.unwrap());
     assert_eq!(spawned_pids(&log_path).len(), 5);
 
     let pid = *spawned_pids(&log_path).last().unwrap();
-    shutdown_all_mcp_connections().await.unwrap();
+    magent.shutdown(Duration::from_secs(5)).await.unwrap();
     wait_until_dead(pid).await;
 
     std::fs::remove_dir_all(&scratch).ok();

@@ -59,6 +59,7 @@ mod module;
 mod output;
 mod patch;
 mod registry;
+mod resource;
 mod runtime;
 mod saved;
 mod spec;
@@ -134,6 +135,7 @@ pub use module::{
 pub use output::ModuleOutput;
 pub use patch::{Patch, PatchInfo, validate_patch_name};
 pub use registry::ModuleRegistration;
+pub use resource::{Resource, ResourceOptions};
 pub use saved::{
     DirSavedStore, InMemorySavedStore, Saved, SavedAddress, SavedInstance, SavedJournal, SavedSlot,
     SavedStore,

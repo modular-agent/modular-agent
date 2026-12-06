@@ -1,19 +1,16 @@
-use std::sync::LazyLock;
-
 use modular_agent_core::tool;
 use modular_agent_core::{
-    ContentBlock, Error, Message, MessageContent, Result, ToolCall, ToolCallFunction, Usage, Value,
-    ValueMap,
+    ContentBlock, Error, Message, MessageContent, ModularAgent, Resource, ResourceOptions, Result,
+    ToolCall, ToolCallFunction, Usage, Value, ValueMap,
 };
 
 use crate::models_config::Provider;
-use crate::provider::ClientCache;
+use crate::provider::{CLIENT_IDLE, ClientKey};
 
 // ============================================================================
 // Client management
 // ============================================================================
 
-#[derive(Clone)]
 pub(crate) struct OpenAIClient {
     http: reqwest::Client,
     /// `None`: requests carry no Authorization header.
@@ -21,24 +18,32 @@ pub(crate) struct OpenAIClient {
     api_base: String,
 }
 
-static CLIENTS: LazyLock<ClientCache<OpenAIClient>> = LazyLock::new(ClientCache::new);
-
-/// The process-wide client for a provider, built on first use.
-pub(crate) fn get_client(provider: &Provider) -> Result<OpenAIClient> {
-    CLIENTS.get_or_build(provider, |provider| {
-        // Timeouts keep a hung server from blocking process() forever;
-        // read_timeout is idle time between reads, so streaming is safe.
-        let http = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .read_timeout(std::time::Duration::from_secs(120))
-            .build()
-            .map_err(|e| Error::IoError(format!("OpenAI client build error: {}", e)))?;
-        Ok(OpenAIClient {
-            http,
-            api_key: provider.api_key()?,
-            api_base: provider.base_url().to_string(),
-        })
-    })
+/// The client for a provider's connection settings, shared by the modules
+/// that use them and built on first use.
+pub(crate) async fn get_client(
+    ma: &ModularAgent,
+    provider: &Provider,
+) -> Result<Resource<OpenAIClient>> {
+    let key = ClientKey::of(provider)?;
+    ma.resource_with(
+        key.clone(),
+        ResourceOptions::new().idle(CLIENT_IDLE),
+        || async move {
+            // Timeouts keep a hung server from blocking process() forever;
+            // read_timeout is idle time between reads, so streaming is safe.
+            let http = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .read_timeout(std::time::Duration::from_secs(120))
+                .build()
+                .map_err(|e| Error::IoError(format!("OpenAI client build error: {}", e)))?;
+            Ok(OpenAIClient {
+                http,
+                api_key: key.api_key,
+                api_base: key.base_url,
+            })
+        },
+    )
+    .await
 }
 
 // ============================================================================
@@ -1497,21 +1502,21 @@ mod tests {
         assert!(!key.is_empty());
     }
 
-    #[test]
-    fn test_get_client_is_shared_process_wide() {
+    #[tokio::test]
+    async fn test_get_client_is_shared() {
         let config = crate::models_config::test_support::config_from_json(
             r#"{ "providers": { "openai-shared-client-test": {
                 "baseUrl": "http://localhost:1/v1", "api": "openai-completions"
             } } }"#,
         );
         let provider = config.provider("openai-shared-client-test").unwrap();
-        get_client(provider).unwrap();
+        let ma = ModularAgent::new();
 
-        // No module owns a cache, so any later caller, including a module
-        // created afterwards, gets the client built above instead of a new one.
-        CLIENTS
-            .get_or_build(provider, |_| Err(Error::IoError("rebuilt".into())))
-            .unwrap();
+        // No module owns its client, so a module created later gets the one
+        // an earlier module made.
+        let first = get_client(&ma, provider).await.unwrap();
+        let second = get_client(&ma, provider).await.unwrap();
+        assert!(std::ptr::eq(&*first, &*second));
     }
 
     #[test]

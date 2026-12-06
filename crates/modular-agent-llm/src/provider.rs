@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Duration;
 
 use modular_agent_core::Error;
 use modular_agent_core::Result;
@@ -110,38 +110,29 @@ impl ModelIdentifier {
     }
 }
 
-/// Cache of provider clients, one per provider ID. Each client type keeps a
-/// single process-wide instance, so modules share connections and a module
-/// created per call does not open new ones. Entries are never replaced:
-/// `models.json` is read once per process, so a provider ID always means the
-/// same connection settings.
+/// How long a provider client outlives its last user. A module made for each
+/// call takes its client and lets it go within the call; without this the
+/// next call would open its connections again.
 #[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
-pub(crate) struct ClientCache<C> {
-    clients: Mutex<HashMap<String, C>>,
+pub(crate) const CLIENT_IDLE: Duration = Duration::from_secs(60);
+
+/// What a provider client is made from. Providers with the same settings
+/// share a client, and a provider whose settings change gets another.
+#[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ClientKey {
+    pub(crate) base_url: String,
+    /// With `${VAR}` expanded.
+    pub(crate) api_key: Option<String>,
 }
 
 #[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
-impl<C: Clone> ClientCache<C> {
-    pub(crate) fn new() -> Self {
-        Self {
-            clients: Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub(crate) fn get_or_build(
-        &self,
-        provider: &Provider,
-        build: impl FnOnce(&Provider) -> Result<C>,
-    ) -> Result<C> {
-        // `.unwrap()`: poisoning needs a panic while holding the lock, which
-        // should propagate.
-        let mut clients = self.clients.lock().unwrap();
-        if let Some(client) = clients.get(&provider.id) {
-            return Ok(client.clone());
-        }
-        let client = build(provider)?;
-        clients.insert(provider.id.clone(), client.clone());
-        Ok(client)
+impl ClientKey {
+    pub(crate) fn of(provider: &Provider) -> Result<Self> {
+        Ok(Self {
+            base_url: provider.base_url().to_string(),
+            api_key: provider.api_key()?,
+        })
     }
 }
 

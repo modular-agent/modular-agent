@@ -323,7 +323,7 @@ impl ChatModule {
         let prompt_cache_key = (cache_retention != CacheRetention::None)
             .then(|| openai_client::prompt_cache_key(self.patch_id(), self.id()));
 
-        let client = openai_client::get_client(&model_id.config)?;
+        let client = openai_client::get_client(self.ma(), &model_id.config).await?;
         let model_name = model_id.model_name.as_str();
 
         let tools_json: Vec<serde_json::Value> = if config_tools.is_empty() {
@@ -707,7 +707,7 @@ impl ChatModule {
     ) -> Result<()> {
         use modular_agent_core::tool::list_tool_infos_patterns;
 
-        let client = claude_client::get_client(&model_id.config)?;
+        let client = claude_client::get_client(self.ma(), &model_id.config).await?;
         let model_name = model_id.model_name.as_str();
 
         // Convert messages (separate system)

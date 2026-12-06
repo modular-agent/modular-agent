@@ -776,7 +776,7 @@ async fn summarize_and_prune(
     let retry = RetryPolicy::from_configs(0, SUMMARY_RETRY_BASE_DELAY_MS, SUMMARY_TIMEOUT_SECS);
     let cap =
         (summary_max_tokens > 0).then(|| u32::try_from(summary_max_tokens).unwrap_or(u32::MAX));
-    let summary = match summarize(ctx, model_id, prompt, retry, cap).await {
+    let summary = match summarize(module.ma(), ctx, model_id, prompt, retry, cap).await {
         Ok(summary) => summary,
         Err(Error::Cancelled) => return Ok(()),
         Err(e) => {

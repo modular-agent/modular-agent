@@ -24,6 +24,7 @@ use crate::message;
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
 use crate::patch::{Patch, PatchInfo};
 use crate::registry;
+use crate::resource::Resources;
 use crate::saved::{InMemorySavedStore, SavedStore};
 use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
 use crate::value::Value;
@@ -33,6 +34,11 @@ use crate::value::Value;
 const DEFAULT_STALL_THRESHOLD: Duration = Duration::from_secs(5);
 const QUEUE_DEPTH_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const EVENT_CHANNEL_CAPACITY: usize = 256;
+
+/// How long `shutdown` waits for the resources it closes, on top of its own
+/// timeout: a server process that does not exit must not keep the host from
+/// exiting.
+const RESOURCE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Registry size at which dead context-token entries are pruned. Entries are
 /// `Weak` and die with their flow (contexts hold the only strong references).
@@ -179,6 +185,9 @@ pub struct ModularAgent {
     /// name and moves the values. Take it before `patch_names`.
     pub(crate) saved_store: Arc<RwLock<Arc<dyn SavedStore>>>,
 
+    /// The clients, connections and devices modules share by key.
+    pub(crate) resources: Arc<Resources>,
+
     // capacity of a connection that sets none and whose target port declares none
     pub(crate) edge_capacity: Arc<AtomicUsize>,
 
@@ -233,6 +242,7 @@ impl ModularAgent {
             context_tokens: Default::default(),
             instances: Default::default(),
             saved_store: Arc::new(RwLock::new(Arc::new(InMemorySavedStore::new()))),
+            resources: Default::default(),
             edge_capacity: Arc::new(AtomicUsize::new(DEFAULT_EDGE_CAPACITY)),
             stall_threshold: Arc::new(AtomicU64::new(DEFAULT_STALL_THRESHOLD.as_millis() as u64)),
             depth_sampler: Default::default(),
@@ -358,8 +368,8 @@ impl ModularAgent {
     /// Intended for tests and simple programs. Call [`stop_patch`](Self::stop_patch)
     /// for each running patch before calling this method.
     ///
-    /// This neither waits for spawned tasks to finish nor releases external resources
-    /// such as MCP server child processes. Production code should call
+    /// This neither waits for spawned tasks to finish nor closes the resources modules
+    /// share, such as MCP server child processes. Production code should call
     /// [`shutdown`](Self::shutdown) instead.
     ///
     /// # Example
@@ -385,8 +395,9 @@ impl ModularAgent {
     /// [`stop()`](crate::AsModule::stop)), stops the queue depth sampler, cancels
     /// event forwarders created by [`subscribe_to_event`](Self::subscribe_to_event),
     /// and waits for all of those tasks to finish. Afterwards, whether or not the
-    /// timeout elapsed, pooled MCP server connections are closed so their child
-    /// processes do not leak.
+    /// timeout elapsed, the resources of [`resource`](Self::resource) that nobody
+    /// uses are closed, so that MCP server child processes do not leak; one still
+    /// in use closes when its users let go.
     ///
     /// Returns [`Error::ShutdownTimeout`] when the tasks did not finish in time.
     /// Events already forwarded to a `subscribe_to_event` receiver remain readable
@@ -426,9 +437,8 @@ impl ModularAgent {
         .await;
 
         // Runs even after a timeout: leaked MCP child processes are worse than
-        // a late return, and the pool enforces its own bound on this.
-        #[cfg(feature = "mcp")]
-        crate::mcp::shutdown_all_mcp_connections().await?;
+        // a late return.
+        self.resources.close_all(RESOURCE_CLOSE_TIMEOUT).await;
 
         result.map_err(|_| Error::ShutdownTimeout(timeout))
     }
