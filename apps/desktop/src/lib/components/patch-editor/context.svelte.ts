@@ -420,6 +420,7 @@ export class EditorState {
         const data = node.data;
         this.inspector.selectedCount = selected.length;
         this.inspector.nodeId = node.id;
+        this.inspector.patchNodeId = data.node_id ?? null;
         this.inspector.defName = data.def_name;
         this.inspector.title = data.title ?? null;
         this.inspector.disabled = data.disabled ?? false;

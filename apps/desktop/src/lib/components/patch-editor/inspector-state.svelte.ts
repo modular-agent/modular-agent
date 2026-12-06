@@ -6,6 +6,8 @@ export const EXTENSION_KEYS = ["color", "port_colors", "bg_color", "fg_color"] a
 export class InspectorState {
   // Display data (synced by EditorState)
   nodeId = $state<string | null>(null);
+  /** The node's id within its patch, kept across loads (`nodeId` is the runtime id). */
+  patchNodeId = $state<string | null>(null);
   defName = $state("");
   title = $state<string | null>(null);
   moduleDef = $state<ModuleDefinition | null>(null);

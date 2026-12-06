@@ -1,10 +1,14 @@
 <script lang="ts">
+  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+
   import { onMount, onDestroy } from "svelte";
   import { cubicOut } from "svelte/easing";
   import { Tween } from "svelte/motion";
 
   import BookOpenIcon from "@lucide/svelte/icons/book-open";
+  import CopyIcon from "@lucide/svelte/icons/copy";
   import XIcon from "@lucide/svelte/icons/x";
+  import { toast } from "svelte-sonner";
 
   import { ScrollArea } from "$lib/components/ui/scroll-area/index.js";
   import * as Tabs from "$lib/components/ui/tabs/index.js";
@@ -114,6 +118,16 @@
   function updateConfig(key: string, value: any) {
     inspector.onUpdateConfig?.(key, value);
   }
+
+  async function copyNodeId(id: string) {
+    try {
+      await writeText(id);
+      toast.success("Copied node id");
+    } catch (e) {
+      toast.error("Failed to copy");
+      console.error("Failed to copy:", e);
+    }
+  }
 </script>
 
 <svelte:window onresize={handleWindowResize} />
@@ -149,6 +163,16 @@
           <div class="text-xs text-muted-foreground">{inspector.moduleDef.category}</div>
         {/if}
         <div class="text-lg font-medium">{inspector.displayTitle}</div>
+        {#if inspector.patchNodeId}
+          <button
+            class="self-start flex items-center gap-1 font-mono text-xs text-muted-foreground hover:text-foreground"
+            title="Copy node id"
+            onclick={() => copyNodeId(inspector.patchNodeId!)}
+          >
+            {inspector.patchNodeId}
+            <CopyIcon size={12} />
+          </button>
+        {/if}
         {#if hasDesc}
           <button
             class="absolute top-0 right-0 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
