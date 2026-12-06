@@ -251,6 +251,21 @@ reads and writes them; a module has no save or restore code.
   `instance()`, so it reads within its patch and instance; both are empty where nothing
   is saved.
 
+## Flow-local Values
+
+`FlowLocal<T>` (`flow_local.rs`) is where a module keeps something for each flow while
+the flow is under way: values that wait for their counterparts (ZipToArray, ZipToObject
+and Sync in std), the tool-call ids Run Tool Calls has executed, Loop Control's counts.
+It is keyed by `ctx.ctx_key()`, so the items of a map are flows of their own.
+
+- Nothing tells a module that a flow has ended, so the values are bounded: a write
+  beyond the capacity drops the flow written to longest ago, and with a ttl a value is
+  gone that long after its last write. `FLOW_LOCAL_DEFAULT_CAPACITY` (1024) and
+  `FLOW_LOCAL_DEFAULT_TTL_SECS` (60) are the defaults for every use; the two tool modules
+  set no ttl, since a tool call can outlast any.
+- It is for bookkeeping within a flow. A value that has to outlast its flow is a
+  `Saved<T>` field.
+
 ## Built-in Channel Modules
 
 External modules use the process-wide channels, where a host talks to a patch:
@@ -349,6 +364,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `instance.rs` | `InstanceKey`, the sides of a patch's modules, its instances (copying, release), and routing by key where a shared module feeds a per-instance one |
 | `instance_module.rs` | EnterInstanceModule, ExitInstanceModule: the modules the instances of a patch begin and end at; SavedInstancesModule: the keys of the instances with saved values |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
+| `flow_local.rs` | `FlowLocal<T>`: what a module keeps per flow, bounded by a capacity and a ttl, and the defaults of both |
 | `saved.rs` | `Saved<T>`, `SavedJournal<T>`, `SavedStore` with its memory and directory implementations, and the reading and writing of a module's saved fields |
 | `channel_module.rs` | ExternalChannelInModule, ExternalChannelOutModule, LocalChannelInModule, LocalChannelOutModule: the modules that read and write channels |
 | `value.rs` | Value type system and serialization |

@@ -14,7 +14,6 @@ glob = "0.3.3"
 handlebars = "6"
 im = { workspace = true }
 log = { workspace = true }
-mini-moka = "0.10.3"
 modular-agent-core = { workspace = true }
 notify-debouncer-full = { version = "0.7", optional = true }
 regex = "1"
