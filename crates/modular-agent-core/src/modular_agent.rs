@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -24,6 +24,7 @@ use crate::message;
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
 use crate::patch::{Patch, PatchInfo};
 use crate::registry;
+use crate::saved::{InMemorySavedStore, SavedStore};
 use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
 use crate::value::Value;
 
@@ -170,6 +171,14 @@ pub struct ModularAgent {
     /// every module without locking it.
     pub(crate) instances: Arc<Instances>,
 
+    /// Where the `Saved` fields of modules are kept.
+    ///
+    /// The lock also orders writes against renames: reading or writing a
+    /// value holds it shared from the lookup of the patch's name until the
+    /// store returns, and a rename holds it exclusively while it changes the
+    /// name and moves the values. Take it before `patch_names`.
+    pub(crate) saved_store: Arc<RwLock<Arc<dyn SavedStore>>>,
+
     // capacity of a connection that sets none and whose target port declares none
     pub(crate) edge_capacity: Arc<AtomicUsize>,
 
@@ -223,6 +232,7 @@ impl ModularAgent {
             module_statuses: Default::default(),
             context_tokens: Default::default(),
             instances: Default::default(),
+            saved_store: Arc::new(RwLock::new(Arc::new(InMemorySavedStore::new()))),
             edge_capacity: Arc::new(AtomicUsize::new(DEFAULT_EDGE_CAPACITY)),
             stall_threshold: Arc::new(AtomicU64::new(DEFAULT_STALL_THRESHOLD.as_millis() as u64)),
             depth_sampler: Default::default(),
@@ -545,39 +555,61 @@ impl ModularAgent {
     ///
     /// Fails with [`Error::PatchNameExists`] when another patch
     /// already uses `new_name`. Renaming a patch to its current name is a
-    /// no-op and succeeds. Emits [`ModularAgentEvent::PatchRenamed`].
+    /// no-op and succeeds. The values the patch's modules have saved move
+    /// to the new name. Emits [`ModularAgentEvent::PatchRenamed`].
     pub async fn rename_patch(&self, id: &str, new_name: String) -> Result<()> {
         let patch = self
             .get_patch(id)
             .ok_or_else(|| Error::PatchNotFound(id.to_string()))?;
 
         {
-            let mut names = self.patch_names.lock();
-            if let Some(owner) = names.get(&new_name)
-                && owner != id
-            {
-                return Err(Error::PatchNameExists(new_name));
-            }
-            // Remove by id so a previously unnamed patch gaining its first
-            // name is handled too.
-            names.retain(|_, v| v != id);
-            names.insert(new_name.clone(), id.to_string());
-        }
+            // Held until the saved values have moved: a module writing one
+            // meanwhile would look up either name and miss the move. In a
+            // block, because the guard cannot be held across the await below.
+            let saved_store = self.saved_store.write();
 
-        // Re-check liveness after reserving the name: a concurrent
-        // remove_patch may have completed (including its name-index
-        // cleanup) between get_patch above and the insert, which would
-        // leave the new entry pointing at a dead id forever. The lock-order
-        // rule (never take `patches` while holding `patch_names`) forces
-        // this check to come after the insert; either remove_patch's
-        // cleanup runs after our insert and clears it, or we observe the id
-        // gone here and roll the reservation back.
-        if !self.patches.lock().contains_key(id) {
-            let mut names = self.patch_names.lock();
-            if names.get(&new_name).is_some_and(|owner| owner == id) {
-                names.swap_remove(&new_name);
+            let previous = {
+                let mut names = self.patch_names.lock();
+                if let Some(owner) = names.get(&new_name)
+                    && owner != id
+                {
+                    return Err(Error::PatchNameExists(new_name));
+                }
+                let previous = names
+                    .iter()
+                    .find(|(_, owner)| owner.as_str() == id)
+                    .map(|(name, _)| name.clone());
+                // Remove by id so a previously unnamed patch gaining its first
+                // name is handled too.
+                names.retain(|_, v| v != id);
+                names.insert(new_name.clone(), id.to_string());
+                previous
+            };
+
+            // Re-check liveness after reserving the name: a concurrent
+            // remove_patch may have completed (including its name-index
+            // cleanup) between get_patch above and the insert, which would
+            // leave the new entry pointing at a dead id forever. The lock-order
+            // rule (never take `patches` while holding `patch_names`) forces
+            // this check to come after the insert; either remove_patch's
+            // cleanup runs after our insert and clears it, or we observe the id
+            // gone here and roll the reservation back.
+            if !self.patches.lock().contains_key(id) {
+                let mut names = self.patch_names.lock();
+                if names.get(&new_name).is_some_and(|owner| owner == id) {
+                    names.swap_remove(&new_name);
+                }
+                return Err(Error::PatchNotFound(id.to_string()));
             }
-            return Err(Error::PatchNotFound(id.to_string()));
+
+            if let Some(previous) = previous
+                && let Err(e) = saved_store.rename_patch(&previous, &new_name)
+            {
+                let mut names = self.patch_names.lock();
+                names.swap_remove(&new_name);
+                names.insert(previous, id.to_string());
+                return Err(e);
+            }
         }
 
         let old_name = {
@@ -629,6 +661,9 @@ impl ModularAgent {
         self.remove_patch_token(id);
         self.remove_patch_channels(id);
         self.forget_patch_instances(id);
+        if let Some(name) = &name {
+            self.saved_store.read().patch_closed(name);
+        }
 
         self.emit_patch_removed(id.to_string(), name);
 

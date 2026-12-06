@@ -166,6 +166,19 @@ impl ModularAgentApp {
             return Err(e);
         }
 
+        // Core moves the saved values of a patch it has loaded. One that is
+        // not loaded is renamed here alone, so its values are moved here too.
+        if live_id.is_none()
+            && let Err(e) = self.ma.rename_saved(name, new_name)
+        {
+            log::warn!(
+                "Failed to move saved values: {} -> {}: {}",
+                name,
+                new_name,
+                e
+            );
+        }
+
         // Update auto_start_patches
         update_auto_start_patches(app, name, new_name);
 
@@ -282,6 +295,24 @@ impl ModularAgentApp {
             let new_name = format!("{}{}", new_prefix, &old_name[old_prefix.len()..]);
             if let Err(e) = self.ma.rename_patch(id, new_name).await {
                 log::warn!("rename_folder: rename_patch({}) failed: {}", id, e);
+            }
+        }
+
+        // The patches of the folder that are not loaded: core has moved the
+        // saved values of the loaded ones along with their names.
+        for rest in patch_names_under(&new_dir) {
+            let old_name = format!("{old_prefix}{rest}");
+            if affected.iter().any(|(name, _)| *name == old_name) {
+                continue;
+            }
+            let new_name = format!("{new_prefix}{rest}");
+            if let Err(e) = self.ma.rename_saved(&old_name, &new_name) {
+                log::warn!(
+                    "Failed to move saved values: {} -> {}: {}",
+                    old_name,
+                    new_name,
+                    e
+                );
             }
         }
 
@@ -762,6 +793,30 @@ fn get_dir_entries(path: &str) -> Result<Vec<String>> {
     }
 
     Ok(entries)
+}
+
+/// Names of the patch files under `dir` at any depth, relative to it.
+fn patch_names_under(dir: &std::path::Path) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut pending = vec![(dir.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                if let Some(folder) = path.file_name() {
+                    let prefix = format!("{prefix}{}/", folder.to_string_lossy());
+                    pending.push((path, prefix));
+                }
+            } else if path.extension().unwrap_or_default() == "json"
+                && let Some(stem) = path.file_stem()
+            {
+                names.push(format!("{prefix}{}", stem.to_string_lossy()));
+            }
+        }
+    }
+    names
 }
 
 /// Remove empty directories walking up from `start_dir` toward `patches_root`.

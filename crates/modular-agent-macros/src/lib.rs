@@ -8,8 +8,8 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{format_ident, quote};
 use syn::{
-    Expr, ItemStruct, Meta, MetaList, Type, parse_macro_input, parse_quote, punctuated::Punctuated,
-    spanned::Spanned, token::Comma,
+    Expr, ItemStruct, Meta, MetaList, Type, ext::IdentExt, parse_macro_input, parse_quote,
+    punctuated::Punctuated, spanned::Spanned, token::Comma,
 };
 
 /// Declare module metadata and generate `module_definition` / `register` helpers.
@@ -408,6 +408,38 @@ fn expand_modular_agent(
     let ident = &item.ident;
     let generics = item.generics.clone();
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    // Fields of type `Saved<..>`, found the way `data: ModuleData` is: by the
+    // last segment of the type's path.
+    let saved_fields: Vec<_> = item
+        .fields
+        .iter()
+        .filter_map(|f| match (&f.ident, &f.ty) {
+            (Some(ident), Type::Path(tp))
+                if tp
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == "Saved") =>
+            {
+                let name = ident.unraw().to_string();
+                Some(quote! {
+                    (#name, &mut self.#ident as &mut dyn ::modular_agent_core::SavedSlot)
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    let saved_fields_impl = if saved_fields.is_empty() {
+        quote! {}
+    } else {
+        quote! {
+            fn saved_fields(
+                &mut self,
+            ) -> ::std::vec::Vec<(&'static str, &mut dyn ::modular_agent_core::SavedSlot)> {
+                ::std::vec![#(#saved_fields),*]
+            }
+        }
+    };
     let data_impl = quote! {
         impl #impl_generics ::modular_agent_core::HasModuleData for #ident #ty_generics #where_clause {
             fn data(&self) -> &::modular_agent_core::ModuleData {
@@ -417,6 +449,8 @@ fn expand_modular_agent(
             fn mut_data(&mut self) -> &mut ::modular_agent_core::ModuleData {
                 &mut self.data
             }
+
+            #saved_fields_impl
         }
     };
 

@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use crate::instance::{InstanceId, InstanceKey};
 use crate::modular_agent::ModularAgent;
 use crate::runtime::runtime;
+use crate::saved::SavedSlot;
 use crate::spec::ModuleSpec;
 use crate::value::Value;
 
@@ -236,6 +237,14 @@ pub trait HasModuleData {
     fn data(&self) -> &ModuleData;
 
     fn mut_data(&mut self) -> &mut ModuleData;
+
+    /// The [`Saved`](crate::Saved) fields of the module, by field name.
+    /// `#[modular_agent]` lists them; a hand-written implementation has
+    /// none unless it does the same.
+    #[doc(hidden)]
+    fn saved_fields(&mut self) -> Vec<(&'static str, &mut dyn SavedSlot)> {
+        Vec::new()
+    }
 }
 
 /// Simplified trait for implementing custom modules.
@@ -348,6 +357,54 @@ fn record_spec<T: AsModule>(module: &T) {
         .record_module_spec(module.id(), &module.data().spec);
 }
 
+/// Where the module's saved values go, for [`ModularAgent::load_saved`] and
+/// [`ModularAgent::flush_saved`]. Owned, because the fields borrow the module.
+fn saved_place<T: AsModule>(module: &T) -> (ModularAgent, String, String, Option<InstanceId>) {
+    let data = module.data();
+    (
+        data.ma.clone(),
+        data.patch_id.clone(),
+        data.spec.node_id.clone(),
+        data.instance.clone(),
+    )
+}
+
+fn load_saved<T: AsModule>(module: &mut T) -> Result<()> {
+    if module.saved_fields().is_empty() {
+        return Ok(());
+    }
+    let (ma, patch_id, node_id, instance) = saved_place(module);
+    ma.load_saved(
+        &patch_id,
+        &node_id,
+        instance.as_ref(),
+        module.saved_fields(),
+    )
+}
+
+/// Writes the saved fields that changed during the call into the module that
+/// just returned. A failure is reported and does not fail that call: the
+/// field stays set and is written after the next one.
+fn flush_saved<T: AsModule>(module: &mut T) {
+    if !module
+        .saved_fields()
+        .iter()
+        .any(|(_, slot)| slot.is_dirty())
+    {
+        return;
+    }
+    let (ma, patch_id, node_id, instance) = saved_place(module);
+    if let Err(e) = ma.flush_saved(
+        &patch_id,
+        &node_id,
+        instance.as_ref(),
+        module.saved_fields(),
+    ) {
+        log::error!("Failed to save values of module {}: {}", module.id(), e);
+        ma.emit_module_error(module.id().to_string(), e.to_string());
+    }
+}
+
 #[async_trait]
 impl<T: AsModule> Module for T {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
@@ -382,6 +439,7 @@ impl<T: AsModule> Module for T {
             }
             Ok(())
         });
+        flush_saved(self);
         record_spec(self);
         updated
     }
@@ -402,6 +460,7 @@ impl<T: AsModule> Module for T {
         if let Some(configs) = &mut self.mut_data().spec.configs {
             configs.set(key, value);
             let changed = self.configs_changed();
+            flush_saved(self);
             record_spec(self);
             changed?;
         }
@@ -423,6 +482,7 @@ impl<T: AsModule> Module for T {
             None => data.spec.configs = Some(configs),
         }
         let changed = self.configs_changed();
+        flush_saved(self);
         record_spec(self);
         changed
     }
@@ -446,7 +506,13 @@ impl<T: AsModule> Module for T {
     async fn start(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Start);
 
-        if let Err(e) = <T as AsModule>::start(self).await {
+        // A saved value that cannot be read fails the start like an error
+        // from start() itself, which is then not called.
+        let started = match load_saved(self) {
+            Ok(()) => <T as AsModule>::start(self).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = started {
             // A failed start leaves no running module behind; report it as
             // never started so stop_module skips stop() and configs are
             // written directly.
@@ -455,19 +521,24 @@ impl<T: AsModule> Module for T {
                 .emit_module_error(self.id().to_string(), e.to_string());
             return Err(e);
         }
+        flush_saved(self);
 
         Ok(())
     }
 
     async fn stop(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Stop);
-        <T as AsModule>::stop(self).await?;
+        let stopped = <T as AsModule>::stop(self).await;
+        flush_saved(self);
+        stopped?;
         set_status(self, ModuleStatus::Init);
         Ok(())
     }
 
     async fn patch_started(&mut self) -> Result<()> {
-        if let Err(e) = <T as AsModule>::patch_started(self).await {
+        let started = <T as AsModule>::patch_started(self).await;
+        flush_saved(self);
+        if let Err(e) = started {
             self.ma()
                 .emit_module_error(self.id().to_string(), e.to_string());
             return Err(e);
@@ -476,7 +547,9 @@ impl<T: AsModule> Module for T {
     }
 
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
-        if let Err(e) = <T as AsModule>::process(self, ctx.clone(), port, value).await {
+        let processed = <T as AsModule>::process(self, ctx.clone(), port, value).await;
+        flush_saved(self);
+        if let Err(e) = processed {
             self.ma()
                 .emit_module_error(self.id().to_string(), e.to_string());
             self.ma()

@@ -14,7 +14,9 @@ use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_route
 use modular_agent_core::workspace::{
     OpenOptions, Settings, SettingsSource, WarningKind, Workspace,
 };
-use modular_agent_core::{CONFIG_DIR_NAME, CancellationToken, ModularAgent, user_config_dir};
+use modular_agent_core::{
+    CONFIG_DIR_NAME, CancellationToken, DirSavedStore, ModularAgent, user_config_dir,
+};
 use tokio::task::JoinHandle;
 
 use crate::events;
@@ -175,6 +177,7 @@ fn open_workspace(
         );
     }
     apply_global_configs(ma, &workspace)?;
+    ma.set_saved_store(Arc::new(DirSavedStore::new(workspace.saved_dir())));
     if explicit {
         // Relative paths in patches (e.g. data/...) resolve against the
         // workspace, as they do in the desktop app.

@@ -45,6 +45,7 @@ A workspace is any directory with a `.modular_agent/` in it: `ma serve` runs fro
     patches/          # patch JSON files; a "/" in a patch name is a subfolder
     mcp.json          # MCP servers whose tools LLM modules can call (optional)
     models.json       # LLM providers: endpoints, API keys, model limits (optional)
+    saved/            # values modules keep across restarts (written while patches run)
   data/               # conventional place for files patches write
 ```
 
@@ -71,6 +72,7 @@ A workspace is any directory with a `.modular_agent/` in it: `ma serve` runs fro
 - `auto_start_patches` is read only from the workspace's own `settings.json`, because the names refer to the `patches/` next to that file. The user's list is used only when the home directory is the workspace, and `--settings` cannot set it.
 - `models.json` configures the LLM modules ([format](../../crates/modular-agent-llm/README.md#modelsjson)). `~/.modular_agent/models.json` is read as well; a provider defined in the workspace's file replaces the one with the same ID there. `${VAR}` in `apiKey` is the only way the environment reaches it — `OPENAI_API_KEY` and the like are not read on their own.
 - `mcp.json` lists MCP servers in the Claude Desktop format (`mcpServers`, each with `command` / `args` / `env` or `url` / `headers`). `ma` starts them before any patch and registers their tools as `<server>__<tool>`, with characters the LLM APIs reject replaced by `_` (a server `files` with a tool `read_file` gives `files__read_file`, which an LLM module's `tools` pattern such as `files__.*` selects). A server that fails to start stops `ma` from starting; the servers stop when `ma` exits.
+- `saved/` holds the values modules keep across restarts, such as the conversation a Responses module continues, one file per value under the patch's name. Several `ma` processes can run on one workspace as long as they do not run the same instance of the same patch. Deleting a patch's folder there makes its modules start from their initial values; a patch given to `ma run` as a file path has no name and saves nothing.
 - Relative paths in patches (for example `data/journal.jsonl`) resolve against the workspace.
 
 [examples/workspace](../../examples/workspace) is a small workspace to try both commands with.

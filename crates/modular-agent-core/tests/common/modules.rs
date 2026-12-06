@@ -1,6 +1,7 @@
 use modular_agent_core::{
     AsModule, Error, ModularAgent, Module, ModuleConfigSpec, ModuleConfigSpecs, ModuleConfigs,
-    ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait, modular_agent,
+    ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Saved, Value, async_trait,
+    modular_agent,
 };
 
 const CATEGORY: &str = "Core/Utils";
@@ -617,5 +618,65 @@ impl AsModule for TrackedForwardModule {
 impl Drop for TrackedForwardModule {
     fn drop(&mut self) {
         TRACKED_ALIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Counts its inputs in a saved value.
+#[modular_agent(
+    title = "Saved Counter",
+    category = CATEGORY,
+    inputs = [PORT_IN],
+    outputs = [PORT_COUNT],
+)]
+pub struct SavedCounterModule {
+    data: ModuleData,
+    count: Saved<i64>,
+}
+
+#[async_trait]
+impl AsModule for SavedCounterModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+            count: Saved::new(0),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, _value: Value) -> Result<()> {
+        let count = self.count.get() + 1;
+        self.count.set(count);
+        self.output(ctx, PORT_COUNT, Value::integer(count)).await
+    }
+}
+
+/// Sets a saved value, says so, then sleeps for a long time: a process()
+/// that a stop drops after the value changed.
+#[modular_agent(
+    title = "Saved Then Stuck",
+    category = CATEGORY,
+    inputs = [PORT_IN],
+    outputs = [PORT_OUT],
+)]
+pub struct SavedThenStuckModule {
+    data: ModuleData,
+    seen: Saved<Vec<String>>,
+}
+
+#[async_trait]
+impl AsModule for SavedThenStuckModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+            seen: Saved::new(Vec::new()),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, _v: Value) -> Result<()> {
+        let mut seen = self.seen.get().clone();
+        seen.push("value".to_string());
+        self.seen.set(seen);
+        self.output(ctx, PORT_OUT, Value::string("set")).await?;
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        Ok(())
     }
 }

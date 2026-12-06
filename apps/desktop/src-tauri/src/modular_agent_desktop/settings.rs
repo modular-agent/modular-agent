@@ -2,12 +2,17 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use modular_agent_core::indexmap::IndexMap;
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
 use modular_agent_core::workspace::{OpenOptions, Settings, SettingsSource, Workspace};
-use modular_agent_core::{CancellationToken, expand_vars, user_config_dir};
+use modular_agent_core::{CancellationToken, DirSavedStore, expand_vars, user_config_dir};
 use parking_lot::Mutex;
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::{collections::HashMap, net::Ipv4Addr, ops::Not, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    net::Ipv4Addr,
+    ops::Not,
+    sync::{Arc, LazyLock},
+};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_modular_agent::ModularAgentExt;
 use tauri_plugin_store::StoreExt;
@@ -142,6 +147,8 @@ fn init_workspace(app: &AppHandle) -> Result<()> {
     };
     let workspace = Workspace::open(&dir, options)
         .with_context(|| format!("Failed to open workspace {}", dir.display()))?;
+    app.ma()
+        .set_saved_store(Arc::new(DirSavedStore::new(workspace.saved_dir())));
     app.manage(Mutex::new(workspace));
     Ok(())
 }

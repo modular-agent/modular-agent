@@ -198,6 +198,42 @@ impl AsModule for MyModule {
 }
 ```
 
+## Saved Values
+
+A field of type `Saved<T>` (`T`: serde, `Clone`) holds a value that core saves and gives
+back to the module when it is made again: after the patch is stopped and started, in the
+copy made again for a persistent instance, and in a workspace after the application
+restarts. The macro finds the field by its type; there is nothing to register.
+
+```rust
+#[modular_agent(title = "Counter", category = CATEGORY, inputs = [PORT_IN], outputs = [PORT_COUNT])]
+struct CounterModule {
+    data: ModuleData,
+    count: Saved<i64>,
+}
+
+// new(): the value the field has when nothing is saved for it
+count: Saved::new(0),
+
+// process()
+let n = self.count.get() + 1;
+self.count.set(n);
+```
+
+- The saved value is in the field before `start()` runs, so the module needs no code for
+  the restored case. Do not reset the field in `start()` or `stop()`.
+- `set()` replaces the value whole, and it is written when the call into the module
+  returns (`start`, `process`, `patch_started`, `stop`, `configs_changed`). Keep it small;
+  a value set from a spawned task is not written until one of those calls returns.
+- Where the value is kept is core's business (patch name, node id, instance, field name):
+  never build a key or a file name for it. A renamed field starts from its initial value,
+  since the field name is part of where the value is kept. Changing `T` so that the old
+  value no longer deserializes makes the module fail to start until the value is cleared
+  (`ModularAgent::clear_saved`, MCP tool `clear_saved`).
+- Modules of a patch without a name and copies of a scoped instance are not saved; there
+  the field behaves like an ordinary one.
+- Not for `Value`, contexts, or resources (clients, sockets, task handles).
+
 ## Output, Back-pressure and Aborted Flows
 
 - `self.output(ctx, port, value).await` puts the value into the queue of each connection

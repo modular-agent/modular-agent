@@ -191,6 +191,12 @@ pub enum Error {
     #[error("Context overflow: {0}")]
     ContextOverflow(String),
 
+    /// A saved value exists but cannot be read back: its file is not JSON,
+    /// or the value does not fit the type of the field any more. `address`
+    /// is the [`SavedAddress`](crate::SavedAddress) of the value, as text.
+    #[error("Saved value at {address} cannot be read: {message}")]
+    SavedUnreadable { address: String, message: String },
+
     /// Operation was cancelled before completion.
     #[error("Cancelled")]
     Cancelled,

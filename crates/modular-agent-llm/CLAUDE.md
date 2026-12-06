@@ -125,6 +125,10 @@ OpenAI Responses API を使用するModule。Chat Completions APIとの違い:
 - セマンティックなストリーミングイベント
 - 推論モデル(GPT-5等)でのパフォーマンス向上
 
+最後の応答 id と、それを発行したプロバイダーは `Saved` フィールド (`last_response`) に持つ。
+パッチを止めて動かしても、ワークスペースではアプリを再起動しても会話が続く。消えるのは
+`reset` ポートとプロバイダーの変更だけ。
+
 ### Ports
 
 | Port | Direction | Purpose |

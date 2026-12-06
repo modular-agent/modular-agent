@@ -59,6 +59,7 @@ mod output;
 mod patch;
 mod registry;
 mod runtime;
+mod saved;
 mod spec;
 mod stream;
 mod value;
@@ -131,6 +132,9 @@ pub use module::{
 pub use output::ModuleOutput;
 pub use patch::{Patch, PatchInfo, validate_patch_name};
 pub use registry::ModuleRegistration;
+pub use saved::{
+    DirSavedStore, InMemorySavedStore, Saved, SavedAddress, SavedInstance, SavedSlot, SavedStore,
+};
 #[cfg(feature = "llm")]
 pub use session::{
     InMemorySessionStore, JsonlSessionStore, SessionEntry, SessionMeta, SessionStore,

@@ -1,9 +1,10 @@
 use im::vector;
 use modular_agent_core::{
     AsModule, Error, Message, MessageEvent, ModularAgent, Module, ModuleContext, ModuleData,
-    ModuleOutput, ModuleSpec, Result, ToolCall, ToolCallFunction, Usage, Value, ValueMap,
+    ModuleOutput, ModuleSpec, Result, Saved, ToolCall, ToolCallFunction, Usage, Value, ValueMap,
     async_trait, modular_agent,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::openai_client;
 use crate::provider::{ModelIdentifier, ProviderKind};
@@ -34,7 +35,11 @@ const DEFAULT_MODEL: &str = "openai/gpt-5-mini";
 /// Responses Module using OpenAI Responses API.
 ///
 /// The Responses API is OpenAI's new API primitive that provides:
-/// - Server-side conversation state via `previous_response_id`
+/// - Server-side conversation state via `previous_response_id`. The module
+///   keeps the id of its last response as a saved value, so the conversation
+///   goes on after the patch is stopped and started and, in a workspace,
+///   after the application restarts. The `reset` port and a change of
+///   provider start a new one
 /// - Built-in tools (web_search, file_search, code_interpreter) - future support
 /// - Semantic streaming events
 /// - Better performance with reasoning models
@@ -95,9 +100,17 @@ const DEFAULT_MODEL: &str = "openai/gpt-5-mini";
 )]
 pub struct ResponsesModule {
     data: ModuleData,
-    last_response_id: Option<String>,
-    /// Provider that issued `last_response_id`.
-    last_response_provider: Option<String>,
+    /// The response the next request continues from.
+    last_response: Saved<Option<LastResponse>>,
+    /// Provider of the request under way.
+    provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct LastResponse {
+    id: String,
+    /// Provider that issued `id`.
+    provider: String,
 }
 
 #[async_trait]
@@ -105,25 +118,15 @@ impl AsModule for ResponsesModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            last_response_id: None,
-            last_response_provider: None,
+            last_response: Saved::new(None),
+            provider: String::new(),
         })
-    }
-
-    async fn start(&mut self) -> Result<()> {
-        self.last_response_id = None;
-        Ok(())
-    }
-
-    async fn stop(&mut self) -> Result<()> {
-        self.last_response_id = None;
-        Ok(())
     }
 
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
         // Handle reset port
         if port == PORT_RESET {
-            self.last_response_id = None;
+            self.last_response.set(None);
             return Ok(());
         }
 
@@ -221,10 +224,22 @@ impl ResponsesModule {
     /// model config moves to another provider the conversation restarts
     /// instead of failing on an unknown `previous_response_id`.
     fn scope_state_to_provider(&mut self, provider_id: &str) {
-        if self.last_response_provider.as_deref() != Some(provider_id) {
-            self.last_response_id = None;
-            self.last_response_provider = Some(provider_id.to_string());
+        if self
+            .last_response
+            .get()
+            .as_ref()
+            .is_some_and(|last| last.provider != provider_id)
+        {
+            self.last_response.set(None);
         }
+        self.provider = provider_id.to_string();
+    }
+
+    fn remember_response(&mut self, id: &str) {
+        self.last_response.set(Some(LastResponse {
+            id: id.to_string(),
+            provider: self.provider.clone(),
+        }));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -284,8 +299,8 @@ impl ResponsesModule {
         });
 
         // Add previous_response_id for conversation continuity
-        if use_conversation_state && let Some(prev_id) = &self.last_response_id {
-            request["previous_response_id"] = serde_json::Value::String(prev_id.clone());
+        if use_conversation_state && let Some(last) = self.last_response.get() {
+            request["previous_response_id"] = serde_json::Value::String(last.id.clone());
         }
 
         // Add tools if configured
@@ -334,7 +349,7 @@ impl ResponsesModule {
         // Store response ID for conversation continuity
         if use_conversation_state && let Some(resp_id) = response.get("id").and_then(|v| v.as_str())
         {
-            self.last_response_id = Some(resp_id.to_string());
+            self.remember_response(resp_id);
         }
 
         // Convert response to message
@@ -606,7 +621,7 @@ impl ResponsesModule {
                     if use_conversation_state
                         && let Some(resp_id) = response.get("id").and_then(|v| v.as_str())
                     {
-                        self.last_response_id = Some(resp_id.to_string());
+                        self.remember_response(resp_id);
                     }
 
                     let out_response = Value::from_serialize(&response)?;
@@ -774,13 +789,57 @@ mod tests {
             let responses = guard.as_module_mut::<ResponsesModule>().unwrap();
 
             responses.scope_state_to_provider("openai");
-            responses.last_response_id = Some("resp_1".to_string());
+            responses.remember_response("resp_1");
             responses.scope_state_to_provider("openai");
-            assert_eq!(responses.last_response_id.as_deref(), Some("resp_1"));
+            assert_eq!(last_response_id(responses).as_deref(), Some("resp_1"));
 
             responses.scope_state_to_provider("lmstudio");
-            assert_eq!(responses.last_response_id, None);
+            assert_eq!(last_response_id(responses), None);
         }
+        ma.quit();
+    }
+
+    fn last_response_id(responses: &ResponsesModule) -> Option<String> {
+        responses
+            .last_response
+            .get()
+            .as_ref()
+            .map(|last| last.id.clone())
+    }
+
+    #[tokio::test]
+    async fn response_state_is_saved_across_stop_and_start() {
+        let ma = ModularAgent::init().unwrap();
+        ma.ready().await.unwrap();
+        let patch_id = ma.new_patch_with_name("responses".to_string()).unwrap();
+        let def = ma.get_module_definition(ResponsesModule::DEF_NAME).unwrap();
+        let responses_id = ma
+            .add_module(patch_id.clone(), def.to_spec())
+            .await
+            .unwrap();
+        let module = ma.get_module(&responses_id).unwrap();
+        let last_id = || async {
+            let mut guard = module.lock().await;
+            last_response_id(guard.as_module_mut::<ResponsesModule>().unwrap())
+        };
+
+        ma.start_patch(&patch_id).await.unwrap();
+        {
+            let mut guard = module.lock().await;
+            let responses = guard.as_module_mut::<ResponsesModule>().unwrap();
+            responses.scope_state_to_provider("openai");
+            responses.remember_response("resp_1");
+        }
+        ma.stop_patch(&patch_id).await.unwrap();
+        ma.start_patch(&patch_id).await.unwrap();
+        assert_eq!(last_id().await.as_deref(), Some("resp_1"));
+
+        // The id comes from the store on every start: without it the
+        // conversation starts over.
+        ma.stop_patch(&patch_id).await.unwrap();
+        ma.clear_saved("responses", None, None).unwrap();
+        ma.start_patch(&patch_id).await.unwrap();
+        assert_eq!(last_id().await, None);
         ma.quit();
     }
 
