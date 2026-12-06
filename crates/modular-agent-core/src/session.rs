@@ -20,13 +20,13 @@
 //! 1. **Only finalized messages reach the store.** Callers must append only
 //!    messages with `streaming == false`; partial streaming emissions and
 //!    their id-based dedup/replacement stay in the caller's memory.
-//! 2. **History mutation is limited to trimming.** Besides appending, the
-//!    only write operation is [`SessionStore::remove_entries`], which
-//!    history-trimming owners use to drop entries that fell out of their
-//!    retention window. There is no update or overwrite. Compaction is
-//!    still recorded as a new entry that changes how the context is
-//!    *built*. A crash can lose at most the single in-flight entry
-//!    (appends flush immediately).
+//! 2. **A persisted log is only ever appended to.** No entry is updated,
+//!    overwritten or removed. Compaction is recorded as a new entry that
+//!    changes how the context is *built*. An owner that bounds its context
+//!    says which entries it no longer reads
+//!    ([`SessionStore::release_entries`]), and only a store that holds the
+//!    log in memory drops them. A crash can lose at most the single
+//!    in-flight entry (appends flush immediately).
 
 #![cfg(feature = "llm")]
 
@@ -173,10 +173,10 @@ impl SessionEntry {
 
 /// Storage for session logs.
 ///
-/// The trait surface is append-plus-trim (invariant 2 of the
-/// [module docs](self)): entries are appended and may later be removed by
-/// id via [`SessionStore::remove_entries`], but never updated or
-/// overwritten in place.
+/// Entries are appended and never updated or overwritten in place
+/// (invariant 2 of the [module docs](self)).
+/// [`SessionStore::release_entries`] is the one way an owner gives entries
+/// up, and whether they then go is up to the store.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
     /// Creates a new session from its header and returns the session id.
@@ -194,13 +194,16 @@ pub trait SessionStore: Send + Sync {
     /// Loads all entries of a session in append order.
     async fn load(&self, session_id: &str) -> Result<Vec<SessionEntry>>;
 
-    /// Removes the entries with the given entry ids from a session.
+    /// Says that the owner no longer reads the entries with the given ids:
+    /// they fell out of its context window, and what it builds the context
+    /// from no longer includes them.
     ///
-    /// Used by history-trimming owners to drop entries that fell out of
-    /// their retention window. Ids that match no entry are ignored, so the
-    /// call is idempotent and a retry after a partial failure needs no
-    /// bookkeeping.
-    async fn remove_entries(&self, session_id: &str, entry_ids: &[String]) -> Result<()>;
+    /// What happens to them is up to the store. One that holds the log in
+    /// memory drops them, which is what bounds its size; one that persists
+    /// the log keeps them, so [`SessionStore::load`] goes on returning the
+    /// whole log. Ids that match no entry are ignored, so the call is
+    /// idempotent and a retry after a partial failure needs no bookkeeping.
+    async fn release_entries(&self, session_id: &str, entry_ids: &[String]) -> Result<()>;
 
     /// Lists the headers of all sessions in the store.
     async fn list(&self) -> Result<Vec<SessionMeta>>;
@@ -257,7 +260,7 @@ impl SessionStore for InMemorySessionStore {
         Ok(entries.clone())
     }
 
-    async fn remove_entries(&self, session_id: &str, entry_ids: &[String]) -> Result<()> {
+    async fn release_entries(&self, session_id: &str, entry_ids: &[String]) -> Result<()> {
         if entry_ids.is_empty() {
             return Ok(());
         }
@@ -285,8 +288,7 @@ impl SessionStore for InMemorySessionStore {
 /// crash-truncated tail without a trailing newline) is discarded and
 /// truncated from the file, so later appends stay line-aligned instead of
 /// fusing onto the fragment; an unparseable complete line is an error.
-/// Removing entries rewrites the file (header plus the retained lines)
-/// through a temp file in the same directory, replaced with a rename.
+/// Nothing else is ever taken out of the file: released entries stay in it.
 #[derive(Debug, Clone)]
 pub struct JsonlSessionStore {
     dir: PathBuf,
@@ -415,58 +417,7 @@ impl SessionStore for JsonlSessionStore {
         Ok(entries)
     }
 
-    async fn remove_entries(&self, session_id: &str, entry_ids: &[String]) -> Result<()> {
-        if entry_ids.is_empty() {
-            return Ok(());
-        }
-        let path = self.session_path(session_id);
-        let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                session_not_found(session_id)
-            } else {
-                Error::IoError(format!("Failed to read session file: {e}"))
-            }
-        })?;
-        // Same crash-truncated-tail handling as load(): the fragment holds
-        // no complete entry, so dropping it here is the same repair.
-        let complete_len = if content.ends_with('\n') {
-            content.len()
-        } else {
-            content.rfind('\n').map(|i| i + 1).unwrap_or(0)
-        };
-        let mut lines = content[..complete_len].lines();
-        let Some(header) = lines.next() else {
-            return Err(Error::JsonParseError(format!(
-                "Session file for {session_id} is empty (missing header line)"
-            )));
-        };
-        serde_json::from_str::<SessionMeta>(header).map_err(|e| {
-            Error::JsonParseError(format!("Invalid session header for {session_id}: {e}"))
-        })?;
-        let mut out = String::with_capacity(complete_len);
-        out.push_str(header);
-        out.push('\n');
-        for (i, line) in lines.enumerate() {
-            let entry = serde_json::from_str::<SessionEntry>(line).map_err(|e| {
-                Error::JsonParseError(format!(
-                    "Invalid entry at line {} of session {session_id}: {e}",
-                    i + 2
-                ))
-            })?;
-            if !entry_ids.iter().any(|id| id == entry.id()) {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-        // The temp file lives in the session directory so the rename never
-        // crosses volumes; rename replaces an existing file on Windows too.
-        let tmp = self.dir.join(format!("{session_id}.jsonl.tmp"));
-        tokio::fs::write(&tmp, out)
-            .await
-            .map_err(|e| Error::IoError(format!("Failed to write session file: {e}")))?;
-        tokio::fs::rename(&tmp, &path)
-            .await
-            .map_err(|e| Error::IoError(format!("Failed to replace session file: {e}")))?;
+    async fn release_entries(&self, _session_id: &str, _entry_ids: &[String]) -> Result<()> {
         Ok(())
     }
 
@@ -542,8 +493,8 @@ impl SessionStore for JsonlSessionStore {
 /// followed by all Message entries positioned *after* that Compaction entry.
 ///
 /// Entries before the cut are dropped from the returned context only;
-/// whether they stay in the store is the owner's call (history-trimming
-/// owners remove them via [`SessionStore::remove_entries`]).
+/// whether they stay in the store is the store's call
+/// ([`SessionStore::release_entries`]).
 pub fn build_context(entries: &[SessionEntry]) -> Vec<Message> {
     build_context_with_ids(entries)
         .into_iter()
@@ -642,7 +593,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_in_memory_remove_entries_ignores_unknown_ids() {
+    async fn test_in_memory_release_entries_drops_them_and_ignores_unknown_ids() {
         let store = InMemorySessionStore::new();
         let id = store.create(SessionMeta::new()).await.unwrap();
         let e1 = message_entry("e1", "a");
@@ -653,22 +604,22 @@ mod tests {
         }
 
         store
-            .remove_entries(&id, &["e1".to_string(), "unknown".to_string()])
+            .release_entries(&id, &["e1".to_string(), "unknown".to_string()])
             .await
             .unwrap();
         assert_eq!(store.load(&id).await.unwrap(), vec![e2.clone(), e3.clone()]);
 
-        // Removing the same ids again is a no-op, as is an empty id list.
+        // Releasing the same ids again is a no-op, as is an empty id list.
         store
-            .remove_entries(&id, &["e1".to_string()])
+            .release_entries(&id, &["e1".to_string()])
             .await
             .unwrap();
-        store.remove_entries(&id, &[]).await.unwrap();
+        store.release_entries(&id, &[]).await.unwrap();
         assert_eq!(store.load(&id).await.unwrap(), vec![e2, e3]);
 
         assert!(
             store
-                .remove_entries("missing", &["e1".to_string()])
+                .release_entries("missing", &["e1".to_string()])
                 .await
                 .is_err()
         );
@@ -710,40 +661,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_jsonl_remove_entries_rewrites_file_and_keeps_header() {
+    async fn test_jsonl_release_entries_leaves_the_file_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let store = JsonlSessionStore::new(dir.path());
-        let meta = SessionMeta::new();
-        let id = store.create(meta.clone()).await.unwrap();
+        let id = store.create(SessionMeta::new()).await.unwrap();
         let e1 = message_entry("e1", "a");
         let e2 = message_entry("e2", "b");
         let e3 = message_entry("e3", "c");
         for e in [&e1, &e2, &e3] {
             store.append(&id, e.clone()).await.unwrap();
         }
+        let path = dir.path().join(format!("{id}.jsonl"));
+        let before = std::fs::read(&path).unwrap();
 
         store
-            .remove_entries(&id, &["e2".to_string(), "unknown".to_string()])
+            .release_entries(&id, &["e2".to_string(), "unknown".to_string()])
             .await
             .unwrap();
 
-        // A brand-new store over the same directory sees the trimmed log
-        // with the header intact.
-        let reopened = JsonlSessionStore::new(dir.path());
-        assert_eq!(
-            reopened.load(&id).await.unwrap(),
-            vec![e1.clone(), e3.clone()]
-        );
-        assert_eq!(reopened.list().await.unwrap(), vec![meta]);
-
-        // The removed line is gone from the file, no temp file remains, and
-        // later appends extend the rewritten log normally.
-        let content = std::fs::read_to_string(dir.path().join(format!("{id}.jsonl"))).unwrap();
-        assert!(!content.contains("\"e2\""));
-        assert!(!dir.path().join(format!("{id}.jsonl.tmp")).exists());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         let e4 = message_entry("e4", "d");
         store.append(&id, e4.clone()).await.unwrap();
-        assert_eq!(store.load(&id).await.unwrap(), vec![e1, e3, e4]);
+        assert_eq!(store.load(&id).await.unwrap(), vec![e1, e2, e3, e4]);
     }
 
     #[tokio::test]
