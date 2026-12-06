@@ -1,6 +1,6 @@
 extern crate modular_agent_core as ma;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ma::test_utils::{self, ProbeReceiver, probe_receiver, recv_probe_with_timeout};
 use ma::{ConnectionSpec, ModularAgent, ModuleConfigs, ModuleContext, Value};
@@ -125,11 +125,10 @@ async fn test_interval_timer_ticks_and_stops() {
 #[tokio::test]
 async fn test_on_start_emits_unit_once() {
     let ma = test_utils::setup_modular_agent().await;
+    // No delay, and the probe is started after On Start: the unit reaches it
+    // all the same.
     let (_patch_id, _module_id, probe) =
-        setup_module_with_probe(&ma, ON_START_DEF, "unit", |cfg| {
-            cfg.set("delay".into(), Value::integer(50));
-        })
-        .await;
+        setup_module_with_probe(&ma, ON_START_DEF, "unit", |_| {}).await;
 
     let (_ctx, value) = recv_probe_with_timeout(&probe, TIMER_TIMEOUT)
         .await
@@ -142,6 +141,47 @@ async fn test_on_start_emits_unit_once() {
             .await
             .is_err()
     );
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_on_start_waits_for_delay() {
+    let ma = test_utils::setup_modular_agent().await;
+    let delay = Duration::from_millis(300);
+    let before_start = Instant::now();
+    let (_patch_id, _module_id, probe) =
+        setup_module_with_probe(&ma, ON_START_DEF, "unit", |cfg| {
+            cfg.set("delay".into(), Value::integer(delay.as_millis() as i64));
+        })
+        .await;
+
+    let (_ctx, value) = recv_probe_with_timeout(&probe, TIMER_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(value, Value::unit());
+    assert!(before_start.elapsed() >= delay);
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_on_start_emits_again_when_started_by_itself() {
+    let ma = test_utils::setup_modular_agent().await;
+    let (_patch_id, module_id, probe) =
+        setup_module_with_probe(&ma, ON_START_DEF, "unit", |_| {}).await;
+    recv_probe_with_timeout(&probe, TIMER_TIMEOUT)
+        .await
+        .unwrap();
+
+    // The patch keeps running; only On Start is restarted
+    ma.stop_module(&module_id).await.unwrap();
+    ma.start_module(&module_id).await.unwrap();
+
+    let (_ctx, value) = recv_probe_with_timeout(&probe, TIMER_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(value, Value::unit());
 
     ma.quit();
 }
