@@ -347,11 +347,31 @@ fn openai_effort_levels(minimal_param: &str) -> Vec<(ThinkingLevel, Option<Strin
     ]
 }
 
+fn openai_gpt6_effort_levels(supports_none: bool) -> Vec<(ThinkingLevel, Option<String>)> {
+    let mut levels = openai_effort_levels("none");
+    if !supports_none {
+        levels.retain(|(level, _)| *level != ThinkingLevel::Minimal);
+    }
+    levels.extend([
+        (ThinkingLevel::XHigh, Some("xhigh".into())),
+        (ThinkingLevel::Max, Some("max".into())),
+    ]);
+    levels
+}
+
 // Data sources:
+// - GPT-6 Luna / GPT-6.1 Terra / GPT-6.2 Astra and Sol:
+//   https://developers.openai.com/api/docs/models/gpt-6-luna
+//   https://developers.openai.com/api/docs/models/gpt-6.1-terra
+//   https://developers.openai.com/api/docs/models/gpt-6.2-astra
+//   https://developers.openai.com/api/docs/models/gpt-6.2-sol
+//   Checked 2026-12-06. Standard short-context pricing; Terra/Astra/Sol
+//   cache writes use 30-minute retention. Long-context and
+//   service-tier multipliers are not represented by this static registry.
 // - Current Claude models: claude-api skill catalog (cached 2026-06-04;
 //   effort levels re-checked 2026-11-14).
 // - Legacy Claude entries (claude-sonnet-4-5, claude-opus-4-5) and ALL
-//   OpenAI entries: author knowledge as of 2026-01. These are reasonable
+//   older OpenAI entries: author knowledge as of 2026-01. These are reasonable
 //   defaults meant to be corrected via models.json if they drift.
 // Prefixes must be unique within a provider; longest prefix wins, so e.g.
 // `gpt-5-mini` shadows `gpt-5` for `gpt-5-mini-*` names. `gpt-5` also
@@ -426,6 +446,58 @@ static BUILTIN_MODELS: LazyLock<Vec<BuiltinModel>> = LazyLock::new(|| {
             claude_cost(5.0, 25.0),
         ),
         // OpenAI
+        builtin(
+            OpenAI,
+            "gpt-6.2-astra",
+            1_050_000,
+            128_000,
+            openai_gpt6_effort_levels(false),
+            ModelCostRates {
+                input: 8.0,
+                output: 40.0,
+                cache_read: Some(0.4),
+                cache_write: Some(10.0),
+            },
+        ),
+        builtin(
+            OpenAI,
+            "gpt-6.2-sol",
+            1_050_000,
+            128_000,
+            openai_gpt6_effort_levels(false),
+            ModelCostRates {
+                input: 2.0,
+                output: 10.0,
+                cache_read: Some(0.1),
+                cache_write: Some(2.5),
+            },
+        ),
+        builtin(
+            OpenAI,
+            "gpt-6-luna",
+            1_050_000,
+            128_000,
+            openai_gpt6_effort_levels(true),
+            ModelCostRates {
+                input: 0.1,
+                output: 0.5,
+                cache_read: Some(0.01),
+                cache_write: Some(0.125),
+            },
+        ),
+        builtin(
+            OpenAI,
+            "gpt-6.1-terra",
+            1_050_000,
+            128_000,
+            openai_gpt6_effort_levels(true),
+            ModelCostRates {
+                input: 1.0,
+                output: 5.0,
+                cache_read: Some(0.05),
+                cache_write: Some(1.25),
+            },
+        ),
         builtin(
             OpenAI,
             "gpt-5.1",
@@ -607,6 +679,46 @@ mod tests {
     }
 
     // -- prefix matching over the built-in table --
+
+    #[test]
+    fn current_openai_models_have_full_capabilities() {
+        for (name, input, output, cache_read, cache_write, supports_none) in [
+            ("gpt-6-luna", 0.1, 0.5, 0.01, 0.125, true),
+            ("gpt-6.1-terra", 1.0, 5.0, 0.05, 1.25, true),
+            ("gpt-6.2-astra", 8.0, 40.0, 0.4, 10.0, false),
+            ("gpt-6.2-sol", 2.0, 10.0, 0.1, 2.5, false),
+        ] {
+            let caps = lookup_capabilities(&id(ProviderKind::OpenAI, name));
+            assert_eq!(caps.context_window, 1_050_000);
+            assert_eq!(caps.max_tokens, 128_000);
+            assert!(caps.image_input);
+            assert!(caps.reasoning);
+            assert_eq!(
+                caps.cost,
+                Some(ModelCostRates {
+                    input,
+                    output,
+                    cache_read: Some(cache_read),
+                    cache_write: Some(cache_write),
+                })
+            );
+            let mut expected = vec![
+                (ThinkingLevel::Low, Some("low".into())),
+                (ThinkingLevel::Medium, Some("medium".into())),
+                (ThinkingLevel::High, Some("high".into())),
+                (ThinkingLevel::XHigh, Some("xhigh".into())),
+                (ThinkingLevel::Max, Some("max".into())),
+            ];
+            if supports_none {
+                expected.insert(0, (ThinkingLevel::Minimal, Some("none".into())));
+            }
+            assert_eq!(caps.thinking_levels, expected);
+            assert_eq!(
+                clamp_thinking_level(Some(ThinkingLevel::Minimal), &caps.thinking_levels),
+                Some(expected[0].clone()),
+            );
+        }
+    }
 
     #[test]
     fn prefix_match_exact() {

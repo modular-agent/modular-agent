@@ -6,10 +6,39 @@ LLM integration library providing chat, completion, embeddings, and responses mo
 
 - **ChatModule** - Multi-provider chat with streaming and tool support (OpenAI/Claude)
 - **ResponsesModule** - OpenAI Responses API with server-side conversation state
-- **CompletionModule** - Text completion (OpenAI)
+- **CompletionModule** - Legacy text completion (explicit model required)
 - **EmbeddingsModule** - Vector embeddings (OpenAI)
 - **Message Modules** - Message accumulation and formatting utilities
 - **Doc Modules** - Text processing (NFKC normalization, chunking)
+
+## Default models
+
+| Module | Default model |
+| --- | --- |
+| Chat | `openai/gpt-6-luna` |
+| Responses | `openai/gpt-6.1-terra` |
+| Embeddings | `openai/text-embedding-3-small` |
+| Completion | Empty; set a model explicitly |
+
+Saved patches keep their explicit model settings. These defaults apply to new nodes.
+
+The built-in capability table also includes `openai/gpt-6.2-astra` and
+`openai/gpt-6.2-sol`, with model limits, pricing, and thinking levels from `low`
+through `max`. They reject `none` reasoning; `thinking_level: "minimal"` is
+clamped to `low`. Use Responses for tool calling with these models.
+
+On the official OpenAI endpoint, Luna's Chat tool calls require
+`reasoning_effort: "none"`. When tools are present, Chat supplies this value if
+unspecified; a conflicting explicit effort produces a configuration error.
+Use `thinking_level: "minimal"` (maps to `none`) or Responses for tools with
+reasoning. This adjustment does not apply to local or other compatible endpoints,
+including an overridden `openai` base URL.
+
+Completion retains the legacy `/completions` API for compatible servers such as
+LM Studio. Configure a provider in `models.json` and select its model explicitly
+(e.g. `lmstudio/gemma-4-26b-a4b-it-qat`). The server must support `/completions`;
+Chat support alone is insufficient. An empty model is a configuration error.
+For current OpenAI models, use Chat or Responses instead.
 
 ## Installation
 
@@ -22,7 +51,7 @@ modular-agent-llm = "0.35"
 
 Use `provider/model-name` format to select the provider:
 
-- `openai/gpt-5-mini` - OpenAI
+- `openai/gpt-6.1-terra` - OpenAI
 - `claude/claude-sonnet-4-5-20250514` - Claude (Anthropic)
 - `lmstudio/qwen3-30b-a3b` - a provider defined in `models.json`
 
@@ -169,9 +198,9 @@ The ResponsesModule uses OpenAI's new Responses API, which provides:
 
 | Config | Default | Description |
 | ------ | ------- | ----------- |
-| model | openai/gpt-5-mini | Model name |
+| model | openai/gpt-6.1-terra | Model name |
 | stream | false | Enable streaming |
-| use_conversation_state | true | Use server-side conversation state |
+| use_conversation_state | false | Use server-side conversation state |
 | tools | - | Tool patterns (regex, newline-separated) |
 | options | - | Additional request options (JSON) |
 

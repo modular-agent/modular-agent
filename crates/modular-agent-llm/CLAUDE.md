@@ -34,7 +34,7 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | ----- | -------- | ------- |
 | ChatModule | LLM | Chat with streaming, tools (OpenAI/Claude) |
 | ResponsesModule | LLM | OpenAI Responses API with conversation state |
-| CompletionModule | LLM | Text completion (OpenAI) |
+| CompletionModule | LLM | Legacy text completion (explicit model required) |
 | EmbeddingsModule | LLM | Vector embeddings (OpenAI) |
 | NFKCModule | LLM/Doc | Unicode normalization |
 | SplitTextModule | LLM/Doc | Character-based chunking |
@@ -45,6 +45,18 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | PreambleModule | LLM/Message | Add preamble once |
 | MessagesModule | LLM/Message | Message history in a session, in memory or as JSONL session files (`session_dir`); `session_id` can switch sessions while running, and replies return to the session of their flow; emits a prompt-ready window on user/tool arrivals, bounded by `max_context_tokens`/`max_messages`/`max_message_tokens`; `summarize_model` folds history that left the window into a rolling LLM summary; history outside the window is dropped from an in-memory session and kept in a session file, which is only ever appended to |
 | MessagesForPromptModule | LLM/Message | Trim a session-less message stream to a max_tokens/max_size budget |
+
+## Default models
+
+Chat defaults to `openai/gpt-6-luna`, Responses to `openai/gpt-6.1-terra`, and
+Embeddings to `openai/text-embedding-3-small`. Completion has no default and
+requires an explicit model for a server supporting legacy `/completions`.
+Saved patches retain their explicit models.
+
+Chat supplies `reasoning_effort: "none"` for Luna tool requests only at the
+official OpenAI base URL, after merging options and applying thinking config.
+An explicit incompatible effort is an error. Never apply this service-specific
+rule to LM Studio or other compatible endpoints, even under the `openai` ID.
 
 ## models.json (connection settings)
 
@@ -142,9 +154,9 @@ OpenAI Responses API を使用するModule。Chat Completions APIとの違い:
 
 | Config | Type | Default | Description |
 | ------ | ---- | ------- | ----------- |
-| model | string | openai/gpt-5-mini | Model name |
+| model | string | openai/gpt-6.1-terra | Model name |
 | stream | boolean | false | Enable streaming |
-| use_conversation_state | boolean | true | Use server-side conversation state |
+| use_conversation_state | boolean | false | Use server-side conversation state |
 | tools | text | - | Tool patterns (regex, newline-separated) |
 | options | object | - | Additional request options (JSON) |
 | max_tokens | integer | 0 | Max output tokens (0: API default). Maps to `max_output_tokens` |
@@ -170,7 +182,7 @@ All LLM modules use a `provider/model-name` prefix to route to the correct provi
 
 | Prefix | Provider | Example |
 | ------ | -------- | ------- |
-| `openai/` | OpenAI | `openai/gpt-5-mini` |
+| `openai/` | OpenAI | `openai/gpt-6.1-terra` |
 | `claude/` | Claude (Anthropic) | `claude/claude-sonnet-4-5-20250514` |
 | `<id>/` | Custom provider from `models.json` | `lmstudio/qwen3-30b-a3b` |
 

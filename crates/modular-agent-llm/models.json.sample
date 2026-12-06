@@ -8,7 +8,7 @@
 // - "${VAR}" in apiKey is replaced from the environment; nothing else reads
 //   environment variables. Without apiKey, requests are unauthenticated.
 // - A module's model config names "<provider id>/<model id>", e.g.
-//   "openai/gpt-5-mini" or "lmstudio/qwen3-30b-a3b".
+//   "openai/gpt-6.1-terra" or "lmstudio/qwen3-30b-a3b".
 // - Field reference: crates/modular-agent-llm/README.md, section models.json.
 {
   "providers": {
@@ -16,7 +16,7 @@
     // "openai": {
     //   "apiKey": "${OPENAI_API_KEY}",
     //   // "baseUrl": "https://api.openai.com/v1",
-    //   // "models": [{ "id": "gpt-5", "cost": { "input": 1.25, "output": 10 } }],
+    //   // "models": [{ "id": "gpt-6-luna", "cost": { "input": 0.1, "output": 0.5 } }],
     // },
 
     // Claude (Anthropic). Built in: only the API key is needed.
