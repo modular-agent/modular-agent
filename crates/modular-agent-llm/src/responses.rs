@@ -326,17 +326,35 @@ impl ResponsesModule {
 
         let id = uuid::Uuid::new_v4().to_string();
         if use_stream {
-            self.process_streaming(ctx, &client, &request, &id, use_conversation_state, retry)
-                .await
+            self.process_streaming(
+                ctx,
+                model_id,
+                &client,
+                &request,
+                &id,
+                use_conversation_state,
+                retry,
+            )
+            .await
         } else {
-            self.process_non_streaming(ctx, &client, &request, &id, use_conversation_state, retry)
-                .await
+            self.process_non_streaming(
+                ctx,
+                model_id,
+                &client,
+                &request,
+                &id,
+                use_conversation_state,
+                retry,
+            )
+            .await
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn process_non_streaming(
         &mut self,
         ctx: ModuleContext,
+        model_id: &ModelIdentifier,
         client: &openai_client::OpenAIClient,
         request: &serde_json::Value,
         id: &str,
@@ -346,7 +364,7 @@ impl ResponsesModule {
         let url = client.responses_url();
         let response: serde_json::Value = crate::chat::request_or_cancelled(
             ctx.cancel_token(),
-            retry.run(|| client.post_json(&url, request)),
+            retry.run(model_id, || client.post_json(&url, request)),
         )
         .await?;
 
@@ -390,9 +408,11 @@ impl ResponsesModule {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn process_streaming(
         &mut self,
         ctx: ModuleContext,
+        model_id: &ModelIdentifier,
         client: &openai_client::OpenAIClient,
         request: &serde_json::Value,
         id: &str,
@@ -405,7 +425,7 @@ impl ResponsesModule {
         // after this point must propagate instead of being retried.
         let stream = crate::chat::request_or_cancelled(
             ctx.cancel_token(),
-            retry.run(|| client.post_stream(&url, request)),
+            retry.run(model_id, || client.post_stream(&url, request)),
         )
         .await?;
 

@@ -324,7 +324,7 @@ All `{@html}` rendering must go through `src/lib/sanitize.ts`:
 `logging.rs` installs a `tracing` subscriber that writes to stdout, to a log file and to the in-app log viewer. The backend's own code uses the `tracing` macros; the libraries' `log` records reach the subscriber through `tracing-log`.
 
 - **Install**: `logging::plugin()` is the first plugin registered in `lib.rs`. It is a plugin only so that the subscriber is in place before the other plugins are set up; it needs the app handle for the log directory and the webview. What fails before that (the instance claim, choosing the workspace) is printed to stderr.
-- **Filter**: `RUST_LOG`, else the default: info from everything, debug from the app's own crate in debug builds, debug for `modular_agent::patch`, errors only from tao's event loop runner, and core's execution trace (`modular_agent::trace`, see core's CLAUDE.md) off. `RUST_LOG=info,modular_agent::trace=debug` turns the trace on, values included.
+- **Filter**: `RUST_LOG`, else the default: info from everything, debug from the app's own crate in debug builds, debug for `modular_agent::patch`, errors only from tao's event loop runner, and only the errors of core's execution trace (`modular_agent::trace`, see core's CLAUDE.md), which say where they happened: a module's failed `process()` or `start()` is in the log through them and nowhere else. `RUST_LOG=info,modular_agent::trace=debug` turns the whole trace on, values included.
 - **Outputs**: three fmt layers. A span is written as a `close` line when it ends, and the lines written inside a span carry its fields.
   - stdout.
   - Log file: `<app name>.<date>.log` in the platform's log directory (`appLogDir()`), one a day, the last 7 kept.

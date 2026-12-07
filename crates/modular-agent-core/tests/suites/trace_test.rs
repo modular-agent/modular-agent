@@ -1,9 +1,12 @@
 extern crate modular_agent_core as ma;
 
+use ma::im::vector;
+use ma::llm::{ToolCall, ToolCallFunction};
 use ma::test_utils::{TraceCapture, TraceEntry};
 use ma::tool::get_tool;
 use ma::{ModularAgent, ModuleContext, Value};
 use tokio_util::sync::CancellationToken;
+use tracing::Level;
 
 use crate::common::modules::{AddModule, CONFIG_ADD, PORT_IN, PORT_OUT};
 use crate::common::net::{Net, instance_count, until};
@@ -196,6 +199,51 @@ async fn a_released_call_instance_leaves_its_values_and_errors() {
             .contains("expected an integer")
     );
     assert!(capture.find("tool failed", |_| true).is_some());
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn a_failure_names_its_place_without_its_span() {
+    let name = "trace_test_without_spans";
+    let (capture, _guard) = TraceCapture::install_with_max_level(Level::WARN);
+    let ma = setup().await;
+    let net = Net::new(&ma);
+    let add = adding_tool(&net, name).await;
+
+    let call = ToolCall {
+        function: ToolCallFunction {
+            name: name.to_string(),
+            parameters: "x".into(),
+            id: Some("call_1".to_string()),
+            parse_error: None,
+        },
+    };
+    let ctx = ModuleContext::new();
+    let results = ma::tool::call_tools(&ctx, &vector![call], 1).await.unwrap();
+    assert_eq!(results[0].is_error, Some(true));
+    until("the instance is released", || instance_count(&net) == 0).await;
+
+    assert!(capture.entries("module.process").is_empty());
+    assert!(capture.entries("tool.call").is_empty());
+
+    let failed = &capture.entries("process failed")[0];
+    assert_eq!(failed.field("patch"), Some(net.patch_id.as_str()));
+    assert_eq!(
+        failed.field("node"),
+        Some(node_id(&ma, &add).await.as_str())
+    );
+    assert!(failed.field("instance").unwrap().starts_with("scoped:"));
+    // The copy the instance ran, which is gone by now.
+    assert!(failed.field("module").is_some_and(|id| id != add));
+    assert_eq!(failed.field("def"), Some(AddModule::DEF_NAME));
+    assert!(failed.field("flow").is_some());
+
+    let failed = &capture.entries("tool failed")[0];
+    assert_eq!(failed.field("tool"), Some(name));
+    assert_eq!(failed.field("call_id"), Some("call_1"));
+    assert_eq!(failed.field("flow"), Some(ctx.id().to_string().as_str()));
 
     net.stop().await;
     ma.quit();

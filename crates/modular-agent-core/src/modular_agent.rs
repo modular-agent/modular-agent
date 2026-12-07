@@ -1747,7 +1747,6 @@ impl ModularAgent {
                     },
                 };
                 if let Err(e) = started {
-                    log::error!("Failed to start module {}: {}", module_id_clone, e);
                     tracing::error!(
                         target: TARGET,
                         patch = at.patch,
@@ -1833,14 +1832,24 @@ impl ModularAgent {
                         continue;
                     }
                     ma.emit_module_input(module_id_clone.clone(), port.clone());
-                    let span = process_span(&at, &module_id_clone, &def_name, ctx.id(), &port);
+                    let flow = ctx.id();
+                    let span = process_span(&at, &module_id_clone, &def_name, flow, &port);
                     let fut = async {
                         tracing::debug!(target: TARGET, value = %ValuePreview(&value), "in");
-                        let r = module_clone.lock().await.process(ctx, port, value).await;
-                        if let Err(e) = &r {
-                            tracing::error!(target: TARGET, error = %e, "process failed");
+                        if let Err(e) = module_clone.lock().await.process(ctx, port, value).await {
+                            tracing::error!(
+                                target: TARGET,
+                                patch = at.patch,
+                                patch_name = at.patch_name,
+                                node = at.node,
+                                instance = at.instance,
+                                module = module_id_clone,
+                                def = def_name,
+                                flow,
+                                error = %e,
+                                "process failed"
+                            );
                         }
-                        r
                     }
                     .instrument(span);
                     tokio::select! {
@@ -1860,9 +1869,7 @@ impl ModularAgent {
                                 token = fresh;
                             }
                         }
-                        r = fut => r.unwrap_or_else(|e| {
-                            log::error!("Process Error {}: {}", module_id_clone, e);
-                        }),
+                        _ = fut => {}
                     }
                 }
             };

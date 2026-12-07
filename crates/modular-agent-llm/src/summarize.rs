@@ -55,7 +55,7 @@ pub(crate) async fn summarize(
             let url = client.chat_completions_url();
             let res: openai_client::ChatCompletionResponse = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(|| client.post_json(&url, &request)),
+                retry.run(model_id, || client.post_json(&url, &request)),
             )
             .await?;
             let choice = res.choices.first().ok_or_else(|| {
@@ -93,7 +93,7 @@ pub(crate) async fn summarize(
             };
             let response = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(|| client.create_message(&request)),
+                retry.run(model_id, || client.create_message(&request)),
             )
             .await?;
             claude_client::message_from_claude_response(&response)

@@ -214,8 +214,9 @@ impl CompletionModule {
         }
 
         let url = client.completions_url();
-        let res: openai_client::CompletionResponse =
-            retry.run(|| client.post_json(&url, &request)).await?;
+        let res: openai_client::CompletionResponse = retry
+            .run(model_id, || client.post_json(&url, &request))
+            .await?;
 
         let message = Message::assistant(res.choices[0].text.clone());
         self.output(ctx.clone(), PORT_MESSAGE.to_string(), message.into())

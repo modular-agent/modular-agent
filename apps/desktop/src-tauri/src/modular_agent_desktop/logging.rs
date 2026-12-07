@@ -28,9 +28,9 @@ const MAX_LOG_FILES: usize = 7;
 
 /// Without `RUST_LOG`: info from everything, and
 /// - Log node records (`modular_agent::patch`), debug level included;
-/// - the execution trace (`modular_agent::trace`) off: its errors are
-///   already shown on the nodes, and the rest is for when a run is being
-///   looked into (`RUST_LOG=info,modular_agent::trace=debug`);
+/// - only the errors of the execution trace (`modular_agent::trace`), which
+///   say where they happened; the rest is for when a run is being looked
+///   into (`RUST_LOG=info,modular_agent::trace=debug`);
 /// - only errors from tao's event loop runner, which warns
 ///   "RedrawEventsCleared emitted without explicit MainEventsCleared" on
 ///   Windows for no reason: https://github.com/tauri-apps/tao/issues/872
@@ -42,7 +42,7 @@ fn default_filter() -> String {
     };
     format!(
         "info,modular_agent_desktop_lib={own},modular_agent::patch=debug,\
-         modular_agent::trace=off,\
+         modular_agent::trace=error,\
          tao::platform_impl::platform::event_loop::runner=error"
     )
 }
@@ -344,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_filter_leaves_out_the_execution_trace() {
+    fn the_default_filter_keeps_only_the_errors_of_the_execution_trace() {
         let webview = Output::default();
         let subscriber = subscriber(
             EnvFilter::new(default_filter()),
@@ -355,7 +355,10 @@ mod tests {
         );
         tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!(target: "modular_agent::trace", "module.process");
-            span.in_scope(|| tracing::error!(target: "modular_agent::trace", "process failed"));
+            span.in_scope(|| {
+                tracing::warn!(target: "modular_agent::trace", "retrying");
+                tracing::error!(target: "modular_agent::trace", node = "n1", "process failed");
+            });
             drop(span);
             tracing::debug!(target: "modular_agent::patch", "from a Log node");
             tracing::debug!(target: "modular_agent_core::patch", "loading");
@@ -368,7 +371,9 @@ mod tests {
 
         assert_eq!(
             webview.text(),
-            "modular_agent::patch: from a Log node\nmodular_agent_core::patch: loaded\n"
+            "modular_agent::trace: process failed node=\"n1\"\n\
+             modular_agent::patch: from a Log node\n\
+             modular_agent_core::patch: loaded\n"
         );
     }
 }

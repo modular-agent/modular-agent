@@ -399,7 +399,7 @@ impl ChatModule {
             // after this point must propagate instead of being retried.
             let stream = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(|| client.post_stream(&url, &request)),
+                retry.run(model_id, || client.post_stream(&url, &request)),
             )
             .await?;
 
@@ -419,7 +419,7 @@ impl ChatModule {
             let url = client.chat_completions_url();
             let res: openai_client::ChatCompletionResponse = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(|| client.post_json(&url, &request)),
+                retry.run(model_id, || client.post_json(&url, &request)),
             )
             .await?;
 
@@ -821,7 +821,7 @@ impl ChatModule {
             // after this point must propagate instead of being retried.
             let stream = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(|| client.create_message_stream(&request)),
+                retry.run(model_id, || client.create_message_stream(&request)),
             )
             .await?;
 
@@ -839,7 +839,7 @@ impl ChatModule {
         } else {
             let response = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(|| client.create_message(&request)),
+                retry.run(model_id, || client.create_message(&request)),
             )
             .await?;
 
@@ -1518,13 +1518,36 @@ mod tests {
             "{retries:?}"
         );
         // From the span the retry happened in.
-        let (_, model_name) = model.split_once('/').unwrap();
-        assert_eq!(retries[0].field("model"), Some(model_name));
+        assert_eq!(retries[0].field("stream"), Some("false"));
 
         // Both attempts are one request, which ends with the second's response.
         let spans = capture.entries("llm.request");
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].field("stop_reason"), Some("stop"));
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn a_retry_names_its_model_without_its_request_span() {
+        let (capture, _guard) = TraceCapture::install_with_max_level(tracing::Level::WARN);
+        let (url, _requests) =
+            crate::test_support::spawn_mock_openai(vec![Err(()), Ok("hello")]).await;
+        let model = crate::test_support::mock_openai_model(&url);
+
+        chat_once(vec![
+            (CONFIG_MODEL, Value::string(model.clone())),
+            (CONFIG_MAX_RETRIES, Value::integer(1)),
+            (CONFIG_RETRY_BASE_DELAY_MS, Value::integer(1)),
+        ])
+        .await
+        .unwrap();
+
+        assert!(capture.entries("llm.request").is_empty());
+        let retries = capture.entries("retrying");
+        assert_eq!(retries.len(), 1);
+        let (provider, model_name) = model.split_once('/').unwrap();
+        assert_eq!(retries[0].field("provider"), Some(provider));
+        assert_eq!(retries[0].field("model"), Some(model_name));
     }
 
     fn streaming_seed_message(id: &str) -> Message {

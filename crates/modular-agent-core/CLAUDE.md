@@ -308,17 +308,23 @@ formatted.
 | event `in` — the value, inside that span | DEBUG | `value` |
 | event `out` — a value leaving a port | DEBUG | `patch`, `patch_name`, `node`, `instance`, `module`, `flow`, `port`, `value` |
 | event `dropped` — a value a connection's policy discarded | DEBUG | `module`, `port`, `to_module`, `to_port`, `dropped` (`new` / `old`) |
-| event `process failed` / `start failed` | ERROR | `error` (and the module's place, for a start) |
+| event `process failed` / `start failed` | ERROR | `patch`, `patch_name`, `node`, `instance`, `module`, `def`, `error`, and `flow` for a process |
 | span `tool.call` — `call_tool`, whatever the tool | INFO | `tool`, `call_id`, `flow`, `call_instance` |
-| events `args` / `result` / `tool failed` / `cancelled`, inside that span | DEBUG / DEBUG / ERROR / DEBUG | `value` / `value` / `error` / — |
+| events `args` / `result` / `cancelled`, inside that span | DEBUG | `value` / `value` / — |
+| event `tool failed`, inside that span | ERROR | `tool`, `call_id`, `flow`, `error` |
 | events `instance created` / `instance released` | INFO | `patch`, `instance` |
 | span `llm.request` (llm crate) — one request, to the end of its response | INFO | `provider`, `model`, `stream`, `stop_reason`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` |
-| event `retrying`, inside that span | WARN | `attempt`, `error` |
+| event `retrying`, inside that span | WARN | `provider`, `model`, `attempt`, `error` |
 
 - **Place**: `node` is the node id and `module` the runtime id. A copy made for an
   instance is gone once the instance is released, so every record carries what still
   means something afterwards: patch, node and `instance` (`scoped:<id>` or
   `persistent:<key>`; absent in the primary instance).
+- **Errors and warnings** carry their place in their own fields, repeating the span they
+  are in: a filter that lets only them through (`modular_agent::trace=warn`) turns the
+  spans off. They are also the only log record core makes of a failed `process()` or
+  `start()`; a host that leaves the trace off logs those from `ModuleError` events, as
+  `ma` does.
 - **Calls and instances** are tied by fields, not by span parents: a module's
   `process()` runs in its own task, so the span of a downstream module is not a child of
   the one that sent the value. `flow` is the context id. A `per_call` Custom Tool call
@@ -330,6 +336,7 @@ formatted.
 - **Tests** read the records with `test_utils::TraceCapture` (feature `test-utils`):
   `install()` puts it in place for the test's thread, and `entries` / `find` return the
   closed spans and the events by name, with their fields as text.
+  `install_with_max_level(Level::WARN)` does the same with the spans turned off.
 
 ## Built-in Channel Modules
 

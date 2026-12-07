@@ -444,12 +444,13 @@ async fn call_tool_traced(
     args: Value,
     call_id: Option<&str>,
 ) -> Result<Value> {
+    let flow = ctx.id();
     let span = tracing::info_span!(
         target: TARGET,
         "tool.call",
         tool = name,
         call_id,
-        flow = ctx.id(),
+        flow,
         // Recorded by Custom Tool once it has made the instance of the call.
         call_instance = tracing::field::Empty,
     );
@@ -473,7 +474,9 @@ async fn call_tool_traced(
             }
             // Ended from outside; the tool did not fail.
             Err(Error::Cancelled) => tracing::debug!(target: TARGET, "cancelled"),
-            Err(e) => tracing::error!(target: TARGET, error = %e, "tool failed"),
+            Err(e) => {
+                tracing::error!(target: TARGET, tool = name, call_id, flow, error = %e, "tool failed")
+            }
         }
         result
     }
