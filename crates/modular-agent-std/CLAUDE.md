@@ -67,6 +67,12 @@ Sequence(n=2) → [Process1] → Sync → [Continue]
              → [Process2] ↗
 ```
 
+A set waits for every port unless `timeout_sec` (seconds after its first value) or
+`min_inputs` (ports that have a value) lets it go ahead earlier. The port of an input
+that did not arrive then emits an error value in its place, so every output port emits
+once per set. An input that arrives after its set went ahead is dropped in context
+mode; in FIFO mode nothing tells it apart from the next set, which it starts.
+
 ### ZipToArray / ZipToObject
 
 Combine multiple inputs into single output:
