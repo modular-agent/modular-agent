@@ -2288,6 +2288,10 @@ impl ModularAgent {
         self.notify_observers(ModularAgentEvent::ModuleIn(module_id, port));
     }
 
+    pub(crate) fn emit_module_output(&self, module_id: String, port: String) {
+        self.notify_observers(ModularAgentEvent::ModuleOut(module_id, port));
+    }
+
     pub(crate) fn emit_delivery_stalled(&self, source: &str, target: &ConnectionTarget) {
         self.notify_observers(ModularAgentEvent::DeliveryStalled {
             source: source.to_string(),
@@ -2492,6 +2496,13 @@ pub enum ModularAgentEvent {
     ///
     /// Fields: `(module_id, port_name)`
     ModuleIn(String, String),
+
+    /// A module sent a value from one of its output ports. Emitted once per
+    /// value, before it is delivered, whatever the number of connections
+    /// leaving the port.
+    ///
+    /// Fields: `(module_id, port_name)`
+    ModuleOut(String, String),
 
     /// A producer has waited longer than the stall threshold
     /// ([`ModularAgent::set_stall_threshold`]) for room on a connection.

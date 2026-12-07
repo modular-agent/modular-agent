@@ -143,6 +143,14 @@ impl EventLogger {
                     "input on {port}"
                 );
             }
+            ModularAgentEvent::ModuleOut(module_id, port) => {
+                tracing::trace!(
+                    target: TARGET_EVENTS,
+                    patch = self.module_patch(&module_id),
+                    module = module_id.as_str(),
+                    "output on {port}"
+                );
+            }
             // Not logged: edits to a config or a spec, saves, instances coming
             // and going, and the delivery reports.
             ModularAgentEvent::ModuleConfigUpdated(..)

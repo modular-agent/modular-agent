@@ -5,8 +5,6 @@
     "bg-destructive dark:bg-destructive",
   ];
 
-  const highlightColor = "var(--color-module-highlight)";
-
   const DEFAULT_HANDLE_STYLE = "width: 10px; height: 10px;";
 
   const HANDLE_INSET = 20;
@@ -28,7 +26,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { Snippet } from "svelte";
-  import { Spring } from "svelte/motion";
 
   import {
     Handle,
@@ -47,15 +44,16 @@
     resolveNodeBgColor,
     resolveNodeFgColor,
   } from "$lib/module";
+  import { sharedModuleEvents } from "$lib/shared.svelte";
 
   import { useEditor } from "./context.svelte";
   import { getNodeStyle } from "./custom-ui/registry";
   import { PORT_RING_GAP, PORT_RING_WIDTH, type PortKind } from "./instances";
+  import PortLight from "./port-light.svelte";
 
   type Props = NodeProps & {
     data: ModuleSpec;
     moduleDef: ModuleDefinition | null;
-    inputCount: number;
     portColors?: Record<string, number | string> | null;
     // The patch is running but this module is not (see module-node).
     halted?: boolean;
@@ -72,7 +70,6 @@
     height,
     positionAbsoluteX,
     positionAbsoluteY,
-    inputCount,
     portColors,
     halted = false,
     title,
@@ -218,20 +215,8 @@
     );
   }
 
-  let lastInputCount = $state(0);
-
-  let highlight = new Spring(0, {
-    stiffness: 0.03,
-    damping: 1.0,
-  });
-
-  $effect(() => {
-    if (inputCount > lastInputCount) {
-      highlight.set(1, { instant: true });
-      highlight.target = 0;
-      lastInputCount = inputCount;
-    }
-  });
+  // Read without getModule(): creating the entry is module-node's job.
+  const moduleEvent = $derived(sharedModuleEvents.modules[id]);
 </script>
 
 <NodeResizer
@@ -262,9 +247,6 @@
   style:width={wd ? `${wd}px` : "auto"}
   style:max-width={wd ? undefined : `${DEFAULT_MAX_NODE_WIDTH}px`}
   style:height={ht ? `${ht}px` : "auto"}
-  style:box-shadow={highlight.current > 0.05
-    ? `0 0 ${highlight.current * 40}px ${highlightColor}`
-    : ""}
 >
   <div
     class="{bgCustom ? 'custom-bg' : bgColor} flex flex-col grow min-h-0 p-0 border-none rounded-xl"
@@ -339,7 +321,9 @@
       'input',
       input,
     )}"
-  />
+  >
+    <PortLight seq={moduleEvent?.portIn[input]} />
+  </Handle>
 {/each}
 {#each outputs as output, idx}
   <Handle
@@ -350,7 +334,9 @@
       'output',
       output,
     )}"
-  />
+  >
+    <PortLight seq={moduleEvent?.portOut[output]} />
+  </Handle>
 {/each}
 {#if showErr}
   <Handle
@@ -361,7 +347,9 @@
       'output',
       'err',
     )}"
-  />
+  >
+    <PortLight seq={moduleEvent?.portOut.err} />
+  </Handle>
 {/if}
 
 <style>

@@ -136,7 +136,7 @@ src-tauri/src/                # Rust backend
 
 ### Frontend ↔ Backend
 
-The frontend calls Rust commands through Tauri's `invoke()` (wrapped in `src/lib/modular_agent.ts`), which reach the engine via `tauri-plugin-modular-agent`. On the way back, `observer.rs` subscribes to engine `ModularAgentEvent`s and relays them as Tauri events: `ma:module_config_updated`, `ma:module_error`, `ma:module_in`, `ma:module_spec_updated` for per-module activity, and `ma:patch_list_changed`, `ma:patch_structure_changed`, `ma:patch_removed`, `ma:patch_renamed`, `ma:patch_running_changed` for patch lifecycle. Every payload carries an `origin` (`"desktop"`, `"mcp"`, …) so the frontend can tell its own echoes from external edits.
+The frontend calls Rust commands through Tauri's `invoke()` (wrapped in `src/lib/modular_agent.ts`), which reach the engine via `tauri-plugin-modular-agent`. On the way back, `observer.rs` subscribes to engine `ModularAgentEvent`s and relays them as Tauri events: `ma:module_config_updated`, `ma:module_error`, `ma:module_in`, `ma:module_out`, `ma:module_spec_updated` for per-module activity, and `ma:patch_list_changed`, `ma:patch_structure_changed`, `ma:patch_removed`, `ma:patch_renamed`, `ma:patch_running_changed` for patch lifecycle. Every payload carries an `origin` (`"desktop"`, `"mcp"`, …) so the frontend can tell its own echoes from external edits.
 
 ### Editor Internals
 

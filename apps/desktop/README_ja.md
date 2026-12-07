@@ -136,7 +136,7 @@ src-tauri/src/                # Rust バックエンド
 
 ### フロントエンド ↔ バックエンド
 
-フロントエンドは Tauri の `invoke()`（`src/lib/modular_agent.ts` でラップ）で Rust コマンドを呼び、`tauri-plugin-modular-agent` を通じてエンジンに届きます。戻りの経路では `observer.rs` がエンジンの `ModularAgentEvent` を購読し、Tauri イベントとして中継します: モジュール単位のアクティビティが `ma:module_config_updated`、`ma:module_error`、`ma:module_in`、`ma:module_spec_updated`、パッチのライフサイクルが `ma:patch_list_changed`、`ma:patch_structure_changed`、`ma:patch_removed`、`ma:patch_renamed`、`ma:patch_running_changed`。すべてのペイロードは `origin`（`"desktop"`、`"mcp"` など）を持ち、フロントエンドは自身のエコーと外部からの編集を区別できます。
+フロントエンドは Tauri の `invoke()`（`src/lib/modular_agent.ts` でラップ）で Rust コマンドを呼び、`tauri-plugin-modular-agent` を通じてエンジンに届きます。戻りの経路では `observer.rs` がエンジンの `ModularAgentEvent` を購読し、Tauri イベントとして中継します: モジュール単位のアクティビティが `ma:module_config_updated`、`ma:module_error`、`ma:module_in`、`ma:module_out`、`ma:module_spec_updated`、パッチのライフサイクルが `ma:patch_list_changed`、`ma:patch_structure_changed`、`ma:patch_removed`、`ma:patch_renamed`、`ma:patch_running_changed`。すべてのペイロードは `origin`（`"desktop"`、`"mcp"` など）を持ち、フロントエンドは自身のエコーと外部からの編集を区別できます。
 
 ### エディタ内部
 
