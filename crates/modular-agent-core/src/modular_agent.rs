@@ -2440,8 +2440,12 @@ pub struct EventEnvelope {
 /// });
 /// # }
 /// ```
+///
+/// The enum is exhaustive on purpose: a host that relays events (to a UI, to
+/// a log) matches on every variant, so a variant added here stops it from
+/// compiling until it says what to do with the new event. The variants are
+/// the same whatever features are enabled, for the same reason.
 #[derive(Clone, Debug)]
-#[non_exhaustive]
 pub enum ModularAgentEvent {
     /// A module's configuration was updated.
     ///
@@ -2564,9 +2568,8 @@ pub enum ModularAgentEvent {
 
     /// A named patch was saved to disk.
     ///
-    /// Emitted by [`ModularAgent::save_patch`]; unnamed patches produce no
-    /// event.
-    #[cfg(feature = "file")]
+    /// Emitted by `ModularAgent::save_patch` (feature `file`); unnamed patches
+    /// produce no event.
     PatchSaved { patch_id: String, name: String },
 
     /// A value was written to a channel, by [`ModularAgent::write_channel`]
