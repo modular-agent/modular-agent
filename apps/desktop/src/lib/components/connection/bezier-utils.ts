@@ -8,6 +8,22 @@ export function controlOffset(distance: number): number {
   return CONTROL_OFFSET_FACTOR * 25 * Math.sqrt(distance);
 }
 
+/** The point `distance` away from (x, y), on the side the handle faces. */
+export function outward(pos: Position, x: number, y: number, distance: number): [number, number] {
+  switch (pos) {
+    case Position.Left:
+      return [x - distance, y];
+    case Position.Right:
+      return [x + distance, y];
+    case Position.Top:
+      return [x, y - distance];
+    case Position.Bottom:
+      return [x, y + distance];
+    default:
+      return [x, y];
+  }
+}
+
 export function controlPoint(
   pos: Position,
   x1: number,
