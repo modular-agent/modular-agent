@@ -157,7 +157,7 @@ impl ModularAgentApp {
             if let Some(id) = &live_id
                 && let Err(re) = self.ma.rename_patch(id, name.to_string()).await
             {
-                log::error!(
+                tracing::error!(
                     "Failed to roll back core rename of patch {}: {}",
                     new_name,
                     re
@@ -171,7 +171,7 @@ impl ModularAgentApp {
         if live_id.is_none()
             && let Err(e) = self.ma.rename_saved(name, new_name)
         {
-            log::warn!(
+            tracing::warn!(
                 "Failed to move saved values: {} -> {}: {}",
                 name,
                 new_name,
@@ -294,7 +294,7 @@ impl ModularAgentApp {
         for (old_name, id) in &affected {
             let new_name = format!("{}{}", new_prefix, &old_name[old_prefix.len()..]);
             if let Err(e) = self.ma.rename_patch(id, new_name).await {
-                log::warn!("rename_folder: rename_patch({}) failed: {}", id, e);
+                tracing::warn!("rename_folder: rename_patch({}) failed: {}", id, e);
             }
         }
 
@@ -307,7 +307,7 @@ impl ModularAgentApp {
             }
             let new_name = format!("{new_prefix}{rest}");
             if let Err(e) = self.ma.rename_saved(&old_name, &new_name) {
-                log::warn!(
+                tracing::warn!(
                     "Failed to move saved values: {} -> {}: {}",
                     old_name,
                     new_name,
@@ -468,7 +468,7 @@ impl ModularAgentApp {
         // Remove from core (stops modules, removes from core's patches map).
         // Ignore "not found" errors — patch may have already been removed.
         if let Err(e) = self.ma.remove_patch(patch_id).await {
-            log::warn!("close_patch: remove_patch({}) failed: {}", patch_id, e);
+            tracing::warn!("close_patch: remove_patch({}) failed: {}", patch_id, e);
         }
 
         Ok(true)
@@ -501,9 +501,9 @@ async fn start_mcp_services(app: &AppHandle) -> Result<()> {
     }
 
     let tools = register_tools_from_mcp_json(app.ma(), mcp_path).await?;
-    log::info!("Registered {} tools:", tools.len());
+    tracing::info!("Registered {} tools:", tools.len());
     for tool in tools {
-        log::info!("  - {}", tool);
+        tracing::info!("  - {}", tool);
     }
 
     Ok(())
@@ -513,7 +513,7 @@ async fn run_auto_start_patches(app: &AppHandle) {
     // Cloned out of the lock: the guard cannot be held across awaits.
     let workspace = app.state::<Mutex<Workspace>>().lock().clone();
     for (name, e) in workspace.auto_start(app.ma()).await {
-        log::error!("Failed to auto-start patch {}: {}", name, e);
+        tracing::error!("Failed to auto-start patch {}: {}", name, e);
     }
 }
 
@@ -721,7 +721,7 @@ pub(crate) async fn reopen_on_switch() {
             .spawn()
     });
     if let Err(e) = started {
-        log::error!("Failed to reopen on {}: {}", dir.display(), e);
+        tracing::error!("Failed to reopen on {}: {}", dir.display(), e);
     }
 }
 
@@ -835,7 +835,7 @@ fn cleanup_empty_ancestors(
             break;
         }
         if let Err(e) = std::fs::remove_dir(&dir) {
-            log::warn!("Failed to remove empty directory {:?}: {}", dir, e);
+            tracing::warn!("Failed to remove empty directory {:?}: {}", dir, e);
             break;
         }
         // Emit list changed for the parent of the deleted directory

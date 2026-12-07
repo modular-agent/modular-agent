@@ -117,7 +117,7 @@ fn init_core_settings(app: &AppHandle) -> Result<()> {
         json_merge(&mut value, store_value.clone());
 
         core_settings = serde_json::from_value(value).unwrap_or_else(|e| {
-            log::error!("Failed to load core settings: {}", e);
+            tracing::error!("Failed to load core settings: {}", e);
             CoreSettings::default()
         });
     } else {
@@ -158,7 +158,7 @@ pub fn save_workspace(app: &AppHandle) {
     let workspace = app.state::<Mutex<Workspace>>();
     let workspace = workspace.lock();
     if let Err(e) = workspace.save(workspace.own_source()) {
-        log::error!("Failed to save workspace settings: {}", e);
+        tracing::error!("Failed to save workspace settings: {}", e);
     }
 }
 
@@ -168,7 +168,7 @@ pub fn save_workspace(app: &AppHandle) {
 pub fn apply_workspace_global_configs(app: &AppHandle) {
     let workspace = app.state::<Mutex<Workspace>>();
     for warning in workspace.lock().apply_global_configs(app.ma()) {
-        log::warn!("Settings: {}", warning);
+        tracing::warn!("Settings: {}", warning);
     }
 }
 
@@ -264,8 +264,8 @@ impl RunningMcpServer {
         self.handle.stop().await;
         self.shutdown.cancel();
         match self.server.await {
-            Ok(Err(e)) => log::error!("MCP server error: {}", e),
-            Err(e) => log::warn!("MCP server task join error: {}", e),
+            Ok(Err(e)) => tracing::error!("MCP server error: {}", e),
+            Err(e) => tracing::warn!("MCP server task join error: {}", e),
             Ok(Ok(())) => {}
         }
     }
@@ -314,7 +314,7 @@ fn store_new_token(app: &AppHandle) -> Result<String> {
 /// Start the MCP server on app launch if enabled in settings.
 pub async fn init_mcp_server(app: &AppHandle) {
     if let Err(e) = apply_mcp_server(app).await {
-        log::error!("Failed to start MCP server: {}", e);
+        tracing::error!("Failed to start MCP server: {}", e);
     }
 }
 
@@ -329,7 +329,7 @@ pub async fn apply_mcp_server(app: &AppHandle) -> Result<()> {
 
     if let Some(server) = guard.take() {
         server.stop().await;
-        log::info!("MCP server stopped");
+        tracing::info!("MCP server stopped");
     }
 
     let mcp = app.state::<Mutex<Workspace>>().lock().mcp_server();
@@ -363,7 +363,7 @@ pub async fn apply_mcp_server(app: &AppHandle) -> Result<()> {
         shutdown,
         server,
     });
-    log::info!("MCP server started on http://127.0.0.1:{}/mcp", port);
+    tracing::info!("MCP server started on http://127.0.0.1:{}/mcp", port);
 
     Ok(())
 }

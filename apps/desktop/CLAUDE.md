@@ -47,7 +47,7 @@ src/                    # Svelte frontend
     core-settings-store.svelte.ts # Reactive CoreSettings singleton ($state fields, $derived hotkeys), CORE_DEFAULTS constant — consumed by EditorState, editor-canvas, +layout, the settings sections
     hotkeys.ts          # Keyboard shortcut definitions, matching, resolving, formatting
     layered-settings.ts # SettingsSource / LayeredValue types and helpers for settings read from several settings.json (see "Settings Dialog")
-    log-store.svelte.ts # Global log store + console capture (attachLogger, monkey-patch)
+    log-store.svelte.ts # Global log store + console capture (ma:log listener, monkey-patch)
     sanitize.ts         # HTML sanitization utilities (sanitizeHtml, renderMarkdown, escapeHtml, isSafeImageSrc)
     shared.svelte.ts    # Global module event bus ($state + seq counter, replaces old writable stores)
     tab-store.svelte.ts # Multi-tab state singleton (tabs, activeTabId)
@@ -88,6 +88,7 @@ src-tauri/src/          # Rust backend
     autostart.rs        # OS login entry, bound to one workspace
     instance.rs         # One running app per user config directory
     launch_state.rs     # state.json: recent workspaces, autostart workspace
+    logging.rs          # tracing subscriber: stdout, log file, log viewer; log_cmd for the console
     picker.rs           # Folder dialog (in a child process) when no workspace is known
     shortcut.rs         # Global keyboard shortcuts
 ```
@@ -311,16 +312,19 @@ All `{@html}` rendering must go through `src/lib/sanitize.ts`:
 
 ## Logging
 
-`tauri-plugin-log` provides logging to stdout, log files, and the in-app log viewer:
+`logging.rs` installs a `tracing` subscriber that writes to stdout, to a log file and to the in-app log viewer. The backend's own code uses the `tracing` macros; the libraries' `log` records reach the subscriber through `tracing-log`.
 
-- **Rust side** (`lib.rs`): Targets are `Stdout`, `LogDir`, and `Webview`. Rust `log::info!()` etc. flow to all three.
-- **Log node records**: `observer.rs` writes `ModularAgentEvent::ModuleLog` to the `log` crate under target `modular_agent::patch` (the same target as `ma`), as `"<module_id>: <message>"` at the node's level. `lib.rs` sets `level_for("modular_agent::patch", Debug)` so debug-level Log nodes reach the viewer despite the global Info level. No module title lookup: a Log node emits while holding its module lock.
+- **Install**: `logging::plugin()` is the first plugin registered in `lib.rs`. It is a plugin only so that the subscriber is in place before the other plugins are set up; it needs the app handle for the log directory and the webview. What fails before that (the instance claim, choosing the workspace) is printed to stderr.
+- **Filter**: `RUST_LOG`, else the default: info from everything, debug from the app's own crate in debug builds, debug for `modular_agent::patch`, errors only from tao's event loop runner, and core's execution trace (`modular_agent::trace`, see core's CLAUDE.md) off. `RUST_LOG=info,modular_agent::trace=debug` turns the trace on, values included.
+- **Outputs**: three fmt layers. A span is written as a `close` line when it ends, and the lines written inside a span carry its fields.
+  - stdout.
+  - Log file: `<app name>.<date>.log` in the platform's log directory (`appLogDir()`), one a day, the last 7 kept.
+  - Webview: each formatted line is emitted as `ma:log { level, message }`, `level` being 1 (trace) to 5 (error). The line has no time and no level; the viewer shows its own.
+- **Log node records**: `observer.rs` writes `ModularAgentEvent::ModuleLog` under target `modular_agent::patch` (the same target as `ma`), as `"<module_id>: <message>"` at the node's level. No module title lookup: a Log node emits while holding its module lock.
 - **Frontend** (`log-store.svelte.ts`): `initLogging()` is called in root `+layout.svelte` `onMount`. It:
-  1. Uses `attachLogger()` to capture all log events into a reactive `LogStore`
-  2. Monkey-patches `console.log/info/warn/error/debug` to forward to Rust's log pipeline
-  3. Does NOT use `attachConsole()` (would cause infinite loop with monkey-patch)
+  1. Listens for `ma:log` and puts each line into the reactive `LogStore`, printing it with the original console methods
+  2. Monkey-patches `console.log/info/warn/error/debug` to forward to the backend with `log_cmd(level, message)`, which logs the line under target `webview` — so it comes back as `ma:log` like any other line; the original console methods are what keeps that from looping
 - **Log viewer** (`/logs`): Displays `logStore.entries` with level filtering, text search, auto-scroll, and "Open Log Folder" button.
-- **Log files**: Stored in platform-specific log directory (`appLogDir()`).
 
 ## Toast Notifications
 

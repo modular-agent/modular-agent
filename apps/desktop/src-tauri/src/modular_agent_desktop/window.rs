@@ -3,7 +3,7 @@ use tauri::{AppHandle, Manager};
 
 fn show_window(app: &AppHandle, label: &str) -> Result<()> {
     let Some(window) = app.get_webview_window(label) else {
-        log::error!("window not found: {}", label);
+        tracing::error!("window not found: {}", label);
         return Ok(());
     };
     let mut url = window.url()?;

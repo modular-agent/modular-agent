@@ -31,7 +31,7 @@ pub fn init(app: &AppHandle) -> Result<()> {
         && let Some(config_dir) = user_config_dir()
         && LaunchState::load(&config_dir).autostart_workspace.is_none()
     {
-        log::info!("Autostart now opens {}", dir.display());
+        tracing::info!("Autostart now opens {}", dir.display());
         set(app, true)?;
     }
     Ok(())

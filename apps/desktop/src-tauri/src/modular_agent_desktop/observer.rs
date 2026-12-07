@@ -13,6 +13,10 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::modular_agent_desktop::app::parent_patch_path;
 
+/// Log node records: the same target as the ma CLI, so RUST_LOG filters
+/// carry over.
+const TARGET_PATCH: &str = "modular_agent::patch";
+
 const EMIT_MODULE_CONFIG_UPDATED: &str = "ma:module_config_updated";
 const EMIT_MODULE_ERROR: &str = "ma:module_error";
 const EMIT_MODULE_IN: &str = "ma:module_in";
@@ -56,11 +60,11 @@ pub fn start_modular_agent_observer(ma: &ModularAgent, app: AppHandle) {
                 Ok(EventEnvelope { origin, event }) => {
                     let origin = origin.map(|o| o.to_string());
                     handle_event(&app, &throttle, origin, event).unwrap_or_else(|e| {
-                        log::error!("Failed to emit Tauri event: {}", e);
+                        tracing::error!("Failed to emit Tauri event: {}", e);
                     });
                 }
                 Err(RecvError::Lagged(n)) => {
-                    log::warn!("ModularAgent event listener lagged by {} events.", n);
+                    tracing::warn!("ModularAgent event listener lagged by {} events.", n);
                 }
                 Err(RecvError::Closed) => {
                     break; // Channel closed, exit the loop
@@ -88,14 +92,21 @@ fn handle_event(
             level,
             message,
         } => {
-            // Same target as the ma CLI, so RUST_LOG-style filters carry over.
-            let level = match level {
-                ModuleLogLevel::Error => log::Level::Error,
-                ModuleLogLevel::Warn => log::Level::Warn,
-                ModuleLogLevel::Info => log::Level::Info,
-                ModuleLogLevel::Debug => log::Level::Debug,
-            };
-            log::log!(target: "modular_agent::patch", level, "{module_id}: {message}");
+            // The level of a tracing event is fixed where it is written.
+            match level {
+                ModuleLogLevel::Error => {
+                    tracing::error!(target: TARGET_PATCH, "{module_id}: {message}")
+                }
+                ModuleLogLevel::Warn => {
+                    tracing::warn!(target: TARGET_PATCH, "{module_id}: {message}")
+                }
+                ModuleLogLevel::Info => {
+                    tracing::info!(target: TARGET_PATCH, "{module_id}: {message}")
+                }
+                ModuleLogLevel::Debug => {
+                    tracing::debug!(target: TARGET_PATCH, "{module_id}: {message}")
+                }
+            }
         }
         ModularAgentEvent::ModuleIn(module_id, connection) => {
             emit_module_in(app, origin, module_id, connection)?;
@@ -229,7 +240,7 @@ fn spawn_config_flush(
         };
         if let Some((origin, value)) = pending {
             emit_module_config_updated(&app, origin, module_id, key, value).unwrap_or_else(|e| {
-                log::error!("Failed to emit Tauri event: {}", e);
+                tracing::error!("Failed to emit Tauri event: {}", e);
             });
         }
     });
