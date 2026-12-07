@@ -24,7 +24,6 @@ anyhow = "1"
 axum = { workspace = true }
 ctrlc = "3.4.5"
 dirs = "7.0"
-log = { workspace = true }
 parking_lot = { workspace = true }
 rand = "0.10"
 serde = { workspace = true }
@@ -32,9 +31,12 @@ serde_json = { workspace = true }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-log = "2"
 tauri-plugin-store = "2"
 tokio = { version = "1", features = ["full"] }
+tracing = { workspace = true }
+# The daily log file in the app's log directory.
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry", "fmt", "ansi", "env-filter", "tracing-log"] }
 modular-agent-core = { workspace = true, features = ["mcp-server", "mcp-http-client", "workspace"] }
 tauri-plugin-modular-agent = { workspace = true }
 modular-agent-llm = { workspace = true }

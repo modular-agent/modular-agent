@@ -108,7 +108,7 @@ impl Host {
                 // rmcp kills a dropped child process from a spawned task, which
                 // the exiting runtime may never run.
                 if let Err(e) = ma.shutdown(server.shutdown_timeout).await {
-                    log::error!("Failed to stop MCP servers: {e}");
+                    tracing::error!("Failed to stop MCP servers: {e}");
                 }
                 return Err(e);
             }
@@ -136,8 +136,8 @@ impl Host {
             http.mcp.stop().await;
             http.shutdown.cancel();
             match http.server.await {
-                Ok(Err(e)) => log::error!("HTTP server error: {e}"),
-                Err(e) => log::error!("HTTP server task failed: {e}"),
+                Ok(Err(e)) => tracing::error!("HTTP server error: {e}"),
+                Err(e) => tracing::error!("HTTP server task failed: {e}"),
                 Ok(Ok(())) => {}
             }
         }
@@ -201,13 +201,13 @@ fn apply_global_configs(ma: &ModularAgent, workspace: &Workspace) -> Result<()> 
             // The user's settings serve every build on the machine, so there
             // it is the normal case rather than something to look into.
             WarningKind::UnknownModule { .. } if warning.source == SettingsSource::User => {
-                log::debug!("{origin}: {} (not in this build; skipped)", warning.kind);
+                tracing::debug!("{origin}: {} (not in this build; skipped)", warning.kind);
             }
             WarningKind::UnknownModule { .. } => {
-                log::warn!("{origin}: {} (not in this build; skipped)", warning.kind);
+                tracing::warn!("{origin}: {} (not in this build; skipped)", warning.kind);
             }
             _ => {
-                log::error!("{origin}: {}", warning.kind);
+                tracing::error!("{origin}: {}", warning.kind);
                 errors += 1;
             }
         }
@@ -229,7 +229,7 @@ async fn register_mcp_tools(ma: &ModularAgent, workspace: &Workspace) -> Result<
         .await
         .with_context(|| format!("Failed to register MCP tools from {}", path.display()))?;
     for tool in &tools {
-        log::info!(target: "modular_agent::events", "registered MCP tool {tool}");
+        tracing::info!(target: "modular_agent::events", "registered MCP tool {tool}");
     }
     Ok(())
 }
@@ -275,7 +275,7 @@ async fn listen(
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .into_future(),
     );
-    log::info!(target: "modular_agent::events", "listening on http://{local_addr} (/healthz, /mcp)");
+    tracing::info!(target: "modular_agent::events", "listening on http://{local_addr} (/healthz, /mcp)");
     Ok(Http {
         mcp,
         shutdown,
@@ -304,7 +304,7 @@ pub(crate) async fn shutdown_signal() {
                 }
             }
             Err(e) => {
-                log::error!("Failed to listen for SIGTERM: {e}");
+                tracing::error!("Failed to listen for SIGTERM: {e}");
                 let _ = tokio::signal::ctrl_c().await;
             }
         }

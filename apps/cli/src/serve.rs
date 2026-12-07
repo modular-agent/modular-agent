@@ -24,7 +24,7 @@ pub(crate) async fn serve(args: ServeArgs, overrides: Option<Settings>) -> Resul
     let failures = host.workspace.auto_start(&host.ma).await;
     if !failures.is_empty() {
         for (name, e) in &failures {
-            log::error!(target: "modular_agent::events", patch = name.as_str(); "failed to auto-start: {e}");
+            tracing::error!(target: "modular_agent::events", patch = name.as_str(), "failed to auto-start: {e}");
         }
         // Leave restarting to the orchestrator; stop what did start first.
         host.shutdown().await?;
@@ -33,6 +33,6 @@ pub(crate) async fn serve(args: ServeArgs, overrides: Option<Settings>) -> Resul
     host.set_ready();
 
     shutdown_signal().await;
-    log::info!(target: "modular_agent::events", "shutting down");
+    tracing::info!(target: "modular_agent::events", "shutting down");
     host.shutdown().await
 }

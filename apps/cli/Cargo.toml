@@ -15,15 +15,17 @@ path = "src/main.rs"
 anyhow = "1"
 axum = { workspace = true }
 clap = { version = "4", features = ["derive"] }
-# kv: structured fields (patch, module, ...) on log records, printed by the
-# text format and flattened into the JSON format.
-env_logger = { version = "0.11", features = ["kv"] }
-# Duration arguments (--drain 2s, --shutdown-timeout 5s); already in the graph
-# through env_logger.
+# Duration arguments (--drain 2s, --shutdown-timeout 5s) and the timestamp of
+# JSON log lines.
 jiff = "0.2"
-log = { workspace = true, features = ["kv"] }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "io-util", "io-std", "net", "signal", "sync"] }
+tracing = { workspace = true }
+# The libraries' `log` records, turned into events of the subscriber.
+tracing-log = "0.2"
+# json: only for `JsonFields`, which keeps a span's fields as a JSON object
+# for the JSON format to flatten.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry", "fmt", "ansi", "env-filter", "json", "tracing-log"] }
 modular-agent-core = { workspace = true, features = ["mcp-server", "mcp-http-client", "workspace"] }
 modular-agent-llm = { workspace = true }
 modular-agent-std = { workspace = true }

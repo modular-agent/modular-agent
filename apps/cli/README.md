@@ -160,7 +160,15 @@ Logs go to stderr; stdout carries only `ma run`'s output. `--log-format json` wr
 {"timestamp":"2026-10-04T03:52:57.365Z","severity":"INFO","message":"heartbeat 1","target":"modular_agent::patch","patch":"heartbeat","module":"3"}
 ```
 
-`RUST_LOG` sets the filter; the default is `warn,modular_agent::=info`. Patch and module lifecycle, errors and outputs are logged under `modular_agent::events` (outputs at debug level), and the records of Log nodes placed in a patch under `modular_agent::patch`.
+`RUST_LOG` sets the filter; the default is `warn,modular_agent::=info,modular_agent::trace=off`. Patch and module lifecycle, errors and outputs are logged under `modular_agent::events` (outputs at debug level), and the records of Log nodes placed in a patch under `modular_agent::patch`.
+
+To follow a run value by value, turn on the execution trace:
+
+```bash
+RUST_LOG=warn,modular_agent::=info,modular_agent::trace=debug ma run my-patch
+```
+
+It logs each value a module takes and emits, tool calls and LLM requests under `modular_agent::trace`, with the patch, node and instance they belong to — including the calls of a Custom Tool, whose instance is gone once the call returns. `modular_agent::trace=info` leaves out the values.
 
 ## Container
 

@@ -25,7 +25,7 @@ pub fn init(app: &AppHandle) -> Result<()> {
                 app.exit(0);
             }
             "show" => modular_agent_desktop::window::show_main(app).unwrap_or_else(|e| {
-                log::error!("Failed to show main window: {}", e);
+                tracing::error!("Failed to show main window: {}", e);
             }),
             _ => {}
         })
