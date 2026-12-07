@@ -45,10 +45,12 @@
   --module-5: oklch(0.6911 0.1956 307.26);
   --module-6: oklch(0.7182 0.1193 240.98);
   --module-7: oklch(1 0 0);
-  --module-background: oklch(0.985 0 0);
+  --module-background: oklch(1 0 0);
+  --module-input: #f0f1f5;
   --module-highlight: #fcfc02;
-  --connection-default: #b8bcc4;
+  --connection-default: #76788c;
   --link-color: oklch(0.546 0.245 262.881);
+  --board-background: #cdd3e1;
   --board-blueprint-line: oklch(0.76 0.1 265);
 }
 
@@ -93,9 +95,11 @@
   --module-6: oklch(0.7182 0.1193 240.98);
   --module-7: oklch(0.8315 0.0121 264.5);
   --module-background: oklch(0.2895 0.0111 300.87);
+  --module-input: oklch(1 0 0 / 4.5%);
   --module-highlight: oklch(0.9537 0.1071 104.23);
   --connection-default: oklch(0.8315 0.0121 264.5);
   --link-color: oklch(0.488 0.243 264.376);
+  --board-background: oklch(0.141 0.005 285.823);
   --board-blueprint-line: oklch(0.42 0.07 265);
 }
 
@@ -144,6 +148,7 @@
   --color-module-6: var(--module-6);
   --color-module-7: var(--module-7);
   --color-module-background: var(--module-background);
+  --color-module-input: var(--module-input);
   --color-module-highlight: var(--module-highlight);
   --color-connection-default: var(--connection-default);
   --color-connection-unit: var(--connection-unit);
@@ -154,6 +159,7 @@
   --color-connection-image: var(--connection-image);
   --color-connection-err: var(--connection-err);
   --color-link-color: var(--link-color);
+  --color-board-background: var(--board-background);
   --color-board-blueprint-line: var(--board-blueprint-line);
 }
 

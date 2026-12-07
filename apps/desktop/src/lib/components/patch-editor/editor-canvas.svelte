@@ -561,7 +561,7 @@
     zoomOnDoubleClick={false}
   >
     <Background
-      bgColor="var(--color-background)"
+      bgColor="var(--color-board-background)"
       gap={editor.gridGap}
       lineWidth={1}
       variant={board.variant}

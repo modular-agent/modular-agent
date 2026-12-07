@@ -269,7 +269,7 @@
 {#snippet inputInteger(key: string, v: number)}
   <Input
     type="number"
-    class="nodrag flex-none shadow-none"
+    class="nodrag flex-none bg-module-input shadow-none"
     value={focused ? frozen : v}
     onfocus={() => {
       frozen = v;
@@ -304,7 +304,7 @@
 
 {#snippet inputNumber(key: string, v: number)}
   <Input
-    class="nodrag flex-none shadow-none"
+    class="nodrag flex-none bg-module-input shadow-none"
     type="text"
     value={focused ? frozen : v}
     onfocus={() => {
@@ -340,7 +340,7 @@
 
 {#snippet inputString(key: string, v: string)}
   <Input
-    class="nodrag flex-none shadow-none"
+    class="nodrag flex-none bg-module-input shadow-none"
     spellcheck="false"
     type="text"
     value={focused ? frozen : v}
@@ -370,7 +370,7 @@
 
 {#snippet inputPassword(key: string, v: string)}
   <Input
-    class="nodrag flex-none shadow-none"
+    class="nodrag flex-none bg-module-input shadow-none"
     type="password"
     value={focused ? frozen : v}
     onfocus={() => {
@@ -399,7 +399,7 @@
 
 {#snippet inputText(key: string, v: string)}
   <Textarea
-    class="nodrag nowheel flex-1 shadow-none"
+    class="nodrag nowheel flex-1 bg-module-input shadow-none"
     spellcheck="false"
     value={focused ? frozen : v}
     onfocus={() => {
@@ -433,7 +433,7 @@
 
 {#snippet inputObject(key: string, v: any)}
   <Textarea
-    class="nodrag nowheel flex-1 shadow-none"
+    class="nodrag nowheel flex-1 bg-module-input shadow-none"
     spellcheck="false"
     aria-invalid={draft !== undefined}
     value={draft ?? JSON.stringify(focused ? frozen : v, null, 2)}
@@ -464,7 +464,7 @@
 
 {#snippet inputDefault(key: string, v: any)}
   <Textarea
-    class="nodrag nowheel flex-1 shadow-none"
+    class="nodrag nowheel flex-1 bg-module-input shadow-none"
     spellcheck="false"
     value={JSON.stringify(v, null, 2)}
     disabled
