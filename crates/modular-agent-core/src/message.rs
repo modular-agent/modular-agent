@@ -19,6 +19,7 @@ pub(crate) async fn module_out(
     value: Value,
 ) {
     trace_out(ma, source, &ctx, port, &value);
+    ma.emit_module_output(source.to_string(), port.to_string());
     let targets = ma.connection_targets(source, Some(port));
     let (ctx, targets) = match ma.route(source, &ctx, &targets, true) {
         Route::Create(key) => {
@@ -53,6 +54,7 @@ pub(crate) fn try_module_out(
     value: Value,
 ) {
     trace_out(ma, source, &ctx, port, &value);
+    ma.emit_module_output(source.to_string(), port.to_string());
     let targets = ma.connection_targets(source, Some(port));
     let (ctx, targets) = apply(ma.route(source, &ctx, &targets, false), ctx, targets);
     for target in targets {

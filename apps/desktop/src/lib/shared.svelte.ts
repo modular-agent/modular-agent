@@ -8,6 +8,7 @@ import type {
   ModuleConfigUpdatedMessage,
   ModuleErrorMessage,
   ModuleInMessage,
+  ModuleOutMessage,
   ModuleSpecUpdatedMessage,
   ModuleStatusChangedMessage,
   PatchInstancesChangedMessage,
@@ -30,6 +31,11 @@ export type ModuleEventState = {
   configUpdated: { key: string; value: any; seq: number };
   error: { message: string; seq: number };
   input: { port: string; seq: number };
+  // Port name → seq of the last value the port took or sent. Per port, unlike
+  // `input`, which holds one event: two ports can fire before an effect runs,
+  // and a port's light must not miss its own.
+  portIn: Record<string, number>;
+  portOut: Record<string, number>;
   specUpdated: number;
 };
 
@@ -38,6 +44,8 @@ function defaultModuleEvent(): ModuleEventState {
     configUpdated: { key: "", value: null, seq: 0 },
     error: { message: "", seq: 0 },
     input: { port: "", seq: 0 },
+    portIn: {},
+    portOut: {},
     specUpdated: 0,
   };
 }
@@ -117,6 +125,14 @@ $effect.root(() => {
     const module = sharedModuleEvents.modules[module_id];
     if (!module) return;
     module.input = { port, seq: ++eventSeq };
+    module.portIn[port] = eventSeq;
+  });
+
+  listen<ModuleOutMessage>("ma:module_out", (event) => {
+    const { module_id, port } = event.payload;
+    const module = sharedModuleEvents.modules[module_id];
+    if (!module) return;
+    module.portOut[port] = ++eventSeq;
   });
 
   listen<ModuleSpecUpdatedMessage>("ma:module_spec_updated", (event) => {

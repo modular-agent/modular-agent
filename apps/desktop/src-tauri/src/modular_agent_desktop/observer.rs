@@ -20,6 +20,7 @@ const TARGET_PATCH: &str = "modular_agent::patch";
 const EMIT_MODULE_CONFIG_UPDATED: &str = "ma:module_config_updated";
 const EMIT_MODULE_ERROR: &str = "ma:module_error";
 const EMIT_MODULE_IN: &str = "ma:module_in";
+const EMIT_MODULE_OUT: &str = "ma:module_out";
 const EMIT_MODULE_SPEC_UPDATED: &str = "ma:module_spec_updated";
 const EMIT_MODULE_STATUS_CHANGED: &str = "ma:module_status_changed";
 const EMIT_PATCH_ADDED: &str = "ma:patch_added";
@@ -112,6 +113,9 @@ fn handle_event(
         }
         ModularAgentEvent::ModuleIn(module_id, connection) => {
             emit_module_in(app, origin, module_id, connection)?;
+        }
+        ModularAgentEvent::ModuleOut(module_id, port) => {
+            emit_module_out(app, origin, module_id, port)?;
         }
         ModularAgentEvent::ModuleSpecUpdated(module_id) => {
             emit_module_spec_updated(app, origin, module_id)?;
@@ -350,6 +354,30 @@ fn emit_module_in(
         },
     )
     .context("Failed to emit module-in message")
+}
+
+fn emit_module_out(
+    app: &AppHandle,
+    origin: Option<String>,
+    module_id: String,
+    port: String,
+) -> Result<()> {
+    #[derive(Clone, Serialize)]
+    struct ModuleOutMessage {
+        origin: Option<String>,
+        module_id: String,
+        port: String,
+    }
+
+    app.emit(
+        EMIT_MODULE_OUT,
+        ModuleOutMessage {
+            origin,
+            module_id,
+            port,
+        },
+    )
+    .context("Failed to emit module-out message")
 }
 
 fn emit_module_spec_updated(

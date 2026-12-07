@@ -22,6 +22,12 @@ export type ModuleInMessage = {
   port: string;
 };
 
+export type ModuleOutMessage = {
+  origin: string | null;
+  module_id: string;
+  port: string;
+};
+
 export type ModuleSpecUpdatedMessage = {
   origin: string | null;
   module_id: string;

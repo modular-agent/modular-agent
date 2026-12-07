@@ -38,8 +38,6 @@
   // const description = $derived(moduleDef.description);
 
   let errorMessages = $state<string[]>([]);
-  let inputMessage = $state<string>("");
-  let inputCount = $state(0);
 
   const moduleEvent = sharedModuleEvents.getModule(nodeId);
 
@@ -65,17 +63,6 @@
     const { message, seq } = moduleEvent.error;
     if (!seq) return;
     untrack(() => errorMessages.push(message));
-  });
-
-  // Input messages
-  // untrack to avoid cycle: inputCount += 1 reads then writes → re-trigger
-  $effect(() => {
-    const { port, seq } = moduleEvent.input;
-    if (!seq) return;
-    untrack(() => {
-      inputMessage = port;
-      inputCount += 1;
-    });
   });
 
   // Spec updated — refetch module spec from backend
@@ -218,6 +205,7 @@
           {value}
           configSpec={data.config_specs?.[key]}
           readonly={editor.readonly}
+          lightSeq={moduleEvent.portIn[`config:${key}`]}
           {updateConfig}
         />
       {/each}
@@ -229,7 +217,6 @@
   {id}
   {data}
   {moduleDef}
-  {inputCount}
   {halted}
   portColors={data.port_colors}
   {title}

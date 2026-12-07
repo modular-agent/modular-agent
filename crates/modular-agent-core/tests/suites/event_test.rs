@@ -374,6 +374,38 @@ async fn test_wire_delivery_to_config_port_emits_config_updated() {
 }
 
 #[tokio::test]
+async fn test_output_emits_module_out_without_connections() {
+    let ma = ModularAgent::init().unwrap();
+    ma.ready().await.unwrap();
+
+    let patch_id = ma.new_patch().unwrap();
+    let in_id = ma
+        .add_module(patch_id.clone(), ext_module_spec(&ma, EXT_IN_DEF, "out_in"))
+        .await
+        .unwrap();
+    ma.start_patch(&patch_id).await.unwrap();
+    let mut rx = ma.subscribe();
+
+    ma.write_channel(
+        &ChannelKey::global("out_in"),
+        ModuleContext::new(),
+        Value::integer(1),
+    )
+    .await;
+
+    // The event says the module sent the value, not that anything took it.
+    let envelope = expect_event(
+        &mut rx,
+        |e| matches!(e, ModularAgentEvent::ModuleOut(id, port) if id == &in_id && port == "value"),
+    )
+    .await;
+    assert_eq!(envelope.origin, None);
+
+    ma.stop_patch(&patch_id).await.unwrap();
+    ma.quit();
+}
+
+#[tokio::test]
 async fn test_ext_in_renamed_while_stopped_delivers_once() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();

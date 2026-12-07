@@ -16,6 +16,7 @@
   import { getConfigWidget } from "./custom-ui/registry";
   import MarkdownInput from "./markdown-input.svelte";
   import Messages from "./messages.svelte";
+  import PortLight from "./port-light.svelte";
 
   type Props = {
     name: string;
@@ -23,10 +24,12 @@
     configSpec: ModuleConfigSpec | undefined;
     // Shows the value without an input for it, whatever the config spec says.
     readonly?: boolean;
+    // Seq of the last value that arrived over a connection into this config.
+    lightSeq?: number;
     updateConfig: (key: string, value: any) => void;
   };
 
-  let { name, value, configSpec, readonly = false, updateConfig }: Props = $props();
+  let { name, value, configSpec, readonly = false, lightSeq, updateConfig }: Props = $props();
 
   // While the input is focused, the value prop is frozen at its focus-time
   // value so external config updates (wire deliveries, MCP edits, other
@@ -490,7 +493,9 @@
         type="target"
         position={Position.Left}
         style={`top: 50%; left: 2px; ${CONFIG_HANDLE_STYLE}`}
-      />
+      >
+        <PortLight seq={lightSeq} />
+      </Handle>
     {/if}
   </div>
   {@const Widget = configSpec && getConfigWidget(ty)}
