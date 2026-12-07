@@ -7,7 +7,7 @@
 
   const highlightColor = "var(--color-module-highlight)";
 
-  const DEFAULT_HANDLE_STYLE = "width: 12px; height: 12px;";
+  const DEFAULT_HANDLE_STYLE = "width: 10px; height: 10px;";
 
   const HANDLE_INSET = 20;
   const HANDLE_OFFSET = 73;
@@ -91,11 +91,10 @@
   const editor = useEditor();
 
   function handleStyle(kind: PortKind, portName: string): string {
-    const color = resolveHandleColor(portName);
-    let style = DEFAULT_HANDLE_STYLE;
-    if (color) style += `background-color: ${color};`;
+    const color = resolveHandleColor(portName) ?? "currentColor";
+    let style = `${DEFAULT_HANDLE_STYLE} background-color: transparent; border: ${PORT_RING_WIDTH}px solid ${color};`;
     if (editor.isInstancePort(id, kind, portName)) {
-      style += `outline: ${PORT_RING_WIDTH}px solid ${color ?? "currentColor"}; outline-offset: ${PORT_RING_GAP}px;`;
+      style += `outline: ${PORT_RING_WIDTH}px solid ${color}; outline-offset: ${PORT_RING_GAP}px;`;
     }
     return style;
   }

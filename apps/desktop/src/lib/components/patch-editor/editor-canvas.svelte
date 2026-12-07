@@ -683,10 +683,10 @@
     stroke-width: 8px;
     stroke-opacity: var(--connection-opacity, 1);
   }
-  /* Between two instance-side ports: as wide as the ring around those ports
-     (node-base.svelte). */
+  /* Between two instance-side ports: wider than the others, narrower than the
+     18px ring around those ports (node-base.svelte). */
   :global(.svelte-flow__edge .svelte-flow__edge-path.instance-side) {
-    stroke-width: 20px;
+    stroke-width: 14px;
   }
   :global(.svelte-flow__edge.selected .svelte-flow__edge-path) {
     stroke-opacity: 1;
@@ -695,7 +695,7 @@
     stroke-opacity: var(--connection-opacity, 1);
   }
   :global(.svelte-flow__connection-path.instance-side) {
-    stroke-width: 20px;
+    stroke-width: 14px;
   }
   :global(.svelte-flow__resize-control.handle) {
     border: calc(var(--resize-control-size) * 1.5) solid var(--resize-control-color);

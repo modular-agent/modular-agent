@@ -114,7 +114,7 @@
   {labelStyle}
   {markerStart}
   {markerEnd}
-  interactionWidth={interactionWidth ?? (instanceSide ? 20 : 8)}
+  interactionWidth={interactionWidth ?? (instanceSide ? 14 : 8)}
   style={edgeStyle}
   class={instanceSide ? "instance-side" : undefined}
 />
