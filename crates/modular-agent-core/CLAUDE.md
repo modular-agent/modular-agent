@@ -52,7 +52,7 @@ cargo test -p modular-agent-core --features test-utils --test stress_test
    - `apply_global_configs` rebuilds every definition's global configs from the defaults plus the effective settings each time, so a key removed from the settings gets its default back. `${VAR}` is expanded only there and only in the winning value, never on `save`, so secrets are not written back and an unset variable in an overridden value is not an error. Anything that cannot be applied comes back as a `WorkspaceWarning { source, kind: WarningKind }` and the host decides (`ma` refuses to start except on `UnknownModule`, which it only logs; the desktop logs and continues).
    - `patch_file` maps a name to `patches/<a>/<b>.json` (`.json` appended, never substituted). Hosts make the workspace their working directory, so relative paths in patches resolve against it.
 
-8. **Log records** (`ModularAgentEvent::ModuleLog`): modules emit them with `ModuleOutput::emit_log(ModuleLogLevel, message)` (the std Log node does); each host writes them to its own logger under the `modular_agent::patch` target. `ModuleLogLevel` is core's own type so core stays independent of `log` / `tracing`.
+8. **Log records** (`ModularAgentEvent::ModuleLog`): modules emit them with `ModuleOutput::emit_log(ModuleLogLevel, message)` (the std Log node does); each host writes them to its own logger under the `modular_agent::patch` target. `ModuleLogLevel` is core's own type, so a module needs no logging crate to emit one.
 
 ## Message Flow
 
@@ -295,6 +295,39 @@ different types never share a key.
   while idle because a local server is a process that may hold state between calls, and
   retired when a call fails at the transport.
 
+## Execution Trace
+
+Core and the llm crate report what a running patch does through `tracing` (`trace.rs`),
+all under the target `modular_agent::trace` (`trace::TARGET`). Core keeps nothing: where
+the records go is up to the subscriber the host installs, and without one nothing is
+formatted.
+
+| Record | Level | Fields |
+|---|---|---|
+| span `module.process` — one value processed by a module | INFO | `patch`, `patch_name`, `node`, `instance`, `module`, `def`, `flow`, `port` |
+| event `in` — the value, inside that span | DEBUG | `value` |
+| event `out` — a value leaving a port | DEBUG | `patch`, `patch_name`, `node`, `instance`, `module`, `flow`, `port`, `value` |
+| event `dropped` — a value a connection's policy discarded | DEBUG | `module`, `port`, `to_module`, `to_port`, `dropped` (`new` / `old`) |
+| event `process failed` / `start failed` | ERROR | `error` (and the module's place, for a start) |
+| span `tool.call` — `call_tool`, whatever the tool | INFO | `tool`, `call_id`, `flow`, `call_instance` |
+| events `args` / `result` / `tool failed` / `cancelled`, inside that span | DEBUG / DEBUG / ERROR / DEBUG | `value` / `value` / `error` / — |
+| events `instance created` / `instance released` | INFO | `patch`, `instance` |
+| span `llm.request` (llm crate) — one request, to the end of its response | INFO | `provider`, `model`, `stream`, `stop_reason`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` |
+| event `retrying`, inside that span | WARN | `attempt`, `error` |
+
+- **Place**: `node` is the node id and `module` the runtime id. A copy made for an
+  instance is gone once the instance is released, so every record carries what still
+  means something afterwards: patch, node and `instance` (`scoped:<id>` or
+  `persistent:<key>`; absent in the primary instance).
+- **Calls and instances** are tied by fields, not by span parents: a module's
+  `process()` runs in its own task, so the span of a downstream module is not a child of
+  the one that sent the value. `flow` is the context id. A `per_call` Custom Tool call
+  records the instance it made as `call_instance` on its `tool.call` span, and the
+  records of the modules that ran the call have the same value as `instance`.
+- **Values** are written by `ValuePreview`: JSON-like text cut off at 2048 bytes, an
+  image as `<image WxH>`, a tensor as `<tensor len=N>`. Request and response bodies of
+  the LLM are not recorded; the messages are the values on the module's ports.
+
 ## Built-in Channel Modules
 
 External modules use the process-wide channels, where a host talks to a patch:
@@ -399,6 +432,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `value.rs` | Value type system and serialization |
 | `definition.rs` | Module metadata and configuration specs |
 | `tool.rs` | Tool trait and registry for LLM tool calling |
+| `trace.rs` | The `tracing` target, the `module.process` span and `ValuePreview`: what a patch's execution reports (see Execution Trace) |
 | `resource.rs` | `Resource<R>`, `ResourceOptions` and `ModularAgent::resource`: what modules share by key, released with its last user |
 | `mcp.rs` | MCP tools from `mcp.json`: `register_tools_from_mcp_json(&ma, path)`, one connection per server |
 | `mcp_server.rs` | Built-in MCP server: `mcp_router` returns an axum Router for `/mcp`; the host binds and serves it, and must call `McpServerHandle::stop` before its graceful shutdown (open SSE streams otherwise keep it waiting) |

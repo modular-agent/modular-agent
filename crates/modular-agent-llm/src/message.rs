@@ -10,6 +10,8 @@ use crate::retry::RetryPolicy;
 use crate::summarize::{
     SUMMARY_RETRY_BASE_DELAY_MS, SUMMARY_TIMEOUT_SECS, build_summary_prompt, summarize,
 };
+use crate::trace::request_span;
+use tracing::Instrument;
 
 const CATEGORY: &str = "LLM/Message";
 
@@ -776,7 +778,10 @@ async fn summarize_and_prune(
     let retry = RetryPolicy::from_configs(0, SUMMARY_RETRY_BASE_DELAY_MS, SUMMARY_TIMEOUT_SECS);
     let cap =
         (summary_max_tokens > 0).then(|| u32::try_from(summary_max_tokens).unwrap_or(u32::MAX));
-    let summary = match summarize(module.ma(), ctx, model_id, prompt, retry, cap).await {
+    let summary = match summarize(module.ma(), ctx, model_id, prompt, retry, cap)
+        .instrument(request_span(model_id, false))
+        .await
+    {
         Ok(summary) => summary,
         Err(Error::Cancelled) => return Ok(()),
         Err(e) => {

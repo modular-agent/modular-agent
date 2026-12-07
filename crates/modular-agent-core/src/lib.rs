@@ -71,6 +71,7 @@ pub mod llm;
 #[cfg(feature = "llm")]
 pub mod session;
 pub mod tool;
+pub mod trace;
 
 #[cfg(feature = "mcp")]
 pub mod mcp;

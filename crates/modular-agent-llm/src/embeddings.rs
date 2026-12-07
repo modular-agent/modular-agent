@@ -4,6 +4,16 @@ use modular_agent_core::{
 };
 
 use crate::provider::{ModelIdentifier, ProviderKind};
+#[cfg_attr(
+    not(any(feature = "openai", feature = "claude")),
+    allow(unused_imports)
+)]
+use crate::trace::request_span;
+#[cfg_attr(
+    not(any(feature = "openai", feature = "claude")),
+    allow(unused_imports)
+)]
+use tracing::Instrument;
 
 #[cfg(feature = "openai")]
 use crate::openai_client;
@@ -66,6 +76,11 @@ impl AsModule for EmbeddingsModule {
         // Get common configs
         let config_options = self.configs()?.get_object_or_default(CONFIG_OPTIONS);
 
+        #[cfg_attr(
+            not(any(feature = "openai", feature = "claude")),
+            allow(unused_variables)
+        )]
+        let span = request_span(&model_id, false);
         // Route to appropriate provider
         match model_id.provider {
             #[cfg(feature = "claude")]
@@ -76,6 +91,7 @@ impl AsModule for EmbeddingsModule {
             #[cfg(feature = "openai")]
             ProviderKind::OpenAI => {
                 self.process_openai(ctx, port, value, &model_id, config_options)
+                    .instrument(span)
                     .await
             }
             #[allow(unreachable_patterns)]

@@ -5,6 +5,16 @@ use modular_agent_core::{
 
 use crate::provider::{ModelIdentifier, ProviderKind};
 use crate::retry::RetryPolicy;
+#[cfg_attr(
+    not(any(feature = "openai", feature = "claude")),
+    allow(unused_imports)
+)]
+use crate::trace::request_span;
+#[cfg_attr(
+    not(any(feature = "openai", feature = "claude")),
+    allow(unused_imports)
+)]
+use tracing::Instrument;
 
 #[cfg(feature = "openai")]
 use crate::openai_client;
@@ -124,6 +134,11 @@ impl AsModule for CompletionModule {
         // model) leaves a configured max_tokens unclamped.
         let model_max_tokens = crate::capabilities::resolve_entry(&model_id).max_tokens;
 
+        #[cfg_attr(
+            not(any(feature = "openai", feature = "claude")),
+            allow(unused_variables)
+        )]
+        let span = request_span(&model_id, false);
         // Route to appropriate provider
         match model_id.provider {
             #[cfg(feature = "claude")]
@@ -144,6 +159,7 @@ impl AsModule for CompletionModule {
                     top_p,
                     retry,
                 )
+                .instrument(span)
                 .await
             }
             #[allow(unreachable_patterns)]

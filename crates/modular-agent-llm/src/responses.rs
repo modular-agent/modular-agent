@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::openai_client;
 use crate::provider::{ModelIdentifier, ProviderKind};
 use crate::retry::RetryPolicy;
+use crate::trace::{record_response, request_span};
+use tracing::Instrument;
 
 const CATEGORY: &str = "LLM";
 
@@ -201,6 +203,7 @@ impl AsModule for ResponsesModule {
             caps.image_input == Some(false),
         );
 
+        let span = request_span(&model_id, use_stream);
         self.process_response(
             ctx,
             messages,
@@ -215,6 +218,7 @@ impl AsModule for ResponsesModule {
             top_p,
             retry,
         )
+        .instrument(span)
         .await
     }
 }
@@ -362,6 +366,7 @@ impl ResponsesModule {
         message.id = Some(id.to_string());
         message.stop_reason = stop_reason_from_response(&response, message.tool_calls.is_some());
         message.usage = usage_from_response(&response);
+        record_response(&message);
 
         // Output message before the Done event: ChatModule's ordering, so a
         // `done`-triggered consumer always sees the final message routed.
@@ -590,6 +595,7 @@ impl ResponsesModule {
                     message.stop_reason =
                         stop_reason_from_response(&response, !tool_calls.is_empty());
                     message.usage = usage_from_response(&response);
+                    record_response(message);
                 }
                 openai_client::ResponseStreamEvent::Completed { response } => {
                     // Emit the final, non-streaming message so downstream modules act on it once.
@@ -601,6 +607,7 @@ impl ResponsesModule {
                     message.stop_reason =
                         stop_reason_from_response(&response, !tool_calls.is_empty());
                     message.usage = usage_from_response(&response);
+                    record_response(message);
                     // Final message first, Done after (ChatModule's ordering),
                     // so a `done`-triggered consumer sees the final routed.
                     self.output(
