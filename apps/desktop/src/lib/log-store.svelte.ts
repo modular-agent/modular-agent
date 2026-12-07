@@ -87,7 +87,7 @@ export async function initLogging(): Promise<() => void> {
   const originalError = console.error;
   const originalDebug = console.debug;
 
-  // 1. Attach logger to capture all log events (Rust + forwarded JS) into the store
+  // 1. Listen for `ma:log` to put every line of the backend's log (Rust + forwarded JS) into the store
   const unlisten = await listen<LogLine>("ma:log", ({ payload: { level, message } }) => {
     try {
       logStore.addEntry(level, message);

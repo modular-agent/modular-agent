@@ -5,6 +5,7 @@ use modular_agent_core::{
 use std::path::Path;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::select;
+use tracing_subscriber::fmt::format::FmtSpan;
 
 #[derive(Parser)]
 #[command(name = "cli")]
@@ -30,10 +31,13 @@ struct Args {
 async fn main() -> Result<()> {
     let args = Args::parse();
 
-    // Initialize logging if verbose
+    // Initialize logging if verbose. A span (a value processed by a module,
+    // a tool call) is written when it closes.
     if args.verbose {
-        env_logger::Builder::new()
-            .filter_level(log::LevelFilter::Info)
+        tracing_subscriber::fmt()
+            .with_writer(std::io::stderr)
+            .with_max_level(tracing::Level::INFO)
+            .with_span_events(FmtSpan::CLOSE)
             .init();
     }
 
