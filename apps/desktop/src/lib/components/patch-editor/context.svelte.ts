@@ -1073,41 +1073,11 @@ export class EditorState {
     );
   }
 
-  async handleNodeDragStop(targetNode: PatchNode | null) {
-    this.draggingFreeSize = false;
-    // targetNode === null means the drag came from the selection overlay
-    // (NodeSelection). XYDrag fires onselectiondragstop right after this call —
-    // leave dragStartPositions for handleSelectionDragStop to consume and clear.
-    if (!targetNode) return;
-    const startPositions = this.dragStartPositions;
-    this.dragStartPositions = null;
-
-    // Build deltas from stored start positions
-    const deltas: NodePositionDelta[] = [];
-    if (startPositions) {
-      const oldPos = startPositions.get(targetNode.id);
-      if (oldPos && (oldPos.x !== targetNode.position.x || oldPos.y !== targetNode.position.y)) {
-        deltas.push({
-          id: targetNode.id,
-          oldPosition: oldPos,
-          newPosition: { x: targetNode.position.x, y: targetNode.position.y },
-        });
-      }
-    }
-
-    // Persist to backend
-    await withErrorLog(
-      () => updateModuleSpec(targetNode.id, { x: targetNode.position.x, y: targetNode.position.y }),
-      "Failed to update node position",
-    );
-
-    if (deltas.length > 0) {
-      // Push only (SvelteFlow already moved the node). Don't re-execute.
-      this.history.push(new MoveNodesCommand(deltas));
-    }
-  }
-
-  async handleSelectionDragStop(draggedNodes: PatchNode[]) {
+  /**
+   * `draggedNodes` is every node the drag moved, not only the one under the
+   * pointer: dragging one node of a selection moves the others with it.
+   */
+  async handleNodeDragStop(draggedNodes: PatchNode[]) {
     this.draggingFreeSize = false;
     const startPositions = this.dragStartPositions;
     this.dragStartPositions = null;
@@ -1130,6 +1100,7 @@ export class EditorState {
     }
 
     if (deltas.length > 0) {
+      // Push only (SvelteFlow already moved the nodes). Don't re-execute.
       this.history.push(new MoveNodesCommand(deltas));
     }
   }

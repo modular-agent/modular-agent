@@ -16,7 +16,6 @@
     type NodeTypes,
     type OnDelete,
     type OnMove,
-    type OnSelectionDrag,
   } from "@xyflow/svelte";
   import { getPatchSpec } from "tauri-plugin-modular-agent-api";
 
@@ -454,24 +453,19 @@
     editor.hideModuleList();
   }
 
+  // The node drag events also fire for a drag of the selection overlay (with
+  // targetNode null) and carry every dragged node either way, so they are the
+  // only drag events handled. onselectiondragstop does not fire when one node
+  // of a selection is dragged.
   function handleNodeDragStart({ nodes }: { nodes: PatchNode[] }) {
-    editor.handleNodeDragStart(nodes);
-  }
-
-  function handleSelectionDragStart(_event: MouseEvent | TouchEvent, nodes: PatchNode[]) {
     editor.handleNodeDragStart(nodes);
   }
 
   const handleNodeDragStop: NodeTargetEventWithPointer<
     MouseEvent | TouchEvent,
     PatchNode
-  > = async ({ targetNode }) => {
-    await editor.handleNodeDragStop(targetNode ?? null);
-    updateMiniMapVisibility();
-  };
-
-  const handleSelectionDragStop: OnSelectionDrag = async (_event, draggedNodes) => {
-    await editor.handleSelectionDragStop(draggedNodes as PatchNode[]);
+  > = async ({ nodes }) => {
+    await editor.handleNodeDragStop(nodes);
     updateMiniMapVisibility();
   };
 
@@ -555,8 +549,6 @@
     onpanecontextmenu={handlePaneContextMenu}
     onselectionclick={handleSelectionClick}
     onselectioncontextmenu={handleSelectionContextMenu}
-    onselectiondragstart={handleSelectionDragStart}
-    onselectiondragstop={handleSelectionDragStop}
     snapGrid={editor.effectiveSnapGrid}
     zoomOnDoubleClick={false}
   >
