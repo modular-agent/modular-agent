@@ -455,18 +455,17 @@ async fn call_tool_traced(
     );
     async {
         tracing::debug!(target: TARGET, value = %ValuePreview(&args), "args");
-        if ctx.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-
-        let tool = {
-            let guard = registry().read();
-            guard.get_tool(name)
-        };
-
-        let result = match tool {
-            Some(tool) => tool.call(ctx, args).await,
-            None => Err(Error::Other(format!("Tool '{}' not found", name))),
+        let result = if ctx.is_cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            let tool = {
+                let guard = registry().read();
+                guard.get_tool(name)
+            };
+            match tool {
+                Some(tool) => tool.call(ctx, args).await,
+                None => Err(Error::Other(format!("Tool '{}' not found", name))),
+            }
         };
         match &result {
             Ok(value) => {

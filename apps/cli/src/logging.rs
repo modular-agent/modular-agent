@@ -138,9 +138,38 @@ impl EventFields {
             // What `tracing-log` adds to a `log` record: where it was
             // written, which the target already says.
             name if name.starts_with("log.") => {}
+            "time.busy" => self.set_millis("busy_ms", field.name(), value),
+            "time.idle" => self.set_millis("idle_ms", field.name(), value),
             name => self.set(name, value),
         }
     }
+
+    /// A closed span's timing, which the fmt layer hands over as text
+    /// (`102µs`), as a number of milliseconds under `key`. Text that does not
+    /// read as a duration stays as it came, under `name`.
+    fn set_millis(&mut self, key: &str, name: &str, value: JsonValue) {
+        match value.as_str().and_then(millis) {
+            Some(ms) => self.set(key, ms.into()),
+            None => self.set(name, value),
+        }
+    }
+}
+
+/// Milliseconds from what tracing-subscriber writes for a span's timing: a
+/// number followed by `ns`, `µs`, `ms` or `s`.
+fn millis(text: &str) -> Option<f64> {
+    let unit = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let number: f64 = text[..unit].parse().ok()?;
+    let ms = match &text[unit..] {
+        "ns" => number / 1e6,
+        "µs" => number / 1e3,
+        "ms" => number,
+        "s" => number * 1e3,
+        _ => return None,
+    };
+    // The text has at most two decimals of a nanosecond; rounding to that
+    // keeps the conversion from being written as 0.013900000000000001.
+    Some((ms * 1e8).round() / 1e8)
 }
 
 impl Visit for EventFields {
@@ -260,6 +289,32 @@ mod tests {
             [
                 ("module".to_string(), JsonValue::from("2")),
                 ("port".to_string(), JsonValue::from("in")),
+            ]
+        );
+    }
+
+    #[test]
+    fn millis_reads_each_unit() {
+        assert_eq!(millis("999ns"), Some(0.000999));
+        assert_eq!(millis("9.99ns"), Some(0.00000999));
+        assert_eq!(millis("102µs"), Some(0.102));
+        assert_eq!(millis("13.9µs"), Some(0.0139));
+        assert_eq!(millis("1.50ms"), Some(1.5));
+        assert_eq!(millis("12.3s"), Some(12300.0));
+        assert_eq!(millis("soon"), None);
+        assert_eq!(millis("5min"), None);
+    }
+
+    #[test]
+    fn a_span_timing_becomes_a_number_of_milliseconds() {
+        let mut fields = EventFields::default();
+        fields.set_millis("busy_ms", "time.busy", "102µs".into());
+        fields.set_millis("idle_ms", "time.idle", "soon".into());
+        assert_eq!(
+            fields.fields,
+            [
+                ("busy_ms".to_string(), JsonValue::from(0.102)),
+                ("time.idle".to_string(), JsonValue::from("soon")),
             ]
         );
     }

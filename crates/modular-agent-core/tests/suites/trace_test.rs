@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use ma::tool::get_tool;
 use ma::trace::TARGET;
 use ma::{ModularAgent, ModuleContext, Value};
+use tokio_util::sync::CancellationToken;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record as SpanRecord};
 use tracing::subscriber::DefaultGuard;
@@ -226,6 +227,22 @@ async fn a_process_error_is_reported_with_its_node() {
 
     net.stop().await;
     ma.quit();
+}
+
+#[tokio::test]
+async fn a_call_cancelled_before_it_starts_is_reported() {
+    let name = "trace_test_cancelled_before";
+    let (capture, _guard) = Capture::install();
+
+    let token = CancellationToken::new();
+    token.cancel();
+    let ctx = ModuleContext::new().with_cancel_token(token);
+    let result = ma::tool::call_tool(ctx, name, Value::unit()).await;
+    assert!(matches!(result, Err(ma::Error::Cancelled)));
+
+    let of_call = |e: &Entry| e.field("tool") == Some(name);
+    assert!(capture.find("cancelled", of_call).is_some());
+    assert!(capture.find("tool failed", of_call).is_none());
 }
 
 /// A Custom Tool answered by an Add module, which fails on anything but an
