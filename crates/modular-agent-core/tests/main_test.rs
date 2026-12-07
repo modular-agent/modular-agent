@@ -21,6 +21,7 @@ mod suites {
     mod saved_test;
     mod shutdown_test;
     mod start_failure_test;
+    mod trace_test;
     mod var_disabled_test;
     mod var_test;
     mod workspace_test;

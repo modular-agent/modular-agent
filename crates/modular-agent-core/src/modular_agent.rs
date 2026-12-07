@@ -10,6 +10,7 @@ use serde_json::Value as JsonValue;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, broadcast::error::RecvError, mpsc};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tracing::Instrument;
 
 use crate::FnvIndexMap;
 use crate::channel::{ChannelCell, ChannelKey};
@@ -27,6 +28,7 @@ use crate::registry;
 use crate::resource::Resources;
 use crate::saved::{InMemorySavedStore, SavedStore};
 use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
+use crate::trace::{TARGET, ValuePreview, process_span};
 use crate::value::Value;
 
 /// How long a producer waits for room on a connection before the wait is
@@ -1705,6 +1707,7 @@ impl ModularAgent {
 
             let module_clone = module.clone();
             let module_id_clone = module_id.to_string();
+            let at = self.trace_node(module_id);
             // base(): the module loop outlives this call, so it must not
             // stamp runtime events with the caller's origin.
             let ma = self.base();
@@ -1745,6 +1748,17 @@ impl ModularAgent {
                 };
                 if let Err(e) = started {
                     log::error!("Failed to start module {}: {}", module_id_clone, e);
+                    tracing::error!(
+                        target: TARGET,
+                        patch = at.patch,
+                        patch_name = at.patch_name,
+                        node = at.node,
+                        instance = at.instance,
+                        module = module_id_clone,
+                        def = def_name,
+                        error = %e,
+                        "start failed"
+                    );
                     // Status is already back to Init (Module::start
                     // resets it), so configs drained below cannot
                     // re-register runtime resources in
@@ -1819,7 +1833,16 @@ impl ModularAgent {
                         continue;
                     }
                     ma.emit_module_input(module_id_clone.clone(), port.clone());
-                    let fut = async { module_clone.lock().await.process(ctx, port, value).await };
+                    let span = process_span(&at, &module_id_clone, &def_name, ctx.id(), &port);
+                    let fut = async {
+                        tracing::debug!(target: TARGET, value = %ValuePreview(&value), "in");
+                        let r = module_clone.lock().await.process(ctx, port, value).await;
+                        if let Err(e) = &r {
+                            tracing::error!(target: TARGET, error = %e, "process failed");
+                        }
+                        r
+                    }
+                    .instrument(span);
                     tokio::select! {
                         biased;
                         _ = token.cancelled() => {

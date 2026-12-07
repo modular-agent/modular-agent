@@ -14,6 +14,7 @@ futures = { version = "0.3.31", optional = true }
 icu_normalizer = "2.1.1"
 im = { workspace = true }
 log = { workspace = true }
+tracing = { workspace = true }
 photon-rs = { version = "0.3.3", optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"], optional = true }
 serde = { workspace = true }

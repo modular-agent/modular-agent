@@ -38,6 +38,9 @@ use futures_util::{StreamExt, stream};
 use im::{Vector, vector};
 use regex::RegexSet;
 use tokio::sync::oneshot;
+use tracing::Instrument;
+
+use crate::trace::{TARGET, ValuePreview, instance_label};
 
 const CATEGORY: &str = "Core/Tool";
 
@@ -430,20 +433,53 @@ pub fn get_tool(name: &str) -> Option<Arc<Box<dyn Tool + Send + Sync>>> {
 ///
 /// The tool's result, or an error if the tool is not found or fails.
 pub async fn call_tool(ctx: ModuleContext, name: &str, args: Value) -> Result<Value> {
-    if ctx.is_cancelled() {
-        return Err(Error::Cancelled);
+    call_tool_traced(ctx, name, args, None).await
+}
+
+/// [`call_tool`] inside a `tool.call` span. `call_id` is the id the model
+/// gave the call, where the call comes from one.
+async fn call_tool_traced(
+    ctx: ModuleContext,
+    name: &str,
+    args: Value,
+    call_id: Option<&str>,
+) -> Result<Value> {
+    let span = tracing::info_span!(
+        target: TARGET,
+        "tool.call",
+        tool = name,
+        call_id,
+        flow = ctx.id(),
+        // Recorded by Custom Tool once it has made the instance of the call.
+        call_instance = tracing::field::Empty,
+    );
+    async {
+        tracing::debug!(target: TARGET, value = %ValuePreview(&args), "args");
+        if ctx.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+
+        let tool = {
+            let guard = registry().read();
+            guard.get_tool(name)
+        };
+
+        let result = match tool {
+            Some(tool) => tool.call(ctx, args).await,
+            None => Err(Error::Other(format!("Tool '{}' not found", name))),
+        };
+        match &result {
+            Ok(value) => {
+                tracing::debug!(target: TARGET, value = %ValuePreview(value), "result")
+            }
+            // Ended from outside; the tool did not fail.
+            Err(Error::Cancelled) => tracing::debug!(target: TARGET, "cancelled"),
+            Err(e) => tracing::error!(target: TARGET, error = %e, "tool failed"),
+        }
+        result
     }
-
-    let tool = {
-        let guard = registry().read();
-        guard.get_tool(name)
-    };
-
-    let Some(tool) = tool else {
-        return Err(Error::Other(format!("Tool '{}' not found", name)));
-    };
-
-    tool.call(ctx, args).await
+    .instrument(span)
+    .await
 }
 
 /// Builds an error tool-result message for a failed tool call.
@@ -626,7 +662,14 @@ async fn execute_tool_call(ctx: &ModuleContext, call: &ToolCall) -> Message {
             return error_tool_result(call, format!("Failed to parse tool call parameters: {}", e));
         }
     };
-    match call_tool(ctx.clone(), call.function.name.as_str(), args).await {
+    let called = call_tool_traced(
+        ctx.clone(),
+        call.function.name.as_str(),
+        args,
+        call.function.id.as_deref(),
+    )
+    .await;
+    match called {
         Ok(tool_resp) => {
             let mut msg = Message::tool_with_content(
                 call.function.name.clone(),
@@ -1259,7 +1302,12 @@ impl CustomTool {
                 CallInstance::Inherit | CallInstance::None => None,
             };
             let (ctx, key) = match &scoped {
-                Some(scoped) => (scoped.enter(&ctx), CallKey::Instance(scoped.id().clone())),
+                Some(scoped) => {
+                    // What ties this call to the records of the modules that
+                    // run it, which carry the same instance.
+                    tracing::Span::current().record("call_instance", instance_label(scoped.id()));
+                    (scoped.enter(&ctx), CallKey::Instance(scoped.id().clone()))
+                }
                 None => {
                     let key = CallKey::Flow(ctx.id());
                     (ctx, key)

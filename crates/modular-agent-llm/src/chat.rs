@@ -6,6 +6,16 @@ use modular_agent_core::{
 
 use crate::provider::{CacheRetention, ModelIdentifier, ProviderKind};
 use crate::retry::RetryPolicy;
+#[cfg_attr(
+    not(any(feature = "openai", feature = "claude")),
+    allow(unused_imports)
+)]
+use crate::trace::{record_response, request_span};
+#[cfg_attr(
+    not(any(feature = "openai", feature = "claude")),
+    allow(unused_imports)
+)]
+use tracing::Instrument;
 
 #[cfg(feature = "openai")]
 use crate::openai_client;
@@ -248,6 +258,11 @@ impl AsModule for ChatModule {
             caps.image_input == Some(false),
         );
 
+        #[cfg_attr(
+            not(any(feature = "openai", feature = "claude")),
+            allow(unused_variables)
+        )]
+        let span = request_span(&model_id, use_stream);
         // Route to appropriate provider
         match model_id.provider {
             #[cfg(feature = "claude")]
@@ -267,6 +282,7 @@ impl AsModule for ChatModule {
                     retry,
                     cache_retention,
                 )
+                .instrument(span)
                 .await
             }
             #[cfg(feature = "openai")]
@@ -286,6 +302,7 @@ impl AsModule for ChatModule {
                     retry,
                     cache_retention,
                 )
+                .instrument(span)
                 .await
             }
             #[allow(unreachable_patterns)]
@@ -415,6 +432,7 @@ impl ChatModule {
                     .as_deref()
                     .map(openai_client::normalize_finish_reason);
                 message.usage = usage;
+                record_response(&message);
 
                 self.output(
                     ctx.clone(),
@@ -669,6 +687,7 @@ impl ChatModule {
             .as_deref()
             .map(openai_client::normalize_finish_reason);
         message.usage = usage;
+        record_response(message);
         self.output(
             ctx.clone(),
             PORT_MESSAGE.to_string(),
@@ -826,6 +845,7 @@ impl ChatModule {
 
             let mut message = claude_client::message_from_claude_response(&response);
             message.id = Some(id.clone());
+            record_response(&message);
 
             self.output(
                 ctx.clone(),
@@ -1079,6 +1099,7 @@ impl ChatModule {
                     message.streaming = false;
                     message.stop_reason = stop_reason.clone();
                     message.usage = usage;
+                    record_response(message);
                     message.content = crate::content::content_from_blocks(&blocks);
                     if !tool_calls.is_empty() {
                         message.tool_calls = Some(tool_calls.clone().into());

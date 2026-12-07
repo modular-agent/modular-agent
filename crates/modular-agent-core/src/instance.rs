@@ -37,6 +37,7 @@ use crate::error::{Error, Result};
 use crate::id::new_id;
 use crate::modular_agent::{ConnectionTarget, ModularAgent, QueueDepth};
 use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
+use crate::trace::{TARGET, TraceNode, instance_label};
 
 const DEFAULT_MAX_INSTANCES: usize = 256;
 const DEFAULT_RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -867,6 +868,12 @@ impl ModularAgent {
         if let Some(instance) = self.instances.state.lock().instance_mut(patch_id, id) {
             instance.ready = true;
         }
+        tracing::info!(
+            target: TARGET,
+            patch = patch_id,
+            instance = instance_label(id),
+            "instance created"
+        );
         self.emit_patch_instances_changed(patch_id.to_string());
         Ok(())
     }
@@ -957,6 +964,12 @@ impl ModularAgent {
             }
         }
         self.remove_instance_channels(patch_id, id);
+        tracing::info!(
+            target: TARGET,
+            patch = patch_id,
+            instance = instance_label(id),
+            "instance released"
+        );
         self.emit_patch_instances_changed(patch_id.to_string());
     }
 
@@ -1167,6 +1180,34 @@ impl ModularAgent {
             .nodes
             .get(module_id)
             .is_some_and(|node| node.instance.is_some())
+    }
+
+    /// Where a module is, for the records of its execution.
+    pub(crate) fn trace_node(&self, module_id: &str) -> TraceNode {
+        let Some((patch, node, instance)) = ({
+            let state = self.instances.state.lock();
+            state.nodes.get(module_id).map(|node| {
+                (
+                    node.patch_id.clone(),
+                    node.node_id.clone(),
+                    node.instance.as_ref().map(instance_label),
+                )
+            })
+        }) else {
+            return TraceNode::default();
+        };
+        let patch_name = self
+            .patch_names
+            .lock()
+            .iter()
+            .find(|(_, id)| **id == patch)
+            .map(|(name, _)| name.clone());
+        TraceNode {
+            patch,
+            patch_name,
+            node,
+            instance,
+        }
     }
 
     // Delivery

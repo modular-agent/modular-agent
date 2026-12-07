@@ -7,6 +7,8 @@ pub mod message;
 #[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
 pub(crate) mod models_config;
 pub mod provider;
+#[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
+pub(crate) mod trace;
 
 // The registry itself is feature-independent, but its pub(crate) helpers
 // (resolve_entry, clamp_max_tokens) are only consumed by the provider request

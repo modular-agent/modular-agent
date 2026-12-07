@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use modular_agent_core::Error;
 use modular_agent_core::Result;
+use modular_agent_core::trace::TARGET;
 
 /// Upper bound for a single backoff sleep so a huge `Retry-After` value cannot
 /// stall a turn indefinitely.
@@ -73,8 +74,9 @@ where
                     } => *d,
                     _ => base.saturating_mul(2u32.saturating_pow(attempt)),
                 };
-                tokio::time::sleep(delay.min(MAX_DELAY)).await;
                 attempt += 1;
+                tracing::warn!(target: TARGET, attempt, error = %e, "retrying");
+                tokio::time::sleep(delay.min(MAX_DELAY)).await;
             }
             other => return other,
         }
