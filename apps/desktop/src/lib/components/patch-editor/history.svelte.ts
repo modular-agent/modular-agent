@@ -62,11 +62,25 @@ const COALESCE_WINDOW_MS = 500;
 export class CommandHistory {
   undoStack = $state.raw<Command[]>([]);
   redoStack = $state.raw<Command[]>([]);
-  canUndo = $derived(this.undoStack.length > 0);
-  canRedo = $derived(this.redoStack.length > 0);
   /** Index into the undo stack marking the last-saved position. -1 = unreachable (permanently dirty until next save). */
   savedIndex = $state(0);
-  dirty = $derived(this.undoStack.length !== this.savedIndex);
+
+  // Getters, not $derived: a history outlives the editor that created it (the
+  // cache keeps it while the tab is open, the editor goes when the route
+  // changes), and a $derived stops updating once its creating component is
+  // destroyed.
+  get canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  get canRedo(): boolean {
+    return this.redoStack.length > 0;
+  }
+
+  get dirty(): boolean {
+    return this.undoStack.length !== this.savedIndex;
+  }
+
   executing = false;
   /**
    * Monotonic counter of local mutations (command execute/undo/redo/push).
