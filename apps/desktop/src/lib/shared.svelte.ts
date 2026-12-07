@@ -13,6 +13,7 @@ import type {
   PatchInstancesChangedMessage,
   PatchRemovedMessage,
   PatchRunningChangedMessage,
+  PatchSavedMessage,
   PatchStructureChangedMessage,
 } from "./types";
 
@@ -83,6 +84,10 @@ class SharedPatchEvents {
   // started from MCP, auto-start, or another window leaves the UI showing the
   // state it had when the tab was opened.
   runningChanged = $state<Record<string, { running: boolean; seq: number }>>({});
+
+  // patchId → latest seq of an externally-originated save. Our own save
+  // writes the file itself and marks the editor saved where it does so.
+  saved = $state<Record<string, number>>({});
 }
 
 export const sharedPatchEvents = new SharedPatchEvents();
@@ -145,6 +150,11 @@ $effect.root(() => {
     if (!isExternalOrigin(event.payload.origin)) return;
     const { patch_id, running } = event.payload;
     sharedPatchEvents.runningChanged[patch_id] = { running, seq: ++eventSeq };
+  });
+
+  listen<PatchSavedMessage>("ma:patch_saved", (event) => {
+    if (!isExternalOrigin(event.payload.origin)) return;
+    sharedPatchEvents.saved[event.payload.patch_id] = ++eventSeq;
   });
 
   // Deliberately not origin-filtered: a sidebar delete goes through the plugin

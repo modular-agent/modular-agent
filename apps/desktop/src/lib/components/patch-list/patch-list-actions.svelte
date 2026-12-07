@@ -2,11 +2,10 @@
   import EllipsisVerticalIcon from "@lucide/svelte/icons/ellipsis-vertical";
   import { startPatch, stopPatch } from "tauri-plugin-modular-agent-api";
 
-  import { invalidateAll } from "$app/navigation";
-
   import RunSwitch from "$lib/components/run-switch.svelte";
   import { Button } from "$lib/components/ui/button";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
+  import { loadedPatchesStore } from "$lib/loaded-patches-store.svelte";
   import { setPatchAutoStart } from "$lib/modular_agent";
 
   type Props = {
@@ -18,27 +17,20 @@
 
   let { id, name, running, run_on_start }: Props = $props();
 
-  // start and stop
-
-  async function handleStart() {
-    await startPatch(id);
-    running = true;
-  }
-
-  async function handleStop() {
-    await stopPatch(id);
-    running = false;
-  }
-
   async function handleRunOnStart() {
     await setPatchAutoStart(name, !run_on_start);
-    // run_on_start is derived from the workspace at load time, so re-run load
-    await invalidateAll();
+    // No event says the workspace's auto-start list changed
+    await loadedPatchesStore.refresh();
   }
 </script>
 
 <div class="flex items-center justify-end gap-2">
-  <RunSwitch running={running ?? false} onStart={handleStart} onStop={handleStop} />
+  <!-- `running` follows the store, which re-reads on the backend's event -->
+  <RunSwitch
+    running={running ?? false}
+    onStart={() => startPatch(id)}
+    onStop={() => stopPatch(id)}
+  />
 
   <DropdownMenu.Root>
     <DropdownMenu.Trigger>

@@ -226,6 +226,8 @@ export class EditorState {
   private lastStructureSeq = 0;
   // Last consumed run-state seq, so a replayed record doesn't undo a local toggle
   private lastRunningSeq = 0;
+  // Last consumed external-save seq
+  private lastSavedSeq = 0;
   private externalMergeTimer: ReturnType<typeof setTimeout> | null = null;
   // Generation token: only the most recently started merge/reload may apply
   // its fetched snapshot, so overlapping runs cannot finish out of order.
@@ -244,6 +246,7 @@ export class EditorState {
     this.lastStructureSeq =
       props.flow().baseStructureSeq ?? sharedPatchEvents.structureChanged[props.patch_id()] ?? 0;
     this.lastRunningSeq = sharedPatchEvents.runningChanged[props.patch_id()]?.seq ?? 0;
+    this.lastSavedSeq = sharedPatchEvents.saved[props.patch_id()] ?? 0;
 
     // Merge externally-originated structure changes into the canvas.
     // Tracks only this patch's key in the shared record.
@@ -279,6 +282,17 @@ export class EditorState {
         if (!entry || entry.seq <= this.lastRunningSeq) return;
         this.lastRunningSeq = entry.seq;
         this.running = entry.running;
+      });
+    });
+
+    // A save made outside this window (MCP) wrote what the backend holds, and
+    // every local edit is in the backend as soon as it is made.
+    $effect(() => {
+      const seq = sharedPatchEvents.saved[this.patch_id] ?? 0;
+      untrack(() => {
+        if (seq <= this.lastSavedSeq) return;
+        this.lastSavedSeq = seq;
+        this.history.markSaved();
       });
     });
 
@@ -1274,8 +1288,12 @@ export class EditorState {
         this.nodes = result.nodes;
         this.edges = result.edges;
         this.history.purgeInvalidated(result.removedModuleIds, result.removedConnKeys);
-        // Backend content diverged from the last save
-        this.history.savedIndex = -1;
+        // Backend content diverged from the last save, unless an external
+        // save came after the change: this merge then only catches up with
+        // what that save wrote.
+        const saved = sharedPatchEvents.saved[this.patch_id] ?? 0;
+        const changed = sharedPatchEvents.structureChanged[this.patch_id] ?? 0;
+        if (saved <= changed) this.history.savedIndex = -1;
       }
       this.running = target.running;
     } catch (e) {
