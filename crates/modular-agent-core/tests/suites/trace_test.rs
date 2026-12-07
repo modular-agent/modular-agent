@@ -1,20 +1,9 @@
 extern crate modular_agent_core as ma;
 
-use std::collections::HashMap;
-use std::fmt::Debug;
-use std::sync::{Arc, Mutex};
-
+use ma::test_utils::{TraceCapture, TraceEntry};
 use ma::tool::get_tool;
-use ma::trace::TARGET;
 use ma::{ModularAgent, ModuleContext, Value};
 use tokio_util::sync::CancellationToken;
-use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record as SpanRecord};
-use tracing::subscriber::DefaultGuard;
-use tracing::{Event, Subscriber};
-use tracing_subscriber::layer::{Context, SubscriberExt};
-use tracing_subscriber::registry::LookupSpan;
-use tracing_subscriber::{Layer, Registry};
 
 use crate::common::modules::{AddModule, CONFIG_ADD, PORT_IN, PORT_OUT};
 use crate::common::net::{Net, instance_count, until};
@@ -22,124 +11,6 @@ use crate::common::net::{Net, instance_count, until};
 const CUSTOM_TOOL_DEF: &str = "modular_agent_core::tool::CustomToolModule";
 const TOOL_IN: &str = "tool_in";
 const TOOL_OUT: &str = "tool_out";
-
-type Fields = HashMap<String, String>;
-
-/// A span, once it has closed, or an event.
-#[derive(Clone, Debug)]
-struct Entry {
-    /// The span's name, or the event's message.
-    name: String,
-
-    /// The fields of the span or event. An event also has the fields of the
-    /// spans it happened in, its own taking precedence.
-    fields: Fields,
-}
-
-impl Entry {
-    fn field(&self, name: &str) -> Option<&str> {
-        self.fields.get(name).map(String::as_str)
-    }
-}
-
-/// Keeps what the patch reports under [`TARGET`].
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<Entry>>>);
-
-impl Capture {
-    /// Installs the capture for the current thread, which under
-    /// `#[tokio::test]` runs every task of the test.
-    fn install() -> (Self, DefaultGuard) {
-        let capture = Capture::default();
-        let guard = tracing::subscriber::set_default(Registry::default().with(capture.clone()));
-        (capture, guard)
-    }
-
-    fn entries(&self, name: &str) -> Vec<Entry> {
-        let entries = self.0.lock().unwrap();
-        entries.iter().filter(|e| e.name == name).cloned().collect()
-    }
-
-    fn find(&self, name: &str, matches: impl Fn(&Entry) -> bool) -> Option<Entry> {
-        self.entries(name).into_iter().find(|e| matches(e))
-    }
-}
-
-#[derive(Default)]
-struct FieldVisitor(Fields);
-
-impl Visit for FieldVisitor {
-    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
-        self.0
-            .insert(field.name().to_string(), format!("{value:?}"));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.0.insert(field.name().to_string(), value.to_string());
-    }
-}
-
-impl<S> Layer<S> for Capture
-where
-    S: Subscriber + for<'a> LookupSpan<'a>,
-{
-    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
-        let mut visitor = FieldVisitor::default();
-        attrs.record(&mut visitor);
-        if let Some(span) = ctx.span(id) {
-            span.extensions_mut().insert(visitor.0);
-        }
-    }
-
-    fn on_record(&self, id: &Id, values: &SpanRecord<'_>, ctx: Context<'_, S>) {
-        let Some(span) = ctx.span(id) else {
-            return;
-        };
-        let mut extensions = span.extensions_mut();
-        if let Some(fields) = extensions.get_mut::<Fields>() {
-            let mut visitor = FieldVisitor(std::mem::take(fields));
-            values.record(&mut visitor);
-            *fields = visitor.0;
-        }
-    }
-
-    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        if event.metadata().target() != TARGET {
-            return;
-        }
-        let mut fields = Fields::new();
-        if let Some(scope) = ctx.event_scope(event) {
-            for span in scope.from_root() {
-                if let Some(of_span) = span.extensions().get::<Fields>() {
-                    fields.extend(of_span.clone());
-                }
-            }
-        }
-        let mut visitor = FieldVisitor(fields);
-        event.record(&mut visitor);
-        let mut fields = visitor.0;
-        let name = fields.remove("message").unwrap_or_default();
-        self.0.lock().unwrap().push(Entry { name, fields });
-    }
-
-    fn on_close(&self, id: Id, ctx: Context<'_, S>) {
-        let Some(span) = ctx.span(&id) else {
-            return;
-        };
-        if span.metadata().target() != TARGET {
-            return;
-        }
-        let fields = span
-            .extensions()
-            .get::<Fields>()
-            .cloned()
-            .unwrap_or_default();
-        self.0.lock().unwrap().push(Entry {
-            name: span.name().to_string(),
-            fields,
-        });
-    }
-}
 
 async fn setup() -> ModularAgent {
     let ma = ModularAgent::init().unwrap();
@@ -153,7 +24,7 @@ async fn node_id(ma: &ModularAgent, module_id: &str) -> String {
 
 #[tokio::test]
 async fn a_processed_value_is_reported_with_its_node_and_values() {
-    let (capture, _guard) = Capture::install();
+    let (capture, _guard) = TraceCapture::install();
     let ma = setup().await;
     let net = Net::new(&ma);
     let source = net.source().await;
@@ -168,7 +39,7 @@ async fn a_processed_value_is_reported_with_its_node_and_values() {
     net.emit(&source, Value::integer(1)).await;
     rx.recv().await.unwrap();
     let add_node = node_id(&ma, &add).await;
-    let of_add = |e: &Entry| e.field("node") == Some(&add_node);
+    let of_add = |e: &TraceEntry| e.field("node") == Some(&add_node);
     until("the span has closed", || {
         capture.find("module.process", of_add).is_some()
     })
@@ -199,7 +70,7 @@ async fn a_processed_value_is_reported_with_its_node_and_values() {
 
 #[tokio::test]
 async fn a_process_error_is_reported_with_its_node() {
-    let (capture, _guard) = Capture::install();
+    let (capture, _guard) = TraceCapture::install();
     let ma = setup().await;
     let net = Net::new(&ma);
     let source = net.source().await;
@@ -232,7 +103,7 @@ async fn a_process_error_is_reported_with_its_node() {
 #[tokio::test]
 async fn a_call_cancelled_before_it_starts_is_reported() {
     let name = "trace_test_cancelled_before";
-    let (capture, _guard) = Capture::install();
+    let (capture, _guard) = TraceCapture::install();
 
     let token = CancellationToken::new();
     token.cancel();
@@ -240,7 +111,7 @@ async fn a_call_cancelled_before_it_starts_is_reported() {
     let result = ma::tool::call_tool(ctx, name, Value::unit()).await;
     assert!(matches!(result, Err(ma::Error::Cancelled)));
 
-    let of_call = |e: &Entry| e.field("tool") == Some(name);
+    let of_call = |e: &TraceEntry| e.field("tool") == Some(name);
     assert!(capture.find("cancelled", of_call).is_some());
     assert!(capture.find("tool failed", of_call).is_none());
 }
@@ -270,7 +141,7 @@ async fn adding_tool(net: &Net, name: &str) -> String {
 #[tokio::test]
 async fn a_released_call_instance_leaves_its_values_and_errors() {
     let name = "trace_test_per_call";
-    let (capture, _guard) = Capture::install();
+    let (capture, _guard) = TraceCapture::install();
     let ma = setup().await;
     let net = Net::new(&ma);
     let add = adding_tool(&net, name).await;
@@ -299,7 +170,7 @@ async fn a_released_call_instance_leaves_its_values_and_errors() {
     let in_instance = |instance: &str| {
         let instance = instance.to_string();
         let add_node = add_node.clone();
-        move |e: &Entry| {
+        move |e: &TraceEntry| {
             e.field("node") == Some(&add_node) && e.field("instance") == Some(&instance)
         }
     };

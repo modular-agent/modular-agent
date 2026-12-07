@@ -750,7 +750,9 @@ mod tests {
     use super::*;
 
     use modular_agent_core::ConnectionSpec;
-    use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
+    use modular_agent_core::test_utils::{
+        ProbeReceiver, TestProbeModule, TraceCapture, probe_receiver,
+    };
 
     /// Build a running patch with a ResponsesModule whose `port` output
     /// feeds a probe, so stream-loop emits can be observed end to end.
@@ -971,6 +973,7 @@ mod tests {
 
     #[tokio::test]
     async fn responses_stream_completed_usage_lands_on_final_message() {
+        let (capture, _guard) = TraceCapture::install();
         let (ma, responses_id, probe_rx) = setup_responses_with_probe(PORT_MESSAGE).await;
 
         let chunks: Vec<Result<Option<String>>> = vec![
@@ -991,6 +994,7 @@ mod tests {
             let module = ma.get_module(&responses_id).unwrap();
             let mut guard = module.lock().await;
             let responses = guard.as_module_mut::<ResponsesModule>().unwrap();
+            let model_id = ModelIdentifier::parse(DEFAULT_MODEL).unwrap();
             responses
                 .run_stream(
                     &ModuleContext::new(),
@@ -998,6 +1002,7 @@ mod tests {
                     &mut message,
                     false,
                 )
+                .instrument(request_span(&model_id, true))
                 .await
                 .unwrap();
         }
@@ -1020,6 +1025,13 @@ mod tests {
                 cache_write_tokens: 0,
             })
         );
+
+        let span = &capture.entries("llm.request")[0];
+        assert_eq!(span.field("stop_reason"), Some("stop"));
+        assert_eq!(span.field("input_tokens"), Some("40"));
+        assert_eq!(span.field("output_tokens"), Some("20"));
+        assert_eq!(span.field("cache_read_tokens"), Some("60"));
+        assert_eq!(span.field("cache_write_tokens"), Some("0"));
 
         ma.quit();
     }

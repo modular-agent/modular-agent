@@ -12,8 +12,8 @@ use tracing::{Event, Level, Subscriber};
 use tracing_log::NormalizeEvent as _;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::format::{FmtSpan, JsonFields, Writer};
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
-use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields, MakeWriter};
+use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -37,29 +37,37 @@ pub(crate) fn init(format: LogFormat) {
         Ok(directives) if !directives.is_empty() => EnvFilter::new(directives),
         _ => EnvFilter::new(DEFAULT_FILTER),
     };
-    let registry = tracing_subscriber::registry().with(filter);
+    let ansi = std::io::stderr().is_terminal();
+    subscriber(format, filter, std::io::stderr, ansi).init();
+}
+
+/// `ansi` is for the text format; a JSON line never has escapes.
+fn subscriber<W>(
+    format: LogFormat,
+    filter: EnvFilter,
+    writer: W,
+    ansi: bool,
+) -> impl Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
     // A span is written when it closes, which is when everything recorded on
     // it (an LLM request's token usage, a tool call's instance) is known.
-    match format {
-        LogFormat::Text => registry
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_writer(std::io::stderr)
-                    .with_ansi(std::io::stderr().is_terminal())
-                    .with_span_events(FmtSpan::CLOSE),
-            )
-            .init(),
-        LogFormat::Json => registry
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .with_writer(std::io::stderr)
-                    .with_ansi(false)
-                    .with_span_events(FmtSpan::CLOSE)
-                    .fmt_fields(JsonFields::new())
-                    .event_format(JsonLines),
-            )
-            .init(),
-    }
+    let layer = match format {
+        LogFormat::Text => tracing_subscriber::fmt::layer()
+            .with_writer(writer)
+            .with_ansi(ansi)
+            .with_span_events(FmtSpan::CLOSE)
+            .boxed(),
+        LogFormat::Json => tracing_subscriber::fmt::layer()
+            .with_writer(writer)
+            .with_ansi(false)
+            .with_span_events(FmtSpan::CLOSE)
+            .fmt_fields(JsonFields::new())
+            .event_format(JsonLines)
+            .boxed(),
+    };
+    tracing_subscriber::registry().with(filter).with(layer)
 }
 
 /// Writes each event as one line of [`json_line`]. The fields of the spans
@@ -244,7 +252,150 @@ fn severity(level: Level) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::Empty;
+
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    impl Output {
+        /// What was written, each line read as JSON.
+        fn lines(&self) -> Vec<JsonValue> {
+            let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+            text.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Output {
+        type Writer = Output;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl io::Write for Output {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The JSON lines written while `f` runs under `filter`. ANSI is asked
+    /// for, as on a terminal: a line with an escape in it does not parse.
+    fn json_lines(filter: &str, f: impl FnOnce()) -> Vec<JsonValue> {
+        let output = Output::default();
+        let subscriber = subscriber(
+            LogFormat::Json,
+            EnvFilter::new(filter),
+            output.clone(),
+            true,
+        );
+        tracing::subscriber::with_default(subscriber, f);
+        output.lines()
+    }
+
+    #[test]
+    fn a_json_event_carries_the_fields_of_its_spans() {
+        let lines = json_lines("trace", || {
+            let outer =
+                tracing::info_span!("module.process", patch = "p", module = "1", port = "in");
+            let _outer = outer.enter();
+            let inner = tracing::info_span!(
+                "llm.request",
+                module = "2",
+                stream = false,
+                input_tokens = Empty
+            );
+            let _inner = inner.enter();
+            inner.record("input_tokens", 12);
+            tracing::warn!(target: "modular_agent::trace", port = "out", attempt = 1, "retrying");
+        });
+
+        let mut event = lines[0].clone();
+        let timestamp = event.as_object_mut().unwrap().remove("timestamp");
+        assert!(timestamp.is_some_and(|t| t.is_string()), "{:?}", lines[0]);
+        assert_eq!(
+            event,
+            serde_json::json!({
+                "severity": "WARNING",
+                "message": "retrying",
+                "target": "modular_agent::trace",
+                "patch": "p",
+                "module": "2",
+                "port": "out",
+                "span": "llm.request",
+                "stream": false,
+                "input_tokens": 12,
+                "attempt": 1,
+            })
+        );
+    }
+
+    #[test]
+    fn a_json_close_line_carries_the_span_and_its_timings() {
+        let lines = json_lines("trace", || {
+            let span = tracing::info_span!(
+                target: "modular_agent::trace",
+                "llm.request",
+                model = "m",
+                input_tokens = Empty
+            );
+            let _entered = span.enter();
+            span.record("input_tokens", 12);
+        });
+
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let mut close = lines[0].clone();
+        let line = close.as_object_mut().unwrap();
+        for timing in ["busy_ms", "idle_ms"] {
+            assert!(
+                line.remove(timing).is_some_and(|ms| ms.is_number()),
+                "{:?}",
+                lines[0]
+            );
+        }
+        line.remove("timestamp");
+        assert_eq!(
+            close,
+            serde_json::json!({
+                "severity": "INFO",
+                "message": "close",
+                "target": "modular_agent::trace",
+                "span": "llm.request",
+                "model": "m",
+                "input_tokens": 12,
+            })
+        );
+    }
+
+    #[test]
+    fn the_default_filter_leaves_out_the_execution_trace() {
+        let lines = json_lines(DEFAULT_FILTER, || {
+            let span = tracing::info_span!(target: "modular_agent::trace", "module.process");
+            span.in_scope(|| tracing::error!(target: "modular_agent::trace", "process failed"));
+            drop(span);
+            tracing::info!(target: "modular_agent::events", "patch started");
+            tracing::info!(target: "modular_agent_core::patch", "loaded");
+            tracing::warn!(target: "modular_agent_core::patch", "dropped a connection");
+        });
+
+        let messages: Vec<&str> = lines
+            .iter()
+            .map(|line| line["message"].as_str().unwrap())
+            .collect();
+        assert_eq!(messages, ["patch started", "dropped a connection"]);
+    }
 
     #[test]
     fn json_line_flattens_fields() {

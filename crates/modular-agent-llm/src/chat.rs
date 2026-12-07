@@ -1335,7 +1335,9 @@ pub(crate) fn stream_error_final(mut message: Message, error: &Error) -> Option<
 mod tests {
     use super::*;
     use modular_agent_core::ConnectionSpec;
-    use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
+    use modular_agent_core::test_utils::{
+        ProbeReceiver, TestProbeModule, TraceCapture, TraceEntry, probe_receiver,
+    };
 
     #[cfg(feature = "openai")]
     #[test]
@@ -1421,6 +1423,110 @@ mod tests {
         setup_chat_probe_on(PORT_MESSAGE).await
     }
 
+    /// The token counts recorded on a request's span, in the order of the
+    /// fields of `Usage`.
+    fn recorded_tokens(span: &TraceEntry) -> [Option<&str>; 4] {
+        [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        ]
+        .map(|name| span.field(name))
+    }
+
+    /// Has a Chat module with `configs` process one user message.
+    #[cfg(feature = "openai")]
+    async fn chat_once(configs: Vec<(&str, Value)>) -> Result<()> {
+        let ma = ModularAgent::init().unwrap();
+        ma.ready().await.unwrap();
+        let patch_id = ma.new_patch().unwrap();
+        let mut spec = ma
+            .get_module_definition(ChatModule::DEF_NAME)
+            .unwrap()
+            .to_spec();
+        for (key, value) in configs {
+            spec.configs.as_mut().unwrap().set(key.into(), value);
+        }
+        let chat_id = ma.add_module(patch_id.clone(), spec).await.unwrap();
+        ma.start_patch(&patch_id).await.unwrap();
+
+        let module = ma.get_module(&chat_id).unwrap();
+        let processed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            module
+                .lock()
+                .await
+                .process(
+                    ModuleContext::new(),
+                    PORT_MESSAGE.into(),
+                    Message::user("hi".to_string()).into(),
+                )
+                .await
+        })
+        .await
+        .unwrap();
+        ma.quit();
+        processed
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn a_request_is_traced_with_how_its_response_ended() {
+        let (capture, _guard) = TraceCapture::install();
+        let (url, _requests) = crate::test_support::spawn_mock_openai(vec![Ok("hello")]).await;
+        let model = crate::test_support::mock_openai_model(&url);
+
+        chat_once(vec![(CONFIG_MODEL, Value::string(model.clone()))])
+            .await
+            .unwrap();
+
+        let spans = capture.entries("llm.request");
+        assert_eq!(spans.len(), 1);
+        let (provider, model_name) = model.split_once('/').unwrap();
+        assert_eq!(spans[0].field("provider"), Some(provider));
+        assert_eq!(spans[0].field("model"), Some(model_name));
+        assert_eq!(spans[0].field("stream"), Some("false"));
+        assert_eq!(spans[0].field("stop_reason"), Some("stop"));
+        assert_eq!(
+            recorded_tokens(&spans[0]),
+            [Some("8"), Some("3"), Some("4"), Some("0")]
+        );
+        assert!(capture.entries("retrying").is_empty());
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn a_retry_is_traced_inside_its_request() {
+        let (capture, _guard) = TraceCapture::install();
+        let (url, _requests) =
+            crate::test_support::spawn_mock_openai(vec![Err(()), Ok("hello")]).await;
+        let model = crate::test_support::mock_openai_model(&url);
+
+        chat_once(vec![
+            (CONFIG_MODEL, Value::string(model.clone())),
+            (CONFIG_MAX_RETRIES, Value::integer(1)),
+            (CONFIG_RETRY_BASE_DELAY_MS, Value::integer(1)),
+        ])
+        .await
+        .unwrap();
+
+        let retries = capture.entries("retrying");
+        assert_eq!(retries.len(), 1);
+        assert_eq!(retries[0].field("attempt"), Some("1"));
+        assert!(
+            retries[0].field("error").unwrap().contains("500"),
+            "{retries:?}"
+        );
+        // From the span the retry happened in.
+        let (_, model_name) = model.split_once('/').unwrap();
+        assert_eq!(retries[0].field("model"), Some(model_name));
+
+        // Both attempts are one request, which ends with the second's response.
+        let spans = capture.entries("llm.request");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].field("stop_reason"), Some("stop"));
+    }
+
     fn streaming_seed_message(id: &str) -> Message {
         let mut message = Message::assistant(String::new());
         message.id = Some(id.to_string());
@@ -1445,6 +1551,7 @@ mod tests {
     #[cfg(feature = "openai")]
     #[tokio::test]
     async fn openai_stream_finish_reason_lands_on_final_message() {
+        let (capture, _guard) = TraceCapture::install();
         let (ma, chat_id, probe_rx) = setup_chat_with_probe().await;
 
         let chunks: Vec<Result<Option<String>>> = vec![
@@ -1469,11 +1576,13 @@ mod tests {
             let module = ma.get_module(&chat_id).unwrap();
             let mut guard = module.lock().await;
             let chat = guard.as_module_mut::<ChatModule>().unwrap();
+            let model_id = ModelIdentifier::parse(DEFAULT_CONFIG_MODEL).unwrap();
             chat.run_openai_stream(
                 &ModuleContext::new(),
                 futures::stream::iter(chunks),
                 &mut message,
             )
+            .instrument(request_span(&model_id, true))
             .await
             .unwrap();
         }
@@ -1490,6 +1599,14 @@ mod tests {
                 cache_read_tokens: 4,
                 cache_write_tokens: 0,
             })
+        );
+
+        let span = &capture.entries("llm.request")[0];
+        assert_eq!(span.field("stream"), Some("true"));
+        assert_eq!(span.field("stop_reason"), Some("length"));
+        assert_eq!(
+            recorded_tokens(span),
+            [Some("6"), Some("5"), Some("4"), Some("0")]
         );
 
         ma.quit();
@@ -1624,6 +1741,7 @@ mod tests {
     #[cfg(feature = "claude")]
     #[tokio::test]
     async fn claude_stream_stop_reason_lands_on_final_message() {
+        let (capture, _guard) = TraceCapture::install();
         let (ma, chat_id, probe_rx) = setup_chat_with_probe().await;
 
         let events: Vec<Result<claude_client::ClaudeStreamEvent>> = [
@@ -1645,11 +1763,13 @@ mod tests {
             let module = ma.get_module(&chat_id).unwrap();
             let mut guard = module.lock().await;
             let chat = guard.as_module_mut::<ChatModule>().unwrap();
+            let model_id = ModelIdentifier::parse("claude/claude-sonnet-4-5").unwrap();
             chat.run_claude_stream(
                 &ModuleContext::new(),
                 futures::stream::iter(events),
                 &mut message,
             )
+            .instrument(request_span(&model_id, true))
             .await
             .unwrap();
         }
@@ -1666,6 +1786,13 @@ mod tests {
                 cache_read_tokens: 7,
                 cache_write_tokens: 3,
             })
+        );
+
+        let span = &capture.entries("llm.request")[0];
+        assert_eq!(span.field("stop_reason"), Some("length"));
+        assert_eq!(
+            recorded_tokens(span),
+            [Some("25"), Some("12"), Some("7"), Some("3")]
         );
 
         ma.quit();
