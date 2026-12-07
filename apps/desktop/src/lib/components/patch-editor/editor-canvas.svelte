@@ -527,6 +527,7 @@
     colorMode={(coreSettingsStore.colorMode as "light" | "dark" | "system") || "system"}
     connectionLineComponent={CustomConnectionLine}
     connectionRadius={38}
+    disableKeyboardA11y
     {edgeTypes}
     bind:edges={editor.edges}
     initialViewport={editor.props.flow().viewport ?? { x: 0, y: 0, zoom: 1 }}
