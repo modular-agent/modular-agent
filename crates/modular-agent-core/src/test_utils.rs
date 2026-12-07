@@ -2,7 +2,9 @@
 
 use crate::error::Result;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::fmt::Debug;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,7 +12,15 @@ use tokio::{
     sync::{Mutex as AsyncMutex, mpsc},
     time::timeout,
 };
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record as SpanRecord};
+use tracing::subscriber::DefaultGuard;
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::{Layer, Registry};
 
+use crate::trace::TARGET;
 use crate::{
     AsModule, ChannelKey, Error, ModularAgent, ModularAgentEvent, ModuleContext, ModuleData,
     ModuleSpec, Value, modular_agent,
@@ -204,6 +214,126 @@ impl AsModule for TestProbeModule {
         // Ignore send failures in tests; probe won't fail the pipeline
         let _ = self.tx.send((ctx, value));
         Ok(())
+    }
+}
+
+// TraceCapture
+
+/// A span, once it has closed, or an event of the execution trace.
+#[derive(Clone, Debug)]
+pub struct TraceEntry {
+    /// The span's name, or the event's message.
+    pub name: String,
+
+    /// The fields of the span or event. An event also has the fields of the
+    /// spans it happened in, its own taking precedence.
+    pub fields: HashMap<String, String>,
+}
+
+impl TraceEntry {
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields.get(name).map(String::as_str)
+    }
+}
+
+/// Keeps what is reported under [`TARGET`](crate::trace::TARGET).
+#[derive(Clone, Default)]
+pub struct TraceCapture(Arc<Mutex<Vec<TraceEntry>>>);
+
+impl TraceCapture {
+    /// Installs the capture for the current thread, which under
+    /// `#[tokio::test]` runs every task of the test.
+    pub fn install() -> (Self, DefaultGuard) {
+        let capture = TraceCapture::default();
+        let guard = tracing::subscriber::set_default(Registry::default().with(capture.clone()));
+        (capture, guard)
+    }
+
+    pub fn entries(&self, name: &str) -> Vec<TraceEntry> {
+        let entries = self.0.lock().unwrap();
+        entries.iter().filter(|e| e.name == name).cloned().collect()
+    }
+
+    pub fn find(&self, name: &str, matches: impl Fn(&TraceEntry) -> bool) -> Option<TraceEntry> {
+        self.entries(name).into_iter().find(|e| matches(e))
+    }
+}
+
+type TraceFields = HashMap<String, String>;
+
+#[derive(Default)]
+struct TraceFieldVisitor(TraceFields);
+
+impl Visit for TraceFieldVisitor {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        self.0
+            .insert(field.name().to_string(), format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_string(), value.to_string());
+    }
+}
+
+impl<S> Layer<S> for TraceCapture
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        let mut visitor = TraceFieldVisitor::default();
+        attrs.record(&mut visitor);
+        if let Some(span) = ctx.span(id) {
+            span.extensions_mut().insert(visitor.0);
+        }
+    }
+
+    fn on_record(&self, id: &Id, values: &SpanRecord<'_>, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else {
+            return;
+        };
+        let mut extensions = span.extensions_mut();
+        if let Some(fields) = extensions.get_mut::<TraceFields>() {
+            let mut visitor = TraceFieldVisitor(std::mem::take(fields));
+            values.record(&mut visitor);
+            *fields = visitor.0;
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
+        if event.metadata().target() != TARGET {
+            return;
+        }
+        let mut fields = TraceFields::new();
+        if let Some(scope) = ctx.event_scope(event) {
+            for span in scope.from_root() {
+                if let Some(of_span) = span.extensions().get::<TraceFields>() {
+                    fields.extend(of_span.clone());
+                }
+            }
+        }
+        let mut visitor = TraceFieldVisitor(fields);
+        event.record(&mut visitor);
+        let mut fields = visitor.0;
+        let name = fields.remove("message").unwrap_or_default();
+        self.0.lock().unwrap().push(TraceEntry { name, fields });
+    }
+
+    fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(&id) else {
+            return;
+        };
+        if span.metadata().target() != TARGET {
+            return;
+        }
+        let fields = span
+            .extensions()
+            .get::<TraceFields>()
+            .cloned()
+            .unwrap_or_default();
+        self.0.lock().unwrap().push(TraceEntry {
+            name: span.name().to_string(),
+            fields,
+        });
     }
 }
 

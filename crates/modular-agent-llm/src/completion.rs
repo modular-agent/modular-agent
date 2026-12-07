@@ -233,11 +233,12 @@ impl CompletionModule {
 mod tests {
     use super::*;
     use modular_agent_core::ConnectionSpec;
-    use modular_agent_core::test_utils::{TestProbeModule, probe_receiver};
+    use modular_agent_core::test_utils::{TestProbeModule, TraceCapture, probe_receiver};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn explicit_model_keeps_legacy_request_and_both_outputs() {
+        let (capture, _guard) = TraceCapture::install();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let provider = format!("completion-test-{}", addr.port());
@@ -365,6 +366,12 @@ mod tests {
         })
         .await
         .unwrap();
+
+        let span = &capture.entries("llm.request")[0];
+        assert_eq!(span.field("provider"), Some(provider.as_str()));
+        assert_eq!(span.field("model"), Some("local-model"));
+        assert_eq!(span.field("stream"), Some("false"));
+
         ma.stop_patch(&patch).await.unwrap();
     }
 }

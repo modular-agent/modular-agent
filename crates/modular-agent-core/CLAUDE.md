@@ -327,6 +327,9 @@ formatted.
 - **Values** are written by `ValuePreview`: JSON-like text cut off at 2048 bytes, an
   image as `<image WxH>`, a tensor as `<tensor len=N>`. Request and response bodies of
   the LLM are not recorded; the messages are the values on the module's ports.
+- **Tests** read the records with `test_utils::TraceCapture` (feature `test-utils`):
+  `install()` puts it in place for the test's thread, and `entries` / `find` return the
+  closed spans and the events by name, with their fields as text.
 
 ## Built-in Channel Modules
 

@@ -46,6 +46,9 @@ pub(crate) mod retry;
 #[cfg(feature = "openai")]
 pub mod responses;
 
+#[cfg(all(test, feature = "openai"))]
+pub(crate) mod test_support;
+
 #[cfg(any(feature = "openai", feature = "claude"))]
 pub(crate) mod http_error;
 

@@ -316,4 +316,59 @@ mod tests {
         assert!(!file.text().contains('\x1b'), "{:?}", file.text());
         assert!(!webview.text().contains('\x1b'), "{:?}", webview.text());
     }
+
+    #[test]
+    fn the_viewer_gets_a_line_without_time_and_level() {
+        let (stdout, file, webview) = (Output::default(), Output::default(), Output::default());
+        let subscriber = subscriber(
+            EnvFilter::new("trace"),
+            stdout.clone(),
+            false,
+            Some(file.clone()),
+            webview.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: TARGET_WEBVIEW, "hello");
+        });
+
+        for output in [&stdout, &file] {
+            let text = output.text();
+            let (time, rest) = text.split_once(' ').unwrap();
+            assert!(
+                time.starts_with(|c: char| c.is_ascii_digit()) && time.ends_with('Z'),
+                "{text:?}"
+            );
+            assert_eq!(rest.trim_start(), "WARN webview: hello\n");
+        }
+        assert_eq!(webview.text(), "webview: hello\n");
+    }
+
+    #[test]
+    fn the_default_filter_leaves_out_the_execution_trace() {
+        let webview = Output::default();
+        let subscriber = subscriber(
+            EnvFilter::new(default_filter()),
+            Output::default(),
+            false,
+            None::<Output>,
+            webview.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(target: "modular_agent::trace", "module.process");
+            span.in_scope(|| tracing::error!(target: "modular_agent::trace", "process failed"));
+            drop(span);
+            tracing::debug!(target: "modular_agent::patch", "from a Log node");
+            tracing::debug!(target: "modular_agent_core::patch", "loading");
+            tracing::info!(target: "modular_agent_core::patch", "loaded");
+            tracing::warn!(
+                target: "tao::platform_impl::platform::event_loop::runner",
+                "RedrawEventsCleared emitted without explicit MainEventsCleared"
+            );
+        });
+
+        assert_eq!(
+            webview.text(),
+            "modular_agent::patch: from a Log node\nmodular_agent_core::patch: loaded\n"
+        );
+    }
 }
