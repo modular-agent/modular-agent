@@ -1,4 +1,9 @@
-import type { InstanceId, InstanceInfo, PatchSides } from "tauri-plugin-modular-agent-api";
+import type {
+  InstanceId,
+  InstanceInfo,
+  ModuleDefinitions,
+  PatchSides,
+} from "tauri-plugin-modular-agent-api";
 
 import type { PatchEdge, PatchNode } from "$lib/types";
 
@@ -25,6 +30,33 @@ export function invalidConnKeys(sides: PatchSides): Set<string> {
       connKey(c.source, c.source_handle, c.target, c.target_handle),
     ),
   );
+}
+
+// The ring around the handle of an instance-side port, in px: with the 12px
+// handle it is 20px across, the width of a connection between two such ports
+// (editor-canvas.svelte).
+export const PORT_RING_GAP = 2;
+export const PORT_RING_WIDTH = 2;
+
+export type PortKind = "input" | "output";
+
+export function portKey(nodeId: string, kind: PortKind, port: string): string {
+  return `${nodeId}\0${kind}\0${port}`;
+}
+
+/**
+ * portKey()s of the ports the shared modules among the nodes declare on the
+ * instance side. The ports of a per-instance module are on that side too, and
+ * are not listed here: which modules those are follows from the connections.
+ */
+export function declaredInstancePorts(nodes: PatchNode[], defs: ModuleDefinitions): Set<string> {
+  const keys = new Set<string>();
+  for (const node of nodes) {
+    const def = defs[node.data.def_name];
+    for (const port of def?.instance_inputs ?? []) keys.add(portKey(node.id, "input", port));
+    for (const port of def?.instance_outputs ?? []) keys.add(portKey(node.id, "output", port));
+  }
+  return keys;
 }
 
 /** The flow as an instance view starts from it: nothing selected. */

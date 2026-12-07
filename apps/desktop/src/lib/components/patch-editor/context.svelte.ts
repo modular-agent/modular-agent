@@ -64,11 +64,16 @@ import {
 } from "./history.svelte";
 import { InspectorState, EXTENSION_KEYS } from "./inspector-state.svelte";
 import {
+  declaredInstancePorts,
   findInstance,
   invalidConnKeys,
   keepShown,
+  PORT_RING_GAP,
+  PORT_RING_WIDTH,
+  portKey,
   restoreNodes,
   withoutSelection,
+  type PortKind,
 } from "./instances";
 import { edgeKey, reconcileFlow } from "./merge";
 
@@ -205,6 +210,9 @@ export class EditorState {
   );
   // An instance has no copy of an invalid connection.
   invalidConnKeys = $derived(this.readonly ? new Set<string>() : invalidConnKeys(this.sides));
+  private declaredInstancePorts = $derived(
+    declaredInstancePorts(this.nodes, getModuleDefinitions()),
+  );
 
   // The primary instance's nodes and edges while another one is on the canvas
   private primaryFlow: { nodes: PatchNode[]; edges: PatchEdge[] } | null = null;
@@ -500,6 +508,25 @@ export class EditorState {
   }
 
   // --- Instances ---
+
+  /**
+   * Whether a port is on the instance side: any port of a per-instance module,
+   * and the ports a shared one declares there.
+   */
+  isInstancePort(nodeId: string, kind: PortKind, port: string | null | undefined): boolean {
+    if (this.perInstanceIds.has(nodeId)) return true;
+    return port != null && this.declaredInstancePorts.has(portKey(nodeId, kind, port));
+  }
+
+  /**
+   * How far the ring of an instance-side port reaches past its handle, where
+   * a connection to it ends; 0 for a handle without one. A `config:` handle
+   * has none, whatever its side.
+   */
+  portRingOutset(nodeId: string, kind: PortKind, port: string | null | undefined): number {
+    if (port?.startsWith("config:")) return 0;
+    return this.isInstancePort(nodeId, kind, port) ? PORT_RING_GAP + PORT_RING_WIDTH : 0;
+  }
 
   /**
    * Puts an instance on the canvas, or the primary one for null. Any other

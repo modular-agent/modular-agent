@@ -1,13 +1,15 @@
-import type { InstanceInfo } from "tauri-plugin-modular-agent-api";
+import type { InstanceInfo, ModuleDefinition } from "tauri-plugin-modular-agent-api";
 import { describe, expect, it } from "vitest";
 
 import type { PatchNode } from "$lib/types";
 
 import {
+  declaredInstancePorts,
   findInstance,
   instanceKey,
   invalidConnKeys,
   keepShown,
+  portKey,
   restoreNodes,
   withoutSelection,
 } from "./instances";
@@ -49,6 +51,32 @@ describe("invalidConnKeys", () => {
     });
     expect(keys.has(connKey("a", "out", "b", "in"))).toBe(true);
     expect(keys.has(connKey("a", "out", "b", "config:x"))).toBe(false);
+  });
+});
+
+describe("declaredInstancePorts", () => {
+  const def = (extra: Partial<ModuleDefinition>): ModuleDefinition => ({
+    kind: "test",
+    name: "test",
+    ...extra,
+  });
+
+  it("lists the ports a definition declares, per node and direction", () => {
+    const defs = {
+      tool: def({ shared: true, instance_inputs: ["tool_out"], instance_outputs: ["tool_in"] }),
+      plain: def({}),
+    };
+    const nodes = [
+      { ...node("a"), data: { id: "a", def_name: "tool" } },
+      { ...node("b"), data: { id: "b", def_name: "plain" } },
+      { ...node("c"), data: { id: "c", def_name: "unknown" } },
+    ];
+    const keys = declaredInstancePorts(nodes, defs);
+
+    expect([...keys].sort()).toEqual(
+      [portKey("a", "input", "tool_out"), portKey("a", "output", "tool_in")].sort(),
+    );
+    expect(keys.has(portKey("a", "output", "tool_out"))).toBe(false);
   });
 });
 

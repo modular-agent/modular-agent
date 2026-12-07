@@ -50,6 +50,7 @@
 
   import { useEditor } from "./context.svelte";
   import { getNodeStyle } from "./custom-ui/registry";
+  import { PORT_RING_GAP, PORT_RING_WIDTH, type PortKind } from "./instances";
 
   type Props = NodeProps & {
     data: ModuleSpec;
@@ -88,6 +89,16 @@
   }
 
   const editor = useEditor();
+
+  function handleStyle(kind: PortKind, portName: string): string {
+    const color = resolveHandleColor(portName);
+    let style = DEFAULT_HANDLE_STYLE;
+    if (color) style += `background-color: ${color};`;
+    if (editor.isInstancePort(id, kind, portName)) {
+      style += `outline: ${PORT_RING_WIDTH}px solid ${color ?? "currentColor"}; outline-offset: ${PORT_RING_GAP}px;`;
+    }
+    return style;
+  }
 
   const perInstance = $derived(editor.perInstanceIds.has(id));
   const cardOutset = $derived(editor.snapGridSize * CARD_OUTSET);
@@ -321,39 +332,36 @@
 </div>
 
 {#each inputs as input, idx}
-  {@const color = resolveHandleColor(input)}
   <Handle
     id={input}
     type="target"
     position={Position.Left}
-    style="top: {idx * HANDLE_GAP +
-      handleOffset}px; left: {HANDLE_INSET}px; {DEFAULT_HANDLE_STYLE}{color
-      ? `background-color: ${color};`
-      : ''}"
+    style="top: {idx * HANDLE_GAP + handleOffset}px; left: {HANDLE_INSET}px; {handleStyle(
+      'input',
+      input,
+    )}"
   />
 {/each}
 {#each outputs as output, idx}
-  {@const color = resolveHandleColor(output)}
   <Handle
     id={output}
     type="source"
     position={Position.Right}
-    style="top: {idx * HANDLE_GAP +
-      handleOffset}px; right: {HANDLE_INSET}px; {DEFAULT_HANDLE_STYLE}{color
-      ? `background-color: ${color};`
-      : ''}"
+    style="top: {idx * HANDLE_GAP + handleOffset}px; right: {HANDLE_INSET}px; {handleStyle(
+      'output',
+      output,
+    )}"
   />
 {/each}
 {#if showErr}
-  {@const errColor = resolveHandleColor("err")}
   <Handle
     id="err"
     type="source"
     position={Position.Right}
-    style="top: {(ht ?? height ?? 100) -
-      20}px; right: {HANDLE_INSET}px; {DEFAULT_HANDLE_STYLE}{errColor
-      ? `background-color: ${errColor};`
-      : ''}"
+    style="top: {(ht ?? height ?? 100) - 20}px; right: {HANDLE_INSET}px; {handleStyle(
+      'output',
+      'err',
+    )}"
   />
 {/if}
 
