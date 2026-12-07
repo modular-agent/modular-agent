@@ -32,8 +32,8 @@ export function invalidConnKeys(sides: PatchSides): Set<string> {
   );
 }
 
-// The ring around the handle of an instance-side port, in px: with the 12px
-// handle it is 20px across, the width of a connection between two such ports
+// The ring around the handle of an instance-side port, in px: with the 10px
+// handle it is 18px across. A connection between two such ports is 14px wide
 // (editor-canvas.svelte).
 export const PORT_RING_GAP = 2;
 export const PORT_RING_WIDTH = 2;
