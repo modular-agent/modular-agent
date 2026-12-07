@@ -55,7 +55,6 @@ import {
   ResizeNodeCommand,
   PasteCommand,
   UpdateConfigCommand,
-  UpdateTitleCommand,
   UpdateExtensionCommand,
   BatchUpdateExtensionCommand,
   ToggleDisabledCommand,
@@ -1161,7 +1160,7 @@ export class EditorState {
     this.history.push(cmd);
   }
 
-  // --- Config/Title updates (for undo support) ---
+  // --- Config/Extension updates (for undo support) ---
 
   async updateNodeConfig(nodeId: string, key: string, oldValue: unknown, newValue: unknown) {
     // Also what keeps a control on a copy (a button, an input) from sending
@@ -1185,13 +1184,6 @@ export class EditorState {
 
     const cmd = new UpdateConfigCommand(nodeId, key, oldValue, newValue, oldConfigs, newConfigs);
     this.history.pushCoalescing(cmd);
-  }
-
-  updateNodeTitle(nodeId: string, oldTitle: string | null, newTitle: string | null) {
-    if (this.readonly) return;
-    this.svelteFlow.updateNodeData(nodeId, { title: newTitle });
-    const cmd = new UpdateTitleCommand(nodeId, oldTitle, newTitle);
-    this.history.push(cmd);
   }
 
   async updateNodeExtension(nodeId: string, key: string, oldValue: any, newValue: any) {

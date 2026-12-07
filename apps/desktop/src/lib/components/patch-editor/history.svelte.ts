@@ -800,34 +800,6 @@ export class UpdateConfigCommand implements Command {
   }
 }
 
-// ── UpdateTitleCommand ──
-
-export class UpdateTitleCommand implements Command {
-  readonly label = "Update Title";
-
-  constructor(
-    private nodeId: string,
-    private oldTitle: string | null,
-    private newTitle: string | null,
-  ) {}
-
-  async execute(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { title: this.newTitle });
-  }
-
-  async undo(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { title: this.oldTitle });
-  }
-
-  remapId(oldId: string, newId: string) {
-    if (this.nodeId === oldId) this.nodeId = newId;
-  }
-
-  pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
-    return !removedModuleIds.has(this.nodeId);
-  }
-}
-
 // ── UpdateExtensionCommand ──
 
 export class UpdateExtensionCommand implements Command {
