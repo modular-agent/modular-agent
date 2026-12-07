@@ -5,6 +5,10 @@
 //! Core only emits. Nothing is kept, and where the records go is up to the
 //! subscriber the host installs. Everything is under one target,
 //! [`TARGET`]: spans at INFO, values at DEBUG, errors at ERROR.
+//!
+//! An error or a warning names its place in its own fields rather than
+//! leaving that to the span it is in: a filter that lets only those through
+//! turns the spans off.
 
 use std::fmt::{self, Write};
 

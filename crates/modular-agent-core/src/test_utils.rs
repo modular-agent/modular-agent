@@ -15,7 +15,8 @@ use tokio::{
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record as SpanRecord};
 use tracing::subscriber::DefaultGuard;
-use tracing::{Event, Subscriber};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::{Layer, Registry};
@@ -247,6 +248,16 @@ impl TraceCapture {
         let capture = TraceCapture::default();
         let guard = tracing::subscriber::set_default(Registry::default().with(capture.clone()));
         (capture, guard)
+    }
+
+    /// As [`install`](Self::install), with spans and events above `level`
+    /// turned off, as a filter such as `modular_agent::trace=warn` does.
+    pub fn install_with_max_level(level: Level) -> (Self, DefaultGuard) {
+        let capture = TraceCapture::default();
+        let subscriber = Registry::default()
+            .with(LevelFilter::from_level(level))
+            .with(capture.clone());
+        (capture, tracing::subscriber::set_default(subscriber))
     }
 
     pub fn entries(&self, name: &str) -> Vec<TraceEntry> {
