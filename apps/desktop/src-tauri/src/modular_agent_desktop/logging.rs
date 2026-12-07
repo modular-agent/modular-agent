@@ -2,16 +2,18 @@
 //! directory and to the log viewer of the webview. Records written with `log`
 //! by the libraries arrive through the same subscriber.
 
+use std::fmt;
 use std::io::{self, IsTerminal as _};
 
 use serde::Serialize;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tracing::{Level, Metadata};
+use tracing::{Level, Metadata, Subscriber};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::field::RecordFields;
+use tracing_subscriber::fmt::format::{DefaultFields, FmtSpan, Writer};
+use tracing_subscriber::fmt::{FormatFields, MakeWriter};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -61,32 +63,79 @@ fn init<R: Runtime>(app: &AppHandle<R>) {
         Ok(directives) if !directives.is_empty() => EnvFilter::new(directives),
         _ => EnvFilter::new(default_filter()),
     };
+    let installed = subscriber(
+        filter,
+        io::stdout,
+        io::stdout().is_terminal(),
+        log_file(app),
+        WebviewWriter(app.clone()),
+    )
+    .try_init();
+    if let Err(e) = installed {
+        eprintln!("Failed to install the log subscriber: {e}");
+    }
+}
+
+fn subscriber<O, F, V>(
+    filter: EnvFilter,
+    stdout: O,
+    stdout_ansi: bool,
+    file: Option<F>,
+    webview: V,
+) -> impl Subscriber + Send + Sync
+where
+    O: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+    F: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+    V: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
     // A span is written when it closes, which is when everything recorded on
     // it is known.
     let stdout = tracing_subscriber::fmt::layer()
-        .with_ansi(io::stdout().is_terminal())
+        .with_writer(stdout)
+        .with_ansi(stdout_ansi)
         .with_span_events(FmtSpan::CLOSE);
-    let file = log_file(app).map(|file| {
+    let file = file.map(|file| {
         tracing_subscriber::fmt::layer()
+            .fmt_fields(FileFields::default())
             .with_writer(file)
             .with_ansi(false)
             .with_span_events(FmtSpan::CLOSE)
     });
     // The viewer shows the time and the level of a line itself.
     let webview = tracing_subscriber::fmt::layer()
-        .with_writer(WebviewWriter(app.clone()))
+        .fmt_fields(WebviewFields::default())
+        .with_writer(webview)
         .with_ansi(false)
         .without_time()
         .with_level(false)
         .with_span_events(FmtSpan::CLOSE);
-    let installed = tracing_subscriber::registry()
+    tracing_subscriber::registry()
         .with(filter)
         .with(stdout)
         .with(file)
         .with(webview)
-        .try_init();
-    if let Err(e) = installed {
-        eprintln!("Failed to install the log subscriber: {e}");
+}
+
+/// The default field format, under a type of the log file's own. A fmt layer
+/// keeps the formatted fields of a span under the type of its field
+/// formatter, so layers with the same one share them: each appends what is
+/// recorded on the span, and all of them get the ANSI setting of the first.
+#[derive(Default)]
+struct FileFields(DefaultFields);
+
+/// As [`FileFields`], for the log viewer.
+#[derive(Default)]
+struct WebviewFields(DefaultFields);
+
+impl<'writer> FormatFields<'writer> for FileFields {
+    fn format_fields<R: RecordFields>(&self, writer: Writer<'writer>, fields: R) -> fmt::Result {
+        self.0.format_fields(writer, fields)
+    }
+}
+
+impl<'writer> FormatFields<'writer> for WebviewFields {
+    fn format_fields<R: RecordFields>(&self, writer: Writer<'writer>, fields: R) -> fmt::Result {
+        self.0.format_fields(writer, fields)
     }
 }
 
@@ -188,5 +237,83 @@ pub fn log_cmd(level: u8, message: String) {
         2 => tracing::debug!(target: TARGET_WEBVIEW, "{message}"),
         1 => tracing::trace!(target: TARGET_WEBVIEW, "{message}"),
         _ => tracing::info!(target: TARGET_WEBVIEW, "{message}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::field::Empty;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Output(Arc<Mutex<Vec<u8>>>);
+
+    impl Output {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Output {
+        type Writer = Output;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl io::Write for Output {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn each_output_formats_the_fields_of_a_span_itself() {
+        let (stdout, file, webview) = (Output::default(), Output::default(), Output::default());
+        let subscriber = subscriber(
+            EnvFilter::new("trace"),
+            stdout.clone(),
+            true,
+            Some(file.clone()),
+            webview.clone(),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(
+                "llm.request",
+                model = "m",
+                stop_reason = Empty,
+                input_tokens = Empty
+            );
+            let _entered = span.enter();
+            span.record("stop_reason", "end_turn");
+            span.record("input_tokens", 12);
+            tracing::info!("inside");
+        });
+
+        for output in [&stdout, &file, &webview] {
+            let text = output.text();
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(
+                lines.len(),
+                2,
+                "an event and the close of the span: {text:?}"
+            );
+            for line in lines {
+                assert_eq!(line.matches("stop_reason").count(), 1, "{line:?}");
+                assert_eq!(line.matches("input_tokens").count(), 1, "{line:?}");
+            }
+        }
+        assert!(stdout.text().contains('\x1b'));
+        assert!(!file.text().contains('\x1b'), "{:?}", file.text());
+        assert!(!webview.text().contains('\x1b'), "{:?}", webview.text());
     }
 }
