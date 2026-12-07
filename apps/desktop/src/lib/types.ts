@@ -48,6 +48,12 @@ export type PatchRemovedMessage = {
   name: string | null;
 };
 
+export type PatchSavedMessage = {
+  origin: string | null;
+  patch_id: string;
+  name: string;
+};
+
 export type PatchRunningChangedMessage = {
   origin: string | null;
   patch_id: string;

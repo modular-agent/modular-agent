@@ -22,6 +22,8 @@ const EMIT_MODULE_ERROR: &str = "ma:module_error";
 const EMIT_MODULE_IN: &str = "ma:module_in";
 const EMIT_MODULE_SPEC_UPDATED: &str = "ma:module_spec_updated";
 const EMIT_MODULE_STATUS_CHANGED: &str = "ma:module_status_changed";
+const EMIT_PATCH_ADDED: &str = "ma:patch_added";
+const EMIT_PATCH_SAVED: &str = "ma:patch_saved";
 const EMIT_PATCH_STRUCTURE_CHANGED: &str = "ma:patch_structure_changed";
 const EMIT_PATCH_INSTANCES_CHANGED: &str = "ma:patch_instances_changed";
 const EMIT_PATCH_LIST_CHANGED: &str = "ma:patch_list_changed";
@@ -123,11 +125,12 @@ fn handle_event(
         ModularAgentEvent::PatchInstancesChanged { patch_id } => {
             emit_patch_instances_changed(app, patch_id)?;
         }
-        ModularAgentEvent::PatchAdded {
-            name: Some(name), ..
-        } => {
+        ModularAgentEvent::PatchAdded { patch_id, name } => {
             // Named patches appear in the sidebar; refresh their parent folder.
-            emit_patch_list_changed(app, origin, parent_patch_path(&name))?;
+            if let Some(name) = &name {
+                emit_patch_list_changed(app, origin.clone(), parent_patch_path(name))?;
+            }
+            emit_patch_added(app, origin, patch_id, name)?;
         }
         ModularAgentEvent::PatchRemoved { patch_id, name } => {
             // Drop accumulated throttle state. The observer can't map module
@@ -159,8 +162,9 @@ fn handle_event(
             }
             emit_patch_list_changed(app, origin, new_parent)?;
         }
-        ModularAgentEvent::PatchSaved { patch_id: _, name } => {
-            emit_patch_list_changed(app, origin, parent_patch_path(&name))?;
+        ModularAgentEvent::PatchSaved { patch_id, name } => {
+            emit_patch_list_changed(app, origin.clone(), parent_patch_path(&name))?;
+            emit_patch_saved(app, origin, patch_id, name)?;
         }
         _ => {}
     }
@@ -392,6 +396,54 @@ fn emit_patch_instances_changed(app: &AppHandle, patch_id: String) -> Result<()>
         PatchInstancesChangedMessage { patch_id },
     )
     .context("Failed to emit patch instances changed message")
+}
+
+fn emit_patch_added(
+    app: &AppHandle,
+    origin: Option<String>,
+    patch_id: String,
+    name: Option<String>,
+) -> Result<()> {
+    #[derive(Clone, Serialize)]
+    struct PatchAddedMessage {
+        origin: Option<String>,
+        patch_id: String,
+        name: Option<String>,
+    }
+
+    app.emit(
+        EMIT_PATCH_ADDED,
+        PatchAddedMessage {
+            origin,
+            patch_id,
+            name,
+        },
+    )
+    .context("Failed to emit patch added message")
+}
+
+fn emit_patch_saved(
+    app: &AppHandle,
+    origin: Option<String>,
+    patch_id: String,
+    name: String,
+) -> Result<()> {
+    #[derive(Clone, Serialize)]
+    struct PatchSavedMessage {
+        origin: Option<String>,
+        patch_id: String,
+        name: String,
+    }
+
+    app.emit(
+        EMIT_PATCH_SAVED,
+        PatchSavedMessage {
+            origin,
+            patch_id,
+            name,
+        },
+    )
+    .context("Failed to emit patch saved message")
 }
 
 fn emit_patch_removed(
