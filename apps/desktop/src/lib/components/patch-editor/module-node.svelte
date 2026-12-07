@@ -148,9 +148,10 @@
                     const newTitle = evt.currentTarget.value;
                     const oldTitle = data.title ?? null;
                     if (newTitle === "" || newTitle === (moduleDef.title ?? data.def_name)) {
-                      if (oldTitle !== null) editor.updateNodeTitle(id, oldTitle, null);
+                      if (oldTitle !== null)
+                        editor.updateNodeExtension(id, "title", oldTitle, null);
                     } else if (newTitle !== oldTitle) {
-                      editor.updateNodeTitle(id, oldTitle, newTitle);
+                      editor.updateNodeExtension(id, "title", oldTitle, newTitle);
                     }
                     editTitle = false;
                   }
