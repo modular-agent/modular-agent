@@ -1,9 +1,4 @@
-import type {
-  InstanceId,
-  InstanceInfo,
-  ModuleDefinition,
-  PatchSides,
-} from "tauri-plugin-modular-agent-api";
+import type { InstanceId, InstanceInfo, PatchSides } from "tauri-plugin-modular-agent-api";
 
 import type { PatchEdge, PatchNode } from "$lib/types";
 
@@ -30,20 +25,6 @@ export function invalidConnKeys(sides: PatchSides): Set<string> {
       connKey(c.source, c.source_handle, c.target, c.target_handle),
     ),
   );
-}
-
-/**
- * Whether a node gets the "shared" mark. Only a patch that has per-instance
- * modules has anything to tell a shared one from, and the modules its
- * instances begin and end at have a port on each side.
- */
-export function marksShared(
-  id: string,
-  def: ModuleDefinition | null,
-  perInstance: Set<string>,
-): boolean {
-  if (perInstance.size === 0 || perInstance.has(id)) return false;
-  return !def?.instance_inputs?.length && !def?.instance_outputs?.length;
 }
 
 /** The flow as an instance view starts from it: nothing selected. */

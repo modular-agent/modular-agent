@@ -1,4 +1,4 @@
-import type { InstanceInfo, ModuleDefinition } from "tauri-plugin-modular-agent-api";
+import type { InstanceInfo } from "tauri-plugin-modular-agent-api";
 import { describe, expect, it } from "vitest";
 
 import type { PatchNode } from "$lib/types";
@@ -8,7 +8,6 @@ import {
   instanceKey,
   invalidConnKeys,
   keepShown,
-  marksShared,
   restoreNodes,
   withoutSelection,
 } from "./instances";
@@ -22,12 +21,6 @@ function node(id: string, configs: Record<string, any> = {}, selected = false): 
     data: { id, def_name: "test_module", configs },
   };
 }
-
-const def = (extra: Partial<ModuleDefinition> = {}): ModuleDefinition => ({
-  kind: "test",
-  name: "test_module",
-  ...extra,
-});
 
 describe("findInstance", () => {
   const instances: InstanceInfo[] = [
@@ -56,30 +49,6 @@ describe("invalidConnKeys", () => {
     });
     expect(keys.has(connKey("a", "out", "b", "in"))).toBe(true);
     expect(keys.has(connKey("a", "out", "b", "config:x"))).toBe(false);
-  });
-});
-
-describe("marksShared", () => {
-  it("marks nothing in a patch without per-instance modules", () => {
-    expect(marksShared("a", def(), new Set())).toBe(false);
-  });
-
-  it("marks the shared modules next to per-instance ones", () => {
-    const perInstance = new Set(["b"]);
-    expect(marksShared("a", def(), perInstance)).toBe(true);
-    expect(marksShared("b", def(), perInstance)).toBe(false);
-    expect(marksShared("a", null, perInstance)).toBe(true);
-  });
-
-  it("leaves out the modules with a port on the instance side", () => {
-    const perInstance = new Set(["b"]);
-    expect(
-      marksShared("enter", def({ shared: true, instance_outputs: ["value"] }), perInstance),
-    ).toBe(false);
-    expect(
-      marksShared("exit", def({ shared: true, instance_inputs: ["value"] }), perInstance),
-    ).toBe(false);
-    expect(marksShared("ext", def({ shared: true }), perInstance)).toBe(true);
   });
 });
 
