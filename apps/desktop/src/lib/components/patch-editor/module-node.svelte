@@ -10,7 +10,6 @@
   import type { ModuleSpec } from "tauri-plugin-modular-agent-api";
 
   import * as Alert from "$lib/components/ui/alert/index.js";
-  import { Badge } from "$lib/components/ui/badge/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as HoverCard from "$lib/components/ui/hover-card/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
@@ -19,7 +18,6 @@
 
   import { useEditor } from "./context.svelte";
   import { getNodeView } from "./custom-ui/registry";
-  import { marksShared } from "./instances";
   import ModuleConfig from "./module-config.svelte";
   import NodeBase from "./node-base.svelte";
 
@@ -119,8 +117,6 @@
   let titleColor = $derived(resolveNodeColor(data, moduleDef));
   let titleColorStyle = $derived(`color: ${titleColor}`);
 
-  const shared = $derived(marksShared(nodeId, moduleDef, editor.perInstanceIds));
-
   const status = $derived(sharedModuleStatuses[nodeId]);
   // The patch is playing but this module's loop is not: its start() failed,
   // or a later stop_module left it in Init. An unknown status (not pulled
@@ -171,15 +167,6 @@
                   {data.title ?? moduleDef.title ?? data.def_name}
                 </div>
               </button>
-              {#if shared}
-                <Badge
-                  variant="outline"
-                  class="ml-2 self-center"
-                  title="One module serves every instance of this patch."
-                >
-                  shared
-                </Badge>
-              {/if}
               {#if errorMessages.length > 0}
                 <HoverCard.Root>
                   <HoverCard.Trigger class="ml-4">
