@@ -10,7 +10,7 @@ Standard utility modules library with 50+ modules for data manipulation, file I/
 
 | Category | Purpose | Key Modules |
 | -------- | ------- | ---------- |
-| Std/Array | Array operations | Map, Collect, ArrayFirst, ArrayLength, ZipToArray |
+| Std/Array | Array operations | Map, Collect, Collect Ok, ArrayFirst, ArrayLength, ZipToArray |
 | Std/Data | Object operations | Get Value, Set Value, To JSON, From JSON, ZipToObject |
 | Std/File | File I/O | Read/Write Text, JSON, JSONL, Glob, List Files, Watch Directory |
 | Std/Input | UI inputs | String/Integer/Boolean/Number/Text/Object Input |
@@ -42,6 +42,18 @@ Array iteration with context preservation:
 ```
 
 Maintains map frames (index, length) through pipeline.
+
+A module that fails for an item sends the error from its `err` output with the item's
+map frame. Wired to the collecting module, it stands in for the item, which otherwise
+never arrives and leaves the array incomplete:
+
+- **Collect** keeps the error as a value in the item's position.
+- **Collect Ok** drops it and emits the remaining items.
+
+```text
+[Array] → Map → [Process Each] ──value──→ Collect Ok → [Continue]
+                              └──err───↗
+```
 
 ### Sync
 

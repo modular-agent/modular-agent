@@ -363,23 +363,115 @@ impl AsModule for MapModule {
     }
 }
 
-/// Collects input values into an array.
+/// Collects the items of a Map into an array.
 ///
-/// Expects a `map` frame to determine the position and length for each input value.
-/// The `map` frame stores keys `i` (index) and `n` (length). Nested maps stack frames.
-/// If a `map` frame is not present, the input value is emitted directly.
+/// Each input takes the position its `map` frame gives it, and the array is emitted once
+/// every item of the map has arrived. Nested maps stack frames, and Collect takes the
+/// innermost one off. An input without a `map` frame is emitted as it is.
 ///
-/// Incomplete arrays are emitted when the context changes.
+/// An error counts as an item. Connect the `err` output of a module between Map and
+/// Collect to `value`, and the error takes the position of the item that failed, so the
+/// array keeps the length and the order of the mapped one. Without that connection a
+/// failed item never arrives and the array is not emitted. To leave the failed items
+/// out, use Collect Ok.
+///
+/// One map is collected at a time: a value of another flow discards the items collected
+/// so far.
+///
+/// # Ports
+/// - Input `value`: An item of a Map, or the error of one
+/// - Output `array`: The items, in the order of the mapped array
 #[modular_agent(
     title = "Collect",
     category = CATEGORY,
-    description = "Collects input values into an array",
     inputs = [PORT_VALUE],
     outputs = [PORT_ARRAY],
 )]
 struct CollectModule {
     data: ModuleData,
+    items: MapItems,
+}
 
+#[async_trait]
+impl AsModule for CollectModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        let data = ModuleData::new(ma, id, spec);
+        Ok(Self {
+            data,
+            items: MapItems::default(),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        // If not within a map, pass the value through as-is.
+        let Some((idx, n)) = ctx.current_map_frame()? else {
+            return self.output(ctx, PORT_ARRAY, value).await;
+        };
+        let Some(items) = self.items.push(ctx.id(), idx, n, value)? else {
+            return Ok(());
+        };
+        let next_ctx = ctx.pop_map_frame()?;
+        self.output(next_ctx, PORT_ARRAY, Value::array(items)).await
+    }
+}
+
+/// Collects the items of a Map into an array, leaving out the ones that failed.
+///
+/// Works like Collect, except that an error is dropped instead of taking a position:
+/// the array holds the remaining items in the order of the mapped one, and is shorter
+/// by the number of failures. It is empty when every item failed.
+///
+/// Connect the `err` output of each module between Map and Collect Ok that can fail to
+/// `value`. Without that connection a failed item never arrives and the array is not
+/// emitted. What failed and why is the error itself: connect the same `err` output to
+/// whatever should receive it.
+///
+/// An input without a `map` frame is emitted as it is. One map is collected at a time:
+/// a value of another flow discards the items collected so far.
+///
+/// # Ports
+/// - Input `value`: An item of a Map, or the error of one
+/// - Output `array`: The items that did not fail, in the order of the mapped array
+///
+/// # Example
+/// Mapping `[1, 2, 3]` where the second item fails outputs `[1, 3]`.
+#[modular_agent(
+    title = "Collect Ok",
+    category = CATEGORY,
+    inputs = [PORT_VALUE],
+    outputs = [PORT_ARRAY],
+)]
+struct CollectOkModule {
+    data: ModuleData,
+    items: MapItems,
+}
+
+#[async_trait]
+impl AsModule for CollectOkModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        let data = ModuleData::new(ma, id, spec);
+        Ok(Self {
+            data,
+            items: MapItems::default(),
+        })
+    }
+
+    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
+        let Some((idx, n)) = ctx.current_map_frame()? else {
+            return self.output(ctx, PORT_ARRAY, value).await;
+        };
+        let Some(mut items) = self.items.push(ctx.id(), idx, n, value)? else {
+            return Ok(());
+        };
+        items.retain(|item| !matches!(item, Value::Error(_)));
+        let next_ctx = ctx.pop_map_frame()?;
+        self.output(next_ctx, PORT_ARRAY, Value::array(items)).await
+    }
+}
+
+/// The items of one map, held until all of them have arrived.
+#[derive(Default)]
+struct MapItems {
     // Records the context ID being processed to prevent other contexts from mixing
     current_ctx_id: Option<usize>,
 
@@ -393,29 +485,18 @@ struct CollectModule {
     received_count: usize,
 }
 
-#[async_trait]
-impl AsModule for CollectModule {
-    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
-        let data = ModuleData::new(ma, id, spec);
-        Ok(Self {
-            data,
-            current_ctx_id: None,
-            input_values: Vec::new(),
-            expected_size: 0,
-            received_count: 0,
-        })
-    }
-
-    async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
-        // Check for map frame
-        // If not within a map, pass the value through as-is.
-        let Some((idx, n)) = ctx.current_map_frame()? else {
-            return self.output(ctx, PORT_ARRAY, value).await;
-        };
-
+impl MapItems {
+    /// Stores the item at `idx` of `n`, and returns all of them in map order once the
+    /// last one has arrived.
+    fn push(
+        &mut self,
+        ctx_id: usize,
+        idx: usize,
+        n: usize,
+        value: Value,
+    ) -> Result<Option<Vector<Value>>> {
         // Detect context switch and flush processing
         // If a new context ID arrives while the previous context hasn't finished processing
-        let ctx_id = ctx.id();
         if let Some(last_id) = &self.current_ctx_id
             && last_id != &ctx_id
         {
@@ -454,25 +535,14 @@ impl AsModule for CollectModule {
         }
         self.input_values[idx] = Some(value);
 
-        // Check for completion
-        if self.received_count == self.expected_size {
-            // All items collected, output the result
-            let arr = self.drain_buffer_to_vector();
-
-            // Reset state
-            self.reset_state();
-
-            // Pop one map frame and output
-            let next_ctx = ctx.pop_map_frame()?;
-            self.output(next_ctx, PORT_ARRAY, Value::array(arr)).await
-        } else {
-            // Not yet complete, keep waiting
-            Ok(())
+        if self.received_count < self.expected_size {
+            return Ok(None);
         }
+        let arr = self.drain_buffer_to_vector();
+        self.reset_state();
+        Ok(Some(arr))
     }
-}
 
-impl CollectModule {
     fn reset_state(&mut self) {
         self.current_ctx_id = None;
         self.input_values.clear(); // Capacity is preserved for efficient reuse
