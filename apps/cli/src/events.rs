@@ -143,7 +143,14 @@ impl EventLogger {
                     "input on {port}"
                 );
             }
-            _ => {}
+            // Not logged: edits to a config or a spec, saves, instances coming
+            // and going, and the delivery reports.
+            ModularAgentEvent::ModuleConfigUpdated(..)
+            | ModularAgentEvent::ModuleSpecUpdated(_)
+            | ModularAgentEvent::PatchInstancesChanged { .. }
+            | ModularAgentEvent::PatchSaved { .. }
+            | ModularAgentEvent::DeliveryStalled { .. }
+            | ModularAgentEvent::QueueDepths(_) => {}
         }
     }
 

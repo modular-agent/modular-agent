@@ -166,7 +166,10 @@ fn handle_event(
             emit_patch_list_changed(app, origin.clone(), parent_patch_path(&name))?;
             emit_patch_saved(app, origin, patch_id, name)?;
         }
-        _ => {}
+        // No view shows these.
+        ModularAgentEvent::DeliveryStalled { .. }
+        | ModularAgentEvent::QueueDepths(_)
+        | ModularAgentEvent::ChannelUpdated { .. } => {}
     }
     Ok(())
 }
