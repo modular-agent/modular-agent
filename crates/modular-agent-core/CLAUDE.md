@@ -255,14 +255,18 @@ reads and writes them; a module has no save or restore code.
 
 `FlowLocal<T>` (`flow_local.rs`) is where a module keeps something for each flow while
 the flow is under way: values that wait for their counterparts (ZipToArray, ZipToObject
-and Sync in std), the tool-call ids Run Tool Calls has executed, Loop Control's counts.
-It is keyed by `ctx.ctx_key()`, so the items of a map are flows of their own.
+and Sync in std), the items of a map that wait for the rest (Collect and Collect Ok in
+std), the tool-call ids Run Tool Calls has executed, Loop Control's counts.
+It is keyed by `ctx.ctx_key()`, so the items of a map are flows of their own; the two
+collecting modules pass the context with the map's frame taken off, which is the flow
+the items share.
 
 - Nothing tells a module that a flow has ended, so the values are bounded: a write
   beyond the capacity drops the flow written to longest ago, and with a ttl a value is
   gone that long after its last write. `FLOW_LOCAL_DEFAULT_CAPACITY` (1024) and
   `FLOW_LOCAL_DEFAULT_TTL_SECS` (60) are the defaults for every use; the two tool modules
-  set no ttl, since a tool call can outlast any.
+  set no ttl, since a tool call can outlast any, and the two collecting modules set none
+  unless their `ttl_sec` config asks for one, since an item of a map can.
 - It is for bookkeeping within a flow. A value that has to outlast its flow is a
   `Saved<T>` field.
 

@@ -375,17 +375,27 @@ impl AsModule for MapModule {
 /// failed item never arrives and the array is not emitted. To leave the failed items
 /// out, use Collect Ok.
 ///
-/// One map is collected at a time: a value of another flow discards the items collected
-/// so far.
+/// Each map is collected on its own. The items of maps that are under way at the same
+/// time can arrive in any order, and inside an outer Map every outer item gets an array
+/// of its own. A map that never completes is kept until `ttl_sec` or `capacity` lets it
+/// go.
 ///
 /// # Ports
 /// - Input `value`: An item of a Map, or the error of one
 /// - Output `array`: The items, in the order of the mapped array
+///
+/// # Configuration
+/// - `ttl_sec`: Seconds an incomplete map is kept after its last item before it is
+///   discarded; 0 keeps it without limit (default: 0)
+/// - `capacity`: Number of incomplete maps kept at a time; beyond it the one that got an
+///   item longest ago is discarded (default: 1024)
 #[modular_agent(
     title = "Collect",
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_ARRAY],
+    integer_config(name = CONFIG_TTL_SEC, description = "0: no expiry", detail),
+    integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64, detail),
 )]
 struct CollectModule {
     data: ModuleData,
@@ -395,11 +405,19 @@ struct CollectModule {
 #[async_trait]
 impl AsModule for CollectModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        let items = MapItems::new(&spec);
         let data = ModuleData::new(ma, id, spec);
-        Ok(Self {
-            data,
-            items: MapItems::default(),
-        })
+        Ok(Self { data, items })
+    }
+
+    fn configs_changed(&mut self) -> Result<()> {
+        self.items.configs_changed(&self.data.spec);
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        self.items.clear();
+        Ok(())
     }
 
     async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
@@ -407,11 +425,11 @@ impl AsModule for CollectModule {
         let Some((idx, n)) = ctx.current_map_frame()? else {
             return self.output(ctx, PORT_ARRAY, value).await;
         };
-        let Some(items) = self.items.push(ctx.id(), idx, n, value)? else {
+        let parent = ctx.pop_map_frame()?;
+        let Some(items) = self.items.push(&parent, idx, n, value)? else {
             return Ok(());
         };
-        let next_ctx = ctx.pop_map_frame()?;
-        self.output(next_ctx, PORT_ARRAY, Value::array(items)).await
+        self.output(parent, PORT_ARRAY, Value::array(items)).await
     }
 }
 
@@ -426,12 +444,19 @@ impl AsModule for CollectModule {
 /// emitted. What failed and why is the error itself: connect the same `err` output to
 /// whatever should receive it.
 ///
-/// An input without a `map` frame is emitted as it is. One map is collected at a time:
-/// a value of another flow discards the items collected so far.
+/// An input without a `map` frame is emitted as it is. As with Collect, each map is
+/// collected on its own, and one that never completes is kept until `ttl_sec` or
+/// `capacity` lets it go.
 ///
 /// # Ports
 /// - Input `value`: An item of a Map, or the error of one
 /// - Output `array`: The items that did not fail, in the order of the mapped array
+///
+/// # Configuration
+/// - `ttl_sec`: Seconds an incomplete map is kept after its last item before it is
+///   discarded; 0 keeps it without limit (default: 0)
+/// - `capacity`: Number of incomplete maps kept at a time; beyond it the one that got an
+///   item longest ago is discarded (default: 1024)
 ///
 /// # Example
 /// Mapping `[1, 2, 3]` where the second item fails outputs `[1, 3]`.
@@ -440,6 +465,8 @@ impl AsModule for CollectModule {
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_ARRAY],
+    integer_config(name = CONFIG_TTL_SEC, description = "0: no expiry", detail),
+    integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64, detail),
 )]
 struct CollectOkModule {
     data: ModuleData,
@@ -449,73 +476,108 @@ struct CollectOkModule {
 #[async_trait]
 impl AsModule for CollectOkModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        let items = MapItems::new(&spec);
         let data = ModuleData::new(ma, id, spec);
-        Ok(Self {
-            data,
-            items: MapItems::default(),
-        })
+        Ok(Self { data, items })
+    }
+
+    fn configs_changed(&mut self) -> Result<()> {
+        self.items.configs_changed(&self.data.spec);
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        self.items.clear();
+        Ok(())
     }
 
     async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
         let Some((idx, n)) = ctx.current_map_frame()? else {
             return self.output(ctx, PORT_ARRAY, value).await;
         };
-        let Some(mut items) = self.items.push(ctx.id(), idx, n, value)? else {
+        let parent = ctx.pop_map_frame()?;
+        let Some(mut items) = self.items.push(&parent, idx, n, value)? else {
             return Ok(());
         };
         items.retain(|item| !matches!(item, Value::Error(_)));
-        let next_ctx = ctx.pop_map_frame()?;
-        self.output(next_ctx, PORT_ARRAY, Value::array(items)).await
+        self.output(parent, PORT_ARRAY, Value::array(items)).await
     }
 }
 
-/// The items of one map, held until all of them have arrived.
-#[derive(Default)]
+/// The items of the maps under way, held map by map until all the items of one have
+/// arrived.
+///
+/// A map is filed under the flow it was started in — the context of its items with the
+/// map's own frame taken off — so maps of different flows, and the inner maps of an
+/// outer map's items, fill up side by side.
 struct MapItems {
-    // Records the context ID being processed to prevent other contexts from mixing
-    current_ctx_id: Option<usize>,
+    settings: MapItemsSettings,
+    maps: FlowLocal<PendingMap>,
+}
 
-    // Data buffer
-    input_values: Vec<Option<Value>>,
+#[derive(Clone, Copy, PartialEq)]
+struct MapItemsSettings {
+    /// 0 keeps an incomplete map without limit: one item can take longer than any ttl.
+    ttl_sec: u64,
+    capacity: usize,
+}
 
-    // Expected size of the array
-    expected_size: usize,
+struct PendingMap {
+    values: Vec<Option<Value>>,
+    count: usize,
+}
 
-    // Number of items received (counter to avoid scanning input_values every time)
-    received_count: usize,
+impl MapItemsSettings {
+    fn read(spec: &ModuleSpec) -> Self {
+        let configs = spec.configs.as_ref();
+        Self {
+            ttl_sec: configs.map_or(0, |c| c.get_integer_or(CONFIG_TTL_SEC, 0) as u64),
+            capacity: configs.map_or(FLOW_LOCAL_DEFAULT_CAPACITY, |c| {
+                c.get_integer_or(CONFIG_CAPACITY, FLOW_LOCAL_DEFAULT_CAPACITY as i64) as usize
+            }),
+        }
+    }
 }
 
 impl MapItems {
-    /// Stores the item at `idx` of `n`, and returns all of them in map order once the
-    /// last one has arrived.
+    fn new(spec: &ModuleSpec) -> Self {
+        Self::with(MapItemsSettings::read(spec))
+    }
+
+    fn with(settings: MapItemsSettings) -> Self {
+        let ttl = (settings.ttl_sec > 0).then(|| Duration::from_secs(settings.ttl_sec));
+        Self {
+            settings,
+            maps: FlowLocal::new(settings.capacity, ttl),
+        }
+    }
+
+    /// Takes over changed settings, which drops the maps under way.
+    fn configs_changed(&mut self, spec: &ModuleSpec) {
+        let settings = MapItemsSettings::read(spec);
+        if settings != self.settings {
+            *self = Self::with(settings);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.maps.clear();
+    }
+
+    /// Stores the item at `idx` of the `n` of the map started in `parent`, and returns
+    /// all of them in map order once the last one has arrived.
     fn push(
         &mut self,
-        ctx_id: usize,
+        parent: &ModuleContext,
         idx: usize,
         n: usize,
         value: Value,
     ) -> Result<Option<Vector<Value>>> {
-        // Detect context switch and flush processing
-        // If a new context ID arrives while the previous context hasn't finished processing
-        if let Some(last_id) = &self.current_ctx_id
-            && last_id != &ctx_id
+        // Checked before the map is taken out, so that an item that does not belong
+        // to it leaves it as it was.
+        if let Some(map) = self.maps.get(parent)?
+            && map.values.len() != n
         {
-            log::warn!("Context changed before collection completed. Dropping partial data.");
-            self.reset_state();
-        }
-
-        // Initialize state (when the first item of this context arrives)
-        if self.input_values.is_empty() {
-            self.current_ctx_id = Some(ctx_id);
-            self.expected_size = n;
-            // Fill with None for the required size
-            self.input_values = vec![None; n];
-            self.received_count = 0;
-        }
-
-        // Validation
-        if n != self.expected_size {
-            // Size shouldn't change within the same context ID, but check just in case
             return Err(Error::InvalidValue(
                 "Map frame size mismatch within the same context".into(),
             ));
@@ -526,36 +588,19 @@ impl MapItems {
             ));
         }
 
-        // Store data
-        // Check if attempting to write to a position that's already filled (duplicate index)
-        if self.input_values[idx].is_some() {
-            // If duplicate data arrives, overwrite (could also error instead).
-        } else {
-            self.received_count += 1;
+        let mut map = self.maps.remove(parent)?.unwrap_or_else(|| PendingMap {
+            values: vec![None; n],
+            count: 0,
+        });
+        // An item that arrives twice replaces the first one.
+        if map.values[idx].replace(value).is_none() {
+            map.count += 1;
         }
-        self.input_values[idx] = Some(value);
-
-        if self.received_count < self.expected_size {
+        if map.count < n {
+            self.maps.insert(parent, map)?;
             return Ok(None);
         }
-        let arr = self.drain_buffer_to_vector();
-        self.reset_state();
-        Ok(Some(arr))
-    }
-
-    fn reset_state(&mut self) {
-        self.current_ctx_id = None;
-        self.input_values.clear(); // Capacity is preserved for efficient reuse
-        self.expected_size = 0;
-        self.received_count = 0;
-    }
-
-    // Drain the buffer contents and convert to im::Vector
-    fn drain_buffer_to_vector(&mut self) -> Vector<Value> {
-        self.input_values
-            .drain(..)
-            .map(|v| v.unwrap_or(Value::Unit)) // Fill missing values with Unit
-            .collect()
+        Ok(Some(map.values.into_iter().flatten().collect()))
     }
 }
 
