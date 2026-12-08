@@ -320,9 +320,11 @@ impl StreamReceiver {
             if let Some((_, _, Delivery::Stream(delivery))) = self.inlet.pop_delivery(1) {
                 return Ok(delivery.input.clone());
             }
+            let execution = self.scope.handle();
             tokio::select! {
                 biased;
                 _ = self.scope.cancel_token().cancelled() => return Err(Error::ExecutionClosed),
+                _ = execution.wait() => return Err(Error::ExecutionClosed),
                 _ = self.inlet.ready() => {}
             }
         }

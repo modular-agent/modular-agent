@@ -43,6 +43,7 @@
 
 mod channel;
 mod channel_module;
+mod composition;
 mod config;
 mod context;
 mod definition;
@@ -51,6 +52,7 @@ mod env;
 mod error;
 mod execution;
 mod execution_local;
+mod execution_queue;
 mod flow_local;
 mod id;
 mod instance;
@@ -117,6 +119,10 @@ pub extern crate self as modular_agent_core;
 pub use modular_agent_macros::modular_agent;
 
 pub use channel::{ChannelKey, ChannelScope};
+pub use composition::{
+    BranchResult, CallBody, CallHandle, CallResult, FailurePolicy, GroupOptions, GroupResult,
+    ResultOrder, StreamCollector, SubflowCall, SubflowPort, call_body,
+};
 pub use config::{ModuleConfigs, ModuleConfigsMap};
 pub use context::ModuleContext;
 pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
@@ -125,6 +131,10 @@ pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
 pub use execution::{ExecutionHandle, ExecutionId, ExecutionOutcome, ExecutionScope};
 pub use execution_local::ExecutionLocal;
+pub use execution_queue::{
+    AdmissionPolicy, ExecutionPolicy, ExecutionQueue, ExecutionQueueOptions, RequestHandle,
+    RequestResult,
+};
 pub use flow_local::{FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal};
 pub use instance::{InstanceId, InstanceInfo, InstanceKey, InstanceLifetime, ScopedInstance};
 #[cfg(feature = "llm")]

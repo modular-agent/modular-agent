@@ -213,8 +213,108 @@ Patch stop, instance release, and shutdown cancel and join their executions.
 
 Legacy `StreamEvent` values, `FlowLocal`, and ordinary `process` remain unchanged.
 Typed execution contexts cannot be sent through legacy value output or channels;
-config ports are also unsupported. JSON boundaries, execution-policy nodes,
-collection operators, and migration of existing modules are separate follow-ups.
+config ports are also unsupported. JSON boundaries, visual execution-policy nodes,
+and migration of existing modules are separate follow-ups.
+
+### Finite Calls and Composition
+
+`scope.spawn_call(max_values, body)` starts a child whose body returns `Vec<Value>`.
+`CallHandle::wait()` returns a `CallResult` only after the child, its registered
+helpers and descendants have finished and its local state has been released.
+`CallResult::into_values()` returns values only on success. Values retained on a
+failed call are partial observations, accessible separately from its outcome.
+Unlike `ExecutionHandle`, dropping an unfinished **CallHandle cancels its call**;
+the parent still waits for cleanup. A closure owns its allocations while running;
+`max_values` validates its returned vector, not arbitrary allocations inside it.
+
+`scope.call_subflow(SubflowCall, inputs)` invokes an existing typed graph using exact
+runtime ports. It subscribes to all declared outputs before feeding the input, and
+drains outputs concurrently with input delivery, including under back-pressure.
+Each declared output must emit **exactly one finite stream**, even when it emits no
+values. Output values are returned in declared port order, then stream order.
+Missing, duplicate or unfinished streams fail the call; failed/cancelled output
+ends cancel remaining call work. A successful output end alone does not complete
+the call. Subscriptions remain until the execution finishes so extra streams and
+late helper failures cannot be mistaken for success. Collection happens outside
+the child body, so a missing output can be detected when the child finishes.
+
+`StreamCollector` collects one stream with a value-count limit; `push` takes typed
+notifications and `finish` requires a successful terminal notification. Errors
+are sticky, with no silent eviction. `StreamReceiver::collect(max_values)` is the
+async convenience form. It observes stream completion; use `call_subflow` or await
+the execution separately when whole-execution success matters.
+
+`scope.for_each(inputs, GroupOptions, body)` is a complete array operation: each
+item gets a fresh child execution and may return zero or more values. There is no
+mandatory separate Collect node. `scope.join_calls(named_branches, options)` uses
+the same engine with a declared set of unique branch names and a new composition
+execution, so nested and repeated joins cannot mix results.
+
+- Default concurrency is 1; set a positive `concurrency` for bounded parallelism.
+- `ResultOrder::Input` preserves input / declared-branch order; `Completion` orders
+  results by observed completion. Each branch also retains its input index/name.
+- `FailurePolicy::FailFast` stops admission, cancels active siblings and joins them
+  before returning failure. Branches not started have no execution id and are
+  marked cancelled. With `AllSettled`, individual failures are recorded in
+  `GroupResult::branches` and the group succeeds once all branches settle.
+- `GroupResult::into_values()` flattens successful branches. Inspect `branches`
+  when using AllSettled to distinguish failure, cancellation and empty success.
+- Empty input, an empty join and all-filtered output succeed with `[]`.
+- `max_branches` bounds bookkeeping; `max_values` bounds each call and the total
+  retained group results, including partial observations and reorder buffers.
+  Exceeding a limit fails explicitly even in AllSettled mode. Active calls can
+  each hold up to their own limit; capacities count values, not bytes.
+
+```rust
+// Inside an execution body:
+use modular_agent_core::{GroupOptions, Value};
+let result = scope.for_each(
+    vec![Value::integer(1), Value::integer(2)],
+    GroupOptions { concurrency: 2, ..Default::default() },
+    |_child, value| async move { Ok(vec![Value::integer(value.as_i64().unwrap() * 2)]) },
+).await?;
+let values = result.into_values()?; // [2, 4], regardless of completion order
+```
+
+### Admission, Recovery and Deadlines
+
+`scope.execution_queue(ExecutionQueueOptions)` creates an owned child scheduling
+boundary. `submit` returns a request receipt; dropping a receipt does not cancel
+an accepted request. Call `close` after the last input and `wait` to drain accepted
+requests. Dropping the queue cancels it. Its parent waits for its children and
+pending receipts to be released; a queue intentionally left open keeps work alive.
+
+| Execution policy | Behavior |
+| --- | --- |
+| `Sequential` (default) | Start the next call after the previous call's cleanup |
+| `Parallel { concurrency }` | At most the explicitly configured number of active calls |
+| `Latest` | Invalidate and cancel the previous call, wait for cleanup, then start the newest pending request |
+| `IgnoreWhileRunning` | Return `Ignored` while a request is pending or running |
+
+Waiting inputs have a positive `capacity`, separate from active slots. Admission
+is `Wait`, `Reject` or `DropOldest`; rejected requests return `Rejected`, replaced
+ones return `Superseded`. Latest always retains just the newest pending request.
+Cancellation resolves pending receipts as `Cancelled` and wakes blocked submitters.
+An individual failed call is returned as `Completed(CallResult { outcome: Failed,
+.. })`; it does not automatically fail the queue or the parent.
+
+Latest serializes admission with result publication. Once a new request is
+accepted, an older generation cannot publish a normal result. Only calls owned
+by that queue are cancelled. Results already published and external side effects
+cannot be retracted. These APIs publish finite results, not live value streams
+across the policy boundary.
+
+`call.timeout(duration).await` measures from call creation through complete child
+cleanup. A result already ready at the deadline wins; otherwise the call is
+cancelled and joined before returning `Error::Timeout`. Parent cancellation stays
+`Cancelled`. The deadline triggers cancellation, so cleanup can extend the time
+until return. `scope.recover(call, max_values, fallback)` invokes a fresh fallback
+child only for failure and only after cleanup. Use `recover_result` with a timeout
+result. Cancellation is not recovered; fallback failure is returned without an
+implicit retry. Timers use Tokio time and are tested with a paused clock.
+
+See [composition integration tests](tests/composition_test.rs) for real graph calls,
+bounded queues, nested joins, recovery and cancellation examples.
 
 ### Built-in Channel Modules
 
