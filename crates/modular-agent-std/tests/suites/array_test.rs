@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use im::vector;
 use ma::test_utils::{self, ProbeReceiver, probe_receiver, recv_probe, recv_probe_with_timeout};
-use ma::{ConnectionSpec, Error, ModularAgent, ModuleContext, Value};
+use ma::{ConnectionSpec, Error, ModularAgent, ModuleConfigs, ModuleContext, Value};
 
 const ZIP_TO_ARRAY_DEF: &str = "modular_agent_std::array::ZipToArrayModule";
 const MAP_DEF: &str = "modular_agent_std::array::MapModule";
@@ -376,6 +376,14 @@ fn integers(values: &[i64]) -> Value {
     Value::array(values.iter().copied().map(Value::integer).collect())
 }
 
+async fn expect_nothing(probe: &ProbeReceiver) {
+    assert!(
+        recv_probe_with_timeout(probe, Duration::from_millis(300))
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn test_collect_ok_leaves_out_failed_item() {
     let ma = test_utils::setup_modular_agent().await;
@@ -669,11 +677,80 @@ async fn test_collect_drops_incomplete_map_after_ttl() {
     tokio::time::sleep(Duration::from_millis(1200)).await;
     send_item(&ma, &collect_id, &ctx, 1, 2, Value::integer(2)).await;
 
-    assert!(
-        recv_probe_with_timeout(&probe, Duration::from_millis(300))
-            .await
-            .is_err()
-    );
+    expect_nothing(&probe).await;
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_collect_keeps_map_when_item_of_another_length_arrives() {
+    let ma = test_utils::setup_modular_agent().await;
+    let (collect_id, probe) = setup_collect_with_probe(&ma, COLLECT_DEF).await;
+
+    let ctx = ModuleContext::new();
+    send_item(&ma, &collect_id, &ctx, 0, 2, Value::integer(1)).await;
+
+    let module = ma.get_module(&collect_id).unwrap();
+    let result = module
+        .lock()
+        .await
+        .process(
+            ctx.push_map_frame(0, 3).unwrap(),
+            "value".into(),
+            Value::integer(9),
+        )
+        .await;
+    assert!(matches!(result, Err(Error::InvalidValue(_))));
+
+    send_item(&ma, &collect_id, &ctx, 1, 2, Value::integer(2)).await;
+    let (_c, value) = recv_probe(&probe).await.unwrap();
+    assert_eq!(value, integers(&[1, 2]));
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_collect_drops_maps_only_when_a_config_changes() {
+    let ma = test_utils::setup_modular_agent().await;
+    let (collect_id, probe) =
+        setup_collect_with_configs(&ma, COLLECT_DEF, &[("capacity", Value::integer(8))]).await;
+    let module = ma.get_module(&collect_id).unwrap();
+    let set_capacity = async |capacity: i64| {
+        let mut configs = ModuleConfigs::new();
+        configs.set("capacity".into(), Value::integer(capacity));
+        module.lock().await.set_configs(configs).unwrap();
+    };
+
+    let a = ModuleContext::new();
+    send_item(&ma, &collect_id, &a, 0, 2, Value::integer(1)).await;
+    set_capacity(8).await;
+    send_item(&ma, &collect_id, &a, 1, 2, Value::integer(2)).await;
+    let (_c, value) = recv_probe(&probe).await.unwrap();
+    assert_eq!(value, integers(&[1, 2]));
+
+    let b = ModuleContext::new();
+    send_item(&ma, &collect_id, &b, 0, 2, Value::integer(10)).await;
+    set_capacity(9).await;
+    send_item(&ma, &collect_id, &b, 1, 2, Value::integer(20)).await;
+    expect_nothing(&probe).await;
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_collect_stop_drops_maps_under_way() {
+    let ma = test_utils::setup_modular_agent().await;
+    let (collect_id, probe) = setup_collect_with_probe(&ma, COLLECT_DEF).await;
+
+    let ctx = ModuleContext::new();
+    send_item(&ma, &collect_id, &ctx, 0, 2, Value::integer(1)).await;
+    {
+        let module = ma.get_module(&collect_id).unwrap();
+        module.lock().await.stop().await.unwrap();
+    }
+    send_item(&ma, &collect_id, &ctx, 1, 2, Value::integer(2)).await;
+
+    expect_nothing(&probe).await;
 
     ma.quit();
 }

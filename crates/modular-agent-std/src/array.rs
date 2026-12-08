@@ -592,7 +592,6 @@ impl MapItems {
             values: vec![None; n],
             count: 0,
         });
-        // An item that arrives twice replaces the first one.
         if map.values[idx].replace(value).is_none() {
             map.count += 1;
         }
