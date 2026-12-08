@@ -44,7 +44,7 @@ For current OpenAI models, use Chat or Responses instead.
 
 ```toml
 [dependencies]
-modular-agent-llm = "0.35"
+modular-agent-llm = "0.36"
 ```
 
 ## Model Prefix
