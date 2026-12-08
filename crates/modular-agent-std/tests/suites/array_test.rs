@@ -682,31 +682,37 @@ async fn test_collect_drops_incomplete_map_after_ttl() {
     ma.quit();
 }
 
-#[tokio::test]
-async fn test_collect_keeps_map_when_item_of_another_length_arrives() {
+/// A flow that comes around again after a map of three that never completed, this
+/// time with a map of two.
+async fn assert_map_of_another_length_starts_over(def: &str) {
     let ma = test_utils::setup_modular_agent().await;
-    let (collect_id, probe) = setup_collect_with_probe(&ma, COLLECT_DEF).await;
+    let (collect_id, probe) = setup_collect_with_probe(&ma, def).await;
 
     let ctx = ModuleContext::new();
-    send_item(&ma, &collect_id, &ctx, 0, 2, Value::integer(1)).await;
+    send_item(&ma, &collect_id, &ctx, 0, 3, Value::integer(1)).await;
+    send_item(&ma, &collect_id, &ctx, 2, 3, Value::integer(3)).await;
 
-    let module = ma.get_module(&collect_id).unwrap();
-    let result = module
-        .lock()
-        .await
-        .process(
-            ctx.push_map_frame(0, 3).unwrap(),
-            "value".into(),
-            Value::integer(9),
-        )
-        .await;
-    assert!(matches!(result, Err(Error::InvalidValue(_))));
+    send_item(&ma, &collect_id, &ctx, 0, 2, Value::integer(10)).await;
+    send_item(&ma, &collect_id, &ctx, 1, 2, Value::integer(20)).await;
+    let (out_ctx, value) = recv_probe(&probe).await.unwrap();
+    assert_eq!(value, integers(&[10, 20]));
+    assert_eq!(out_ctx.id(), ctx.id());
 
-    send_item(&ma, &collect_id, &ctx, 1, 2, Value::integer(2)).await;
-    let (_c, value) = recv_probe(&probe).await.unwrap();
-    assert_eq!(value, integers(&[1, 2]));
+    // The map of three is gone: the item it was missing completes nothing
+    send_item(&ma, &collect_id, &ctx, 1, 3, Value::integer(2)).await;
+    expect_nothing(&probe).await;
 
     ma.quit();
+}
+
+#[tokio::test]
+async fn test_collect_starts_over_on_map_of_another_length() {
+    assert_map_of_another_length_starts_over(COLLECT_DEF).await;
+}
+
+#[tokio::test]
+async fn test_collect_ok_starts_over_on_map_of_another_length() {
+    assert_map_of_another_length_starts_over(COLLECT_OK_DEF).await;
 }
 
 #[tokio::test]

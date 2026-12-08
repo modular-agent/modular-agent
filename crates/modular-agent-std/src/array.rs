@@ -380,6 +380,11 @@ impl AsModule for MapModule {
 /// of its own. A map that never completes is kept until `ttl_sec` or `capacity` lets it
 /// go.
 ///
+/// When a flow comes around again while its previous map is still incomplete, a map of
+/// another length discards the previous one and starts a new array. A map of the same
+/// length cannot be told apart from the previous one: the items left over from it end
+/// up in the new array.
+///
 /// # Ports
 /// - Input `value`: An item of a Map, or the error of one
 /// - Output `array`: The items, in the order of the mapped array
@@ -447,6 +452,11 @@ impl AsModule for CollectModule {
 /// An input without a `map` frame is emitted as it is. As with Collect, each map is
 /// collected on its own, and one that never completes is kept until `ttl_sec` or
 /// `capacity` lets it go.
+///
+/// When a flow comes around again while its previous map is still incomplete, a map of
+/// another length discards the previous one and starts a new array. A map of the same
+/// length cannot be told apart from the previous one: the items left over from it end
+/// up in the new array.
 ///
 /// # Ports
 /// - Input `value`: An item of a Map, or the error of one
@@ -573,25 +583,22 @@ impl MapItems {
         n: usize,
         value: Value,
     ) -> Result<Option<Vector<Value>>> {
-        // Checked before the map is taken out, so that an item that does not belong
-        // to it leaves it as it was.
-        if let Some(map) = self.maps.get(parent)?
-            && map.values.len() != n
-        {
-            return Err(Error::InvalidValue(
-                "Map frame size mismatch within the same context".into(),
-            ));
-        }
         if idx >= n {
             return Err(Error::InvalidValue(
                 "Map frame index is out of bounds".into(),
             ));
         }
 
-        let mut map = self.maps.remove(parent)?.unwrap_or_else(|| PendingMap {
-            values: vec![None; n],
-            count: 0,
-        });
+        let mut map = self
+            .maps
+            .remove(parent)?
+            // An item of another length means the flow has started a new map, which
+            // leaves the one under way with no way to complete.
+            .filter(|map| map.values.len() == n)
+            .unwrap_or_else(|| PendingMap {
+                values: vec![None; n],
+                count: 0,
+            });
         if map.values[idx].replace(value).is_none() {
             map.count += 1;
         }
