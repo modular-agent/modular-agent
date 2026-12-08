@@ -130,6 +130,12 @@ impl ModularAgent {
     /// # }
     /// ```
     pub async fn write_channel(&self, channel: &ChannelKey, ctx: ModuleContext, value: Value) {
+        if let Some(scope) = ctx.execution() {
+            scope.fail(crate::Error::ExecutionContract(
+                "typed executions cannot write legacy channels".into(),
+            ));
+            return;
+        }
         let subscribers: Vec<(String, Arc<EdgeQueue>)> = {
             let mut channels = self.channels.lock();
             let cell = channels.entry(channel.clone()).or_default();

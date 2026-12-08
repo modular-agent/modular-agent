@@ -219,6 +219,8 @@ pub struct InstanceInfo {
 /// What core keeps about a module outside the module's own lock, which
 /// `process()` holds for as long as it runs.
 struct Node {
+    inputs: Vec<String>,
+    outputs: Vec<String>,
     patch_id: String,
     node_id: String,
 
@@ -814,6 +816,7 @@ impl ModularAgent {
         };
         self.instances.live.fetch_sub(1, Ordering::Relaxed);
         instance.released.cancel();
+        self.finish_executions(patch_id, Some(id)).await;
         for module_id in instance.modules.values() {
             if let Err(e) = self.remove_module_internal(module_id).await {
                 log::error!("Failed to remove module {}: {}", module_id, e);
@@ -1017,6 +1020,8 @@ impl ModularAgent {
             .is_some_and(|def| def.shared);
         let frame = instance.map(InstanceKey::frame_id).or(frame);
         let node = Node {
+            inputs: spec.inputs.clone().unwrap_or_default(),
+            outputs: spec.outputs.clone().unwrap_or_default(),
             patch_id: patch_id.to_string(),
             node_id: spec.node_id.clone(),
             frame: frame.map(str::to_string),
@@ -1075,6 +1080,10 @@ impl ModularAgent {
     /// from every function that edits its spec.
     pub(crate) fn record_module_spec(&self, module_id: &str, spec: &ModuleSpec) {
         let mut state = self.instances.state.lock();
+        if let Some(node) = state.nodes.get_mut(module_id) {
+            node.inputs = spec.inputs.clone().unwrap_or_default();
+            node.outputs = spec.outputs.clone().unwrap_or_default();
+        }
         if let Some(node) = state.nodes.get_mut(module_id)
             && node.spec.is_some()
         {
@@ -1155,6 +1164,73 @@ impl ModularAgent {
     }
 
     // Delivery
+
+    pub(crate) fn with_execution_owner<T>(
+        &self,
+        patch_id: &str,
+        ctx: &ModuleContext,
+        register: impl FnOnce(Option<CancellationToken>) -> T,
+    ) -> Result<T> {
+        let Some(key) = ctx.key() else {
+            return Ok(register(None));
+        };
+        if key.patch_id() != patch_id {
+            return Err(Error::ExecutionContract(
+                "execution instance belongs to another patch".into(),
+            ));
+        }
+        let state = self.instances.state.lock();
+        let token = state
+            .patches
+            .get(patch_id)
+            .and_then(|p| p.instances.get(key.id()))
+            .map(|i| i.released.clone())
+            .ok_or_else(|| Error::InstanceNotFound(format!("{:?}", key.id())))?;
+        // Register before teardown can remove the instance and snapshot its work.
+        let registered = register(Some(token));
+        drop(state);
+        Ok(registered)
+    }
+
+    pub(crate) fn validate_execution_port(
+        &self,
+        scope: &crate::ExecutionScope,
+        module: &str,
+        port: &str,
+        output: bool,
+    ) -> Result<()> {
+        if port.starts_with("config:") {
+            return Err(Error::ExecutionContract(
+                "streams cannot use config ports".into(),
+            ));
+        }
+        let state = self.instances.state.lock();
+        let node = state
+            .nodes
+            .get(module)
+            .ok_or_else(|| Error::ModuleNotFound(module.into()))?;
+        if node.patch_id != scope.inner.patch
+            || (node.instance.is_some() && node.instance != scope.inner.instance)
+        {
+            return Err(Error::ExecutionContract(
+                "module is outside the execution owner".into(),
+            ));
+        }
+        let ports = if output { &node.outputs } else { &node.inputs };
+        if !ports.iter().any(|p| p == port) {
+            return Err(Error::InvalidPin(port.into()));
+        }
+        drop(state);
+        if !self
+            .module_tokens
+            .lock()
+            .get(module)
+            .is_some_and(|(_, token)| !token.is_cancelled())
+        {
+            return Err(Error::StreamDelivery("module is not running".into()));
+        }
+        Ok(())
+    }
 
     /// Decides where `value`, which `source` emits with `ctx`, goes, given
     /// the connections leaving the port.

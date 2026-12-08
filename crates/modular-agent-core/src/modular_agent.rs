@@ -123,6 +123,8 @@ impl ConnectionTarget {
 /// ```
 #[derive(Clone)]
 pub struct ModularAgent {
+    pub(crate) executions: Arc<crate::execution::Executions>,
+    pub(crate) stream_outputs: Arc<crate::managed_stream::StreamOutputs>,
     // module id -> module
     pub(crate) modules: Arc<Mutex<FnvIndexMap<String, SharedModule>>>,
 
@@ -244,6 +246,8 @@ impl ModularAgent {
             module_tokens: Default::default(),
             module_statuses: Default::default(),
             context_tokens: Default::default(),
+            executions: Default::default(),
+            stream_outputs: Default::default(),
             instances: Default::default(),
             saved_store: Arc::new(RwLock::new(Arc::new(InMemorySavedStore::new()))),
             resources: Default::default(),
@@ -2001,7 +2005,7 @@ impl ModularAgent {
                     {
                         break;
                     }
-                    let Some((port, ctx, value)) = inlet.pop(generation) else {
+                    let Some((port, ctx, delivery)) = inlet.pop_delivery(generation) else {
                         tokio::select! {
                             // Control first: a loop that has been stopped
                             // must leave without taking the wake-up, which
@@ -2041,6 +2045,29 @@ impl ModularAgent {
                         continue;
                     }
                     ma.emit_module_input(module_id_clone.clone(), port.clone());
+                    if let crate::managed_stream::Delivery::Stream(delivery) = delivery {
+                        let scope = delivery.stream.scope.for_delivery(ctx.clone());
+                        let ctx = ctx.with_execution(scope.clone());
+                        tracing::debug!(target: TARGET, execution = scope.id().0,
+                            stream = delivery.input.stream_id.0, module = module_id_clone, port,
+                            terminal = matches!(delivery.input.notification, crate::StreamNotification::End(_)), "stream input");
+                        let result = tokio::select! {
+                            biased;
+                            _ = token.cancelled() => Err(Error::Cancelled),
+                            _ = scope.cancel_token().cancelled() => Err(Error::Cancelled),
+                            result = async {
+                                module_clone.lock().await.process_stream(ctx, port, delivery.input.clone()).await
+                            } => result,
+                        };
+                        if let Err(error) = result {
+                            scope.fail(error);
+                        }
+                        drop(delivery);
+                        continue;
+                    }
+                    let crate::managed_stream::Delivery::Value(value) = delivery else {
+                        unreachable!()
+                    };
                     let flow = ctx.id();
                     let span = process_span(&at, &module_id_clone, &def_name, flow, &port);
                     let fut = async {
@@ -2357,6 +2384,12 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
+        if let Some(scope) = ctx.execution() {
+            scope.check()?;
+            return Err(Error::ExecutionContract(
+                "use open_output_stream for execution output".into(),
+            ));
+        }
         message::module_out(self, &module_id, ctx, &port, value).await
     }
 
@@ -2372,6 +2405,12 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
+        if let Some(scope) = ctx.execution() {
+            scope.check()?;
+            return Err(Error::ExecutionContract(
+                "use open_output_stream for execution output".into(),
+            ));
+        }
         message::try_module_out(self, &module_id, ctx, &port, value)
     }
 

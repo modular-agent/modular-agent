@@ -168,6 +168,18 @@ pub trait Module: Send + Sync + 'static {
     /// Called when the module receives a value on an input port.
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()>;
 
+    /// Typed execution input. Legacy modules must explicitly opt in.
+    async fn process_stream(
+        &mut self,
+        _ctx: ModuleContext,
+        _port: String,
+        _input: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "module does not support typed streams".into(),
+        ))
+    }
+
     /// Returns the shared tokio runtime, or an error if it could not be created.
     fn runtime(&self) -> Result<&tokio::runtime::Runtime> {
         runtime()
@@ -345,6 +357,19 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
     /// interruption as [`Error::Cancelled`].
     async fn process(&mut self, _ctx: ModuleContext, _port: String, _value: Value) -> Result<()> {
         Ok(())
+    }
+
+    /// Handles an item or terminal notification. Forwarding and merging stream
+    /// endings is explicit; no automatic conversion to legacy Value takes place.
+    async fn process_stream(
+        &mut self,
+        _ctx: ModuleContext,
+        _port: String,
+        _input: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "module does not support typed streams".into(),
+        ))
     }
 }
 
@@ -581,6 +606,21 @@ impl<T: AsModule> Module for T {
             return Err(e);
         }
         Ok(())
+    }
+
+    async fn process_stream(
+        &mut self,
+        ctx: ModuleContext,
+        port: String,
+        input: crate::StreamInput,
+    ) -> Result<()> {
+        let result = <T as AsModule>::process_stream(self, ctx, port, input).await;
+        flush_saved(self);
+        if let Err(error) = &result {
+            self.ma()
+                .emit_module_error(self.id().to_string(), error.to_string());
+        }
+        result
     }
 
     fn get_global_configs(&self) -> Option<ModuleConfigs> {

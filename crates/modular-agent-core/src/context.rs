@@ -19,6 +19,9 @@ use crate::value::Value;
 /// Instances are cheap to clone and return new copies instead of mutating in place.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModuleContext {
+    /// Explicit execution ownership; never restored from serialized contexts.
+    #[serde(skip)]
+    execution: Option<Arc<crate::ExecutionScope>>,
     /// Unique identifier assigned when the context is created.
     id: usize,
 
@@ -63,9 +66,31 @@ pub const FRAME_KEY_INDEX: &str = "index";
 pub const FRAME_KEY_LENGTH: &str = "length";
 
 impl ModuleContext {
+    /// The explicit execution delivering this input, if it has one. Legacy
+    /// contexts have no scope. This capability is never serialized.
+    pub fn execution(&self) -> Option<&crate::ExecutionScope> {
+        self.execution.as_deref()
+    }
+
+    pub(crate) fn with_execution(&self, scope: crate::ExecutionScope) -> Self {
+        Self {
+            cancel: Some(Arc::new(scope.cancel_token().clone())),
+            execution: Some(Arc::new(scope)),
+            wind_down: false,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn clear_execution(&mut self) {
+        self.execution = None;
+        self.cancel = None;
+        self.wind_down = false;
+    }
+
     /// Creates a new context with a unique identifier and no state.
     pub fn new() -> Self {
         Self {
+            execution: None,
             id: new_id(),
             vars: None,
             frames: None,
@@ -102,6 +127,7 @@ impl ModuleContext {
             cancel: self.cancel.clone(),
             wind_down: self.wind_down,
             key: self.key.clone(),
+            execution: self.execution.clone(),
         }
     }
 
@@ -126,6 +152,7 @@ impl ModuleContext {
             cancel: Some(token.into()),
             wind_down: self.wind_down,
             key: self.key.clone(),
+            execution: self.execution.clone(),
         }
     }
 
@@ -253,6 +280,7 @@ impl ModuleContext {
             cancel: self.cancel.clone(),
             wind_down: self.wind_down,
             key: self.key.clone(),
+            execution: self.execution.clone(),
         }
     }
 
@@ -355,6 +383,7 @@ impl ModuleContext {
                     cancel: self.cancel.clone(),
                     wind_down: self.wind_down,
                     key: self.key.clone(),
+                    execution: self.execution.clone(),
                 },
             );
         }

@@ -163,6 +163,59 @@ Connections normally target an input port, but a `target_handle` of the form `co
 
 Every external trigger creates a `ModuleContext` that travels with the values it produces, identifying one flow across modules end to end. It carries patch-scoped variables, a frame stack that tracks branching lineage through nested map operations (index and length per frame), and an optional `CancellationToken` for cancelling long-running work.
 
+### Explicit Executions and Typed Streams
+
+The Rust API can opt into finite, structured execution without changing existing
+patch JSON or legacy modules. `ModularAgent::start_execution(patch, context, body)`
+starts a body with an `ExecutionScope` and returns an `ExecutionHandle`. Each call
+gets a new `ExecutionId`, even when it reuses a context. The scope belongs to a
+running patch and optionally an existing instance named by the context.
+
+- `scope.spawn_child(body)` starts a child execution. Await its handle to decide
+  how to handle success, failure or cancellation; child failure does not silently
+  fail the parent. Parent cancellation cancels all descendants; cancelling a child
+  leaves its siblings alone.
+- `scope.spawn_task(future)` registers helpers and timers. Helper errors and panics
+  fail the owner. On cancellation, futures are dropped and joined. Use RAII for
+  cleanup. Detached tasks and blocking code that never yields are not managed.
+- Returning from the body requests completion. `handle.wait()` publishes the one
+  final `ExecutionOutcome` after registered work drains and local state is dropped.
+  A queue becoming empty does not complete a running body. Dropping a handle does
+  not cancel work; call `cancel()` explicitly.
+- `ExecutionLocal<T>::new(module_id, name)` provides typed, execution-owned state
+  with `insert`, `with`, and `take`. Namespaces isolate modules. Values are released
+  at execution end even if a context or scope is retained. `with` callbacks must
+  not re-enter execution APIs. The initial API has no TTL or silent eviction.
+
+For a graph boundary, register `scope.subscribe_output(module, port, policy,
+capacity)` before feeding `scope.input_stream(module, port, policy, capacity)`.
+Module arguments are exact runtime ids, including copied ids for an instance.
+Modules opt in by implementing `AsModule::process_stream(ctx, port, StreamInput)`;
+the default returns an unsupported-contract error. A module opens its output with
+`ma.open_output_stream(ctx, module_id, port).await`, sends values with `send`, and
+closes it with `finish(StreamOutcome)`. Track separate output handles per incoming
+`StreamId` when inputs can interleave. Forwarding or merging endings is explicit.
+See [the execution integration tests](tests/execution_test.rs) for a full pipeline.
+
+Close streams opened by the execution body before returning; module-owned streams
+may finish while callbacks drain. An empty stream still has an end. Ending one
+stream does not end its execution: the body can call a tool or open another stream.
+Unfinished streams fail instead of being silently abandoned. Data queues retain
+their `wait`, `drop_new`, and `drop_old` policies; terminal notifications do not use
+data capacity and follow all retained earlier values. Output destinations are
+frozen when a stream opens. Losing a destination fails its execution.
+
+Cancellation is out of band: queued data is purged, blocked sends and receives are
+released, and running callbacks are dropped. `StreamHandle::wait()` observes the
+producer's terminal outcome even when callbacks cannot run. A producer's terminal
+success does not guarantee downstream success; await the execution for that.
+Patch stop, instance release, and shutdown cancel and join their executions.
+
+Legacy `StreamEvent` values, `FlowLocal`, and ordinary `process` remain unchanged.
+Typed execution contexts cannot be sent through legacy value output or channels;
+config ports are also unsupported. JSON boundaries, execution-policy nodes,
+collection operators, and migration of existing modules are separate follow-ups.
+
 ### Built-in Channel Modules
 
 Four built-in modules bridge the module network with the outside world:

@@ -49,10 +49,13 @@ mod definition;
 mod edge;
 mod env;
 mod error;
+mod execution;
+mod execution_local;
 mod flow_local;
 mod id;
 mod instance;
 mod instance_module;
+mod managed_stream;
 mod message;
 mod modular_agent;
 mod module;
@@ -120,12 +123,17 @@ pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, Modu
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
+pub use execution::{ExecutionHandle, ExecutionId, ExecutionOutcome, ExecutionScope};
+pub use execution_local::ExecutionLocal;
 pub use flow_local::{FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal};
 pub use instance::{InstanceId, InstanceInfo, InstanceKey, InstanceLifetime, ScopedInstance};
 #[cfg(feature = "llm")]
 pub use llm::{
     ContentBlock, Message, MessageContent, MessageEvent, ToolCall, ToolCallFunction, Usage,
     estimate_context_tokens, estimate_message_tokens,
+};
+pub use managed_stream::{
+    StreamHandle, StreamId, StreamInput, StreamNotification, StreamOutcome, StreamReceiver,
 };
 pub use modular_agent::{EventEnvelope, ModularAgent, ModularAgentEvent, QueueDepth, SharedModule};
 pub use module::{
