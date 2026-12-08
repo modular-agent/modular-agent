@@ -155,6 +155,36 @@ async fn a_branch_still_running_when_the_result_arrives_runs_to_its_end() {
     ma.quit();
 }
 
+#[tokio::test]
+async fn a_result_that_takes_over_a_minute_answers_the_call_by_default() {
+    let name = "custom_tool_test_slow_result";
+    let ma = setup().await;
+    let net = Net::new(&ma);
+    let tool = custom_tool(&net, name, &[]).await;
+    let slow = net
+        .module(
+            SlowForwardModule::DEF_NAME,
+            &[(CONFIG_DELAY_MS, Value::integer(300))],
+        )
+        .await;
+    net.connect((&tool, TOOL_IN), (&slow, PORT_IN)).await;
+    net.connect((&slow, PORT_OUT), (&tool, TOOL_OUT)).await;
+    let tool = start(&net, name).await;
+
+    let call =
+        tokio::spawn(async move { tool.call(ModuleContext::new(), Value::integer(7)).await });
+    until("the call is under way", || instance_count(&net) == 1).await;
+    // The call waits on the clock of this runtime; the tool's modules run on core's.
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    tokio::time::resume();
+
+    assert_eq!(call.await.unwrap().unwrap(), Value::integer(7));
+
+    net.stop().await;
+    ma.quit();
+}
+
 /// A Custom Tool whose calls nothing answers.
 async fn unanswered_tool(net: &Net, name: &str, timeout_secs: i64) -> ToolHandle {
     let tool = custom_tool(net, name, &[("timeout_secs", Value::integer(timeout_secs))]).await;

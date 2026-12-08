@@ -3,9 +3,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use modular_agent_core::{
-    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FLOW_LOCAL_DEFAULT_TTL_SECS, FlowLocal,
-    ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Value,
-    async_trait, modular_agent,
+    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal, ModularAgent, Module, ModuleContext,
+    ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait, modular_agent,
 };
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -99,7 +98,8 @@ impl AsModule for SequenceModule {
 ///   set, so use this mode with `timeout_sec` or `min_inputs` only where that is
 ///   acceptable.
 /// - On: a set is the values of one flow (inside a Map, of one item). An input that
-///   arrives after its set went ahead is dropped.
+///   arrives after its set went ahead is dropped, and so is every later input of that
+///   flow until `ttl_sec` or `capacity` lets the flow go.
 ///
 /// # Ports
 /// - Input `0`..`n-1`: The values to wait for.
@@ -115,8 +115,9 @@ impl AsModule for SequenceModule {
 ///   them (default: 0)
 /// - `ttl_sec`: With `use_ctx`, seconds an incomplete set is kept after its last value
 ///   before it is discarded, and seconds the late inputs of a set that went ahead are
-///   dropped (default: 60). `timeout_sec` is added to it, so a set is not discarded
-///   before it times out.
+///   dropped; 0 is without limit (default: 0). `timeout_sec` is added to it, so a set
+///   is not discarded before it times out. Set it, or a smaller `capacity`, where large
+///   values such as images can be left waiting in a patch that runs for long.
 /// - `capacity`: With `use_ctx`, number of flows kept at a time; beyond it the flow
 ///   written to longest ago is discarded (default: 1024)
 #[modular_agent(
@@ -128,7 +129,7 @@ impl AsModule for SequenceModule {
     boolean_config(name = CONFIG_USE_CTX),
     integer_config(name = CONFIG_TIMEOUT_SEC, description = "0: no timeout", detail),
     integer_config(name = CONFIG_MIN_INPUTS, description = "0: all inputs", detail),
-    integer_config(name = CONFIG_TTL_SEC, default = FLOW_LOCAL_DEFAULT_TTL_SECS as i64, detail),
+    integer_config(name = CONFIG_TTL_SEC, description = "0: no expiry", detail),
     integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64, detail),
     hint(color=2),
 )]
@@ -219,11 +220,13 @@ impl SyncState {
     fn new(settings: &SyncSettings) -> Self {
         // A set that can time out has to be there when it does, however the two
         // settings compare.
-        let ttl = Duration::from_secs(settings.ttl_sec)
-            .saturating_add(settings.timeout.unwrap_or_default());
+        let ttl = (settings.ttl_sec > 0).then(|| {
+            Duration::from_secs(settings.ttl_sec)
+                .saturating_add(settings.timeout.unwrap_or_default())
+        });
         Self {
             queues: (0..settings.n).map(|_| VecDeque::new()).collect(),
-            flows: FlowLocal::new(settings.capacity, Some(ttl)),
+            flows: FlowLocal::new(settings.capacity, ttl),
             started: VecDeque::new(),
             timer: None,
         }
@@ -421,8 +424,8 @@ impl SyncModule {
         let ttl_sec = spec
             .configs
             .as_ref()
-            .map(|c| c.get_integer_or(CONFIG_TTL_SEC, FLOW_LOCAL_DEFAULT_TTL_SECS as i64) as u64)
-            .unwrap_or(FLOW_LOCAL_DEFAULT_TTL_SECS);
+            .map(|c| c.get_integer_or(CONFIG_TTL_SEC, 0) as u64)
+            .unwrap_or(0);
 
         let capacity = spec
             .configs

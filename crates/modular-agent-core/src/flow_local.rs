@@ -10,10 +10,6 @@ use crate::{ModuleContext, Result};
 /// Number of flows a [`FlowLocal`] holds unless a module has a reason to differ.
 pub const FLOW_LOCAL_DEFAULT_CAPACITY: usize = 1024;
 
-/// Seconds a [`FlowLocal`] keeps a value that waits for the rest of its flow,
-/// unless a module has a reason to differ.
-pub const FLOW_LOCAL_DEFAULT_TTL_SECS: u64 = 60;
-
 /// What a module keeps for each flow while the flow is under way: the values
 /// that wait for their counterparts, the ids already handled, a count.
 ///
@@ -176,6 +172,19 @@ mod tests {
         assert_eq!(local.get(&a).unwrap(), Some(&3));
         assert_eq!(local.get(&b).unwrap(), None);
         assert_eq!(local.get(&c).unwrap(), Some(&4));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_ttl_a_value_stays() {
+        let mut local = FlowLocal::new(8, None);
+        let ctx = ModuleContext::new();
+
+        local.insert(&ctx, 1).unwrap();
+        tokio::time::advance(Duration::from_secs(24 * 60 * 60)).await;
+        local.insert(&ModuleContext::new(), 2).unwrap();
+
+        assert_eq!(local.get(&ctx).unwrap(), Some(&1));
+        assert_eq!(local.remove(&ctx).unwrap(), Some(1));
     }
 
     #[tokio::test(start_paused = true)]

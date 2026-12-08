@@ -1,8 +1,10 @@
 extern crate modular_agent_core as ma;
 
+use std::time::Duration;
+
 use im::{hashmap, vector};
 use ma::llm::Message;
-use ma::test_utils::{probe_receiver, recv_probe};
+use ma::test_utils::{ProbeReceiver, probe_receiver, recv_probe, recv_probe_with_timeout};
 use ma::{ConnectionSpec, ModuleConfigs, ModuleContext, Value, test_utils};
 
 const PATCH: &str = "tests/patches/Std_Data_test.json";
@@ -174,6 +176,65 @@ async fn test_zip_to_object_fifo() {
             "0".to_string() => Value::integer(1),
             "1".to_string() => Value::integer(2),
         })
+    );
+
+    ma.quit();
+}
+
+/// Longer than an LLM request that a branch of a flow can be waiting for.
+const SLOW_BRANCH: Duration = Duration::from_secs(61);
+
+/// Feeds the two inputs of one flow to a context-mode ZipToObject, the second one
+/// `SLOW_BRANCH` after the first.
+async fn zip_with_a_slow_branch(ma: &ma::ModularAgent, ttl_sec: Option<i64>) -> ProbeReceiver {
+    let (zip_id, probe) = setup_module_with_probe(ma, ZIP_OBJ_DEF, "object", |cfg| {
+        cfg.set("use_ctx".into(), Value::boolean(true));
+        if let Some(ttl_sec) = ttl_sec {
+            cfg.set("ttl_sec".into(), Value::integer(ttl_sec));
+        }
+    })
+    .await;
+    let ctx = ModuleContext::new();
+    let module = ma.get_module(&zip_id).unwrap();
+    let mut guard = module.lock().await;
+    guard
+        .process(ctx.clone(), "0".into(), Value::integer(1))
+        .await
+        .unwrap();
+    crate::pass_time(SLOW_BRANCH).await;
+    guard
+        .process(ctx, "1".into(), Value::integer(2))
+        .await
+        .unwrap();
+    probe
+}
+
+#[tokio::test]
+async fn test_zip_to_object_context_mode_waits_for_a_slow_branch() {
+    let ma = test_utils::setup_modular_agent().await;
+    let probe = zip_with_a_slow_branch(&ma, None).await;
+
+    let (_ctx, value) = recv_probe(&probe).await.unwrap();
+    assert_eq!(
+        value,
+        Value::object(hashmap! {
+            "0".to_string() => Value::integer(1),
+            "1".to_string() => Value::integer(2),
+        })
+    );
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_zip_to_object_context_mode_drops_inputs_after_ttl() {
+    let ma = test_utils::setup_modular_agent().await;
+    let probe = zip_with_a_slow_branch(&ma, Some(60)).await;
+
+    assert!(
+        recv_probe_with_timeout(&probe, Duration::from_millis(300))
+            .await
+            .is_err()
     );
 
     ma.quit();

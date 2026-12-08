@@ -281,6 +281,49 @@ fn assert_missing(value: &Value, port: usize) {
     assert!(e.to_string().contains(&format!("input {port} ")), "{e}");
 }
 
+/// Longer than an LLM request that a branch of a flow can be waiting for.
+const SLOW_BRANCH: Duration = Duration::from_secs(61);
+
+/// Feeds the two inputs of one flow to a context-mode Sync, the second one
+/// `SLOW_BRANCH` after the first.
+async fn sync_with_a_slow_branch(
+    ma: &ModularAgent,
+    configs: &[(&str, Value)],
+) -> Vec<ProbeReceiver> {
+    let mut all = vec![("use_ctx", Value::boolean(true))];
+    all.extend(configs.iter().cloned());
+    let (sync_id, probes) = setup_sync_with_probes(ma, 2, &all).await;
+    let ctx = ModuleContext::new();
+    process(ma, &sync_id, &ctx, "0", 1).await;
+    crate::pass_time(SLOW_BRANCH).await;
+    process(ma, &sync_id, &ctx, "1", 2).await;
+    probes
+}
+
+#[tokio::test]
+async fn test_sync_context_mode_waits_for_a_slow_branch() {
+    let ma = test_utils::setup_modular_agent().await;
+    let probes = sync_with_a_slow_branch(&ma, &[]).await;
+
+    let (_, value) = recv_probe(&probes[0]).await.unwrap();
+    assert_eq!(value, Value::integer(1));
+    let (_, value) = recv_probe(&probes[1]).await.unwrap();
+    assert_eq!(value, Value::integer(2));
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_sync_context_mode_drops_inputs_after_ttl() {
+    let ma = test_utils::setup_modular_agent().await;
+    let probes = sync_with_a_slow_branch(&ma, &[("ttl_sec", Value::integer(60))]).await;
+
+    expect_nothing(&probes[0], Duration::from_millis(300)).await;
+    expect_nothing(&probes[1], Duration::from_millis(10)).await;
+
+    ma.quit();
+}
+
 #[tokio::test]
 async fn test_sync_timeout_fifo() {
     let ma = test_utils::setup_modular_agent().await;

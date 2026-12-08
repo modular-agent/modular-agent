@@ -225,14 +225,20 @@ async fn test_zip_to_array_n3() {
     ma.quit();
 }
 
-/// Wire a context-mode ZipToArray to a probe on its `array` output.
-async fn setup_ctx_zip_with_probe(ma: &ModularAgent) -> (String, ProbeReceiver) {
+/// Wire a context-mode ZipToArray with `configs` to a probe on its `array` output.
+async fn setup_ctx_zip_with_probe(
+    ma: &ModularAgent,
+    configs: &[(&str, Value)],
+) -> (String, ProbeReceiver) {
     let patch_id = ma.new_patch().unwrap();
 
     let zip_def = ma.get_module_definition(ZIP_TO_ARRAY_DEF).unwrap();
     let mut zip_spec = zip_def.to_spec();
-    if let Some(configs) = zip_spec.configs.as_mut() {
-        configs.set("use_ctx".into(), Value::boolean(true));
+    if let Some(spec_configs) = zip_spec.configs.as_mut() {
+        spec_configs.set("use_ctx".into(), Value::boolean(true));
+        for (key, value) in configs {
+            spec_configs.set((*key).into(), value.clone());
+        }
     }
     let zip_id = ma.add_module(patch_id.clone(), zip_spec).await.unwrap();
 
@@ -262,7 +268,7 @@ async fn setup_ctx_zip_with_probe(ma: &ModularAgent) -> (String, ProbeReceiver) 
 #[tokio::test]
 async fn test_zip_to_array_context_mode_interleaved() {
     let ma = test_utils::setup_modular_agent().await;
-    let (zip_id, probe) = setup_ctx_zip_with_probe(&ma).await;
+    let (zip_id, probe) = setup_ctx_zip_with_probe(&ma, &[]).await;
 
     // Two flows interleave: flow B completes first even though flow A started
     // first, so values pair by ctx, not by arrival order (FIFO would pair 1
@@ -308,6 +314,52 @@ async fn test_zip_to_array_context_mode_interleaved() {
         Value::array(vector![Value::integer(1), Value::integer(2)])
     );
     assert_eq!(out_ctx.id(), ctx_a.id());
+
+    ma.quit();
+}
+
+/// Longer than an LLM request that a branch of a flow can be waiting for.
+const SLOW_BRANCH: Duration = Duration::from_secs(61);
+
+/// Feeds the two inputs of one flow to a context-mode ZipToArray, the second one
+/// `SLOW_BRANCH` after the first.
+async fn zip_with_a_slow_branch(ma: &ModularAgent, configs: &[(&str, Value)]) -> ProbeReceiver {
+    let (zip_id, probe) = setup_ctx_zip_with_probe(ma, configs).await;
+    let ctx = ModuleContext::new();
+    let module = ma.get_module(&zip_id).unwrap();
+    let mut guard = module.lock().await;
+    guard
+        .process(ctx.clone(), "0".into(), Value::integer(1))
+        .await
+        .unwrap();
+    crate::pass_time(SLOW_BRANCH).await;
+    guard
+        .process(ctx, "1".into(), Value::integer(2))
+        .await
+        .unwrap();
+    probe
+}
+
+#[tokio::test]
+async fn test_zip_to_array_context_mode_waits_for_a_slow_branch() {
+    let ma = test_utils::setup_modular_agent().await;
+    let probe = zip_with_a_slow_branch(&ma, &[]).await;
+
+    let (_, value) = recv_probe(&probe).await.unwrap();
+    assert_eq!(
+        value,
+        Value::array(vector![Value::integer(1), Value::integer(2)])
+    );
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn test_zip_to_array_context_mode_drops_inputs_after_ttl() {
+    let ma = test_utils::setup_modular_agent().await;
+    let probe = zip_with_a_slow_branch(&ma, &[("ttl_sec", Value::integer(60))]).await;
+
+    expect_nothing(&probe).await;
 
     ma.quit();
 }
