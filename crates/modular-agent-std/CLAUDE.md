@@ -55,6 +55,19 @@ never arrives and leaves the array incomplete:
                               └──err───↗
 ```
 
+Both keep the items that wait for the rest of their map in a core `FlowLocal`, filed
+under the context with the map's own frame taken off. Maps under way at the same time,
+and the inner maps of an outer map's items, are therefore collected side by side,
+whatever order their items arrive in. A map that never completes stays until `ttl_sec`
+(default 0: no expiry, since one item can take longer than any ttl) or `capacity` lets
+it go.
+
+A flow that goes through the same Map and collecting module again is filed in the same
+place. An item of another length than the map waiting there discards that map and
+starts a new one; a map of the same length cannot be told apart, so the items left
+over end up in the new array. Telling them apart would take an id per map in the
+frame, which is a change in core.
+
 ### Sync
 
 Multi-input synchronization with two modes:
