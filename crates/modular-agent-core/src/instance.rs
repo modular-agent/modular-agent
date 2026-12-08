@@ -219,6 +219,7 @@ pub struct InstanceInfo {
 /// What core keeps about a module outside the module's own lock, which
 /// `process()` holds for as long as it runs.
 struct Node {
+    def_name: String,
     inputs: Vec<String>,
     outputs: Vec<String>,
     patch_id: String,
@@ -1004,6 +1005,90 @@ impl ModularAgent {
 
     // Module mirror
 
+    /// Resolve a single wired stream path without taking any module mutex.
+    /// Unconnected filter outputs are allowed; branching, cycles and missing ends are not.
+    pub fn resolve_output_subflow(
+        &self,
+        source: &str,
+        port: &str,
+        return_definition: &str,
+        queue_capacity: usize,
+        max_values: usize,
+    ) -> Result<crate::OutputSubflowCall> {
+        let nodes = {
+            let state = self.instances.state.lock();
+            state
+                .nodes
+                .iter()
+                .map(|(id, n)| (id.clone(), (n.patch_id.clone(), n.def_name.clone())))
+                .collect::<HashMap<_, _>>()
+        };
+        let defs = self.get_module_definitions();
+        let (patch, name) = nodes
+            .get(source)
+            .ok_or_else(|| Error::ModuleNotFound(source.into()))?;
+        let def = defs
+            .get(name)
+            .ok_or_else(|| Error::ModuleDefinitionNotFound(name.clone()))?;
+        if !def.port_modes.output(port).supports_stream() {
+            return Err(Error::ExecutionContract(
+                "body must be a stream output".into(),
+            ));
+        }
+        let mut visited = HashSet::from([source.to_owned()]);
+        let mut next = self.connection_targets(source, Some(port));
+        loop {
+            if next.len() != 1 {
+                return Err(Error::ExecutionContract(
+                    "body needs one connected path ending at Subflow Return".into(),
+                ));
+            }
+            let target = next.pop().unwrap();
+            if !visited.insert(target.target.clone()) {
+                return Err(Error::ExecutionContract("subflow contains a cycle".into()));
+            }
+            let (target_patch, name) = nodes
+                .get(&target.target)
+                .ok_or_else(|| Error::ModuleNotFound(target.target.clone()))?;
+            if target_patch != patch {
+                return Err(Error::ExecutionContract("subflow leaves its patch".into()));
+            }
+            let def = defs
+                .get(name)
+                .ok_or_else(|| Error::ModuleDefinitionNotFound(name.clone()))?;
+            if !def
+                .port_modes
+                .input(&target.target_handle)
+                .supports_stream()
+            {
+                return Err(Error::ExecutionContract(format!(
+                    "{}:{} does not accept streams",
+                    name, target.target_handle
+                )));
+            }
+            if name == return_definition {
+                if !self.connection_targets(&target.target, None).is_empty() {
+                    return Err(Error::ExecutionContract("Subflow Return.result is reserved for its caller; connect the caller's result to Display".into()));
+                }
+                return Ok(crate::OutputSubflowCall {
+                    source: crate::SubflowPort::new(source, port),
+                    outputs: vec![crate::SubflowPort::new(target.target, "result")],
+                    queue_capacity,
+                    max_values,
+                });
+            }
+            next = self.connection_targets(&target.target, None);
+            for edge in &next {
+                if !def.port_modes.output(&edge.source_handle).supports_stream() {
+                    return Err(Error::ExecutionContract(format!(
+                        "{}:{} does not emit streams",
+                        name, edge.source_handle
+                    )));
+                }
+            }
+        }
+    }
+
     /// Records a module that has just been added to a patch: one of the
     /// patch's spec, in `frame` or in none, or a copy made for `instance`.
     pub(crate) fn record_module(
@@ -1020,6 +1105,7 @@ impl ModularAgent {
             .is_some_and(|def| def.shared);
         let frame = instance.map(InstanceKey::frame_id).or(frame);
         let node = Node {
+            def_name: spec.def_name.clone(),
             inputs: spec.inputs.clone().unwrap_or_default(),
             outputs: spec.outputs.clone().unwrap_or_default(),
             patch_id: patch_id.to_string(),

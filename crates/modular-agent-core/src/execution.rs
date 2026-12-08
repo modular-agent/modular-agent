@@ -110,6 +110,20 @@ impl fmt::Debug for ExecutionScope {
 }
 
 impl ExecutionScope {
+    /// Keep this execution's lifetime and instance, replacing only request data.
+    pub fn with_context(&self, mut context: ModuleContext) -> Result<Self> {
+        self.check()?;
+        if context.key() != self.context.key() {
+            return Err(Error::ExecutionContract(
+                "request cannot change the execution instance".into(),
+            ));
+        }
+        context.clear_execution();
+        Ok(Self {
+            context,
+            ..self.clone()
+        })
+    }
     pub(crate) fn for_delivery(&self, mut context: ModuleContext) -> Self {
         context.clear_execution();
         Self {
@@ -126,6 +140,11 @@ impl ExecutionScope {
     }
     pub fn context(&self) -> ModuleContext {
         self.context.with_execution(self.clone())
+    }
+    /// Explicit Value boundary: preserve request data and cancellation, without
+    /// allowing ordinary module output to masquerade as a managed stream.
+    pub fn output_context(&self) -> ModuleContext {
+        self.context.with_cancel_token(self.inner.token.clone())
     }
     pub fn cancel_token(&self) -> &CancellationToken {
         &self.inner.token

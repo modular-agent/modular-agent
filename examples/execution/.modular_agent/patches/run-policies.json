@@ -1,0 +1,449 @@
+{
+  "modules": [
+    {
+      "id": "input0",
+      "def_name": "modular_agent_std::input::ObjectInputModule",
+      "configs": {
+        "object": {
+          "value": "A",
+          "delay_ms": 3000
+        }
+      },
+      "x": 0,
+      "y": 0,
+      "title": "Input A"
+    },
+    {
+      "id": "input1",
+      "def_name": "modular_agent_std::input::ObjectInputModule",
+      "configs": {
+        "object": {
+          "value": "B",
+          "delay_ms": 300
+        }
+      },
+      "x": 0,
+      "y": 230,
+      "title": "Input B"
+    },
+    {
+      "id": "input2",
+      "def_name": "modular_agent_std::input::ObjectInputModule",
+      "configs": {
+        "object": {
+          "value": "C",
+          "delay_ms": 900
+        }
+      },
+      "x": 0,
+      "y": 460,
+      "title": "Input C"
+    },
+    {
+      "id": "run0",
+      "def_name": "modular_agent_std::execution::RunModule",
+      "configs": {
+        "policy": "sequential",
+        "concurrency": 2
+      },
+      "x": 330,
+      "y": 0,
+      "title": "Run: sequential"
+    },
+    {
+      "id": "delay0",
+      "def_name": "modular_agent_std::time::DelayModule",
+      "configs": {
+        "delay_path": "delay_ms"
+      },
+      "x": 650,
+      "y": 0,
+      "title": "Delay (delay_ms)"
+    },
+    {
+      "id": "get0",
+      "def_name": "modular_agent_std::data::GetValueModule",
+      "configs": {
+        "key": "value"
+      },
+      "x": 920,
+      "y": 0
+    },
+    {
+      "id": "return0",
+      "def_name": "modular_agent_std::execution::SubflowReturnModule",
+      "configs": {},
+      "x": 1160,
+      "y": 0
+    },
+    {
+      "id": "result0",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 650,
+      "y": 260,
+      "title": "Result"
+    },
+    {
+      "id": "status0",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 920,
+      "y": 260,
+      "title": "Status"
+    },
+    {
+      "id": "run1",
+      "def_name": "modular_agent_std::execution::RunModule",
+      "configs": {
+        "policy": "parallel",
+        "concurrency": 2
+      },
+      "x": 330,
+      "y": 480,
+      "title": "Run: parallel"
+    },
+    {
+      "id": "delay1",
+      "def_name": "modular_agent_std::time::DelayModule",
+      "configs": {
+        "delay_path": "delay_ms"
+      },
+      "x": 650,
+      "y": 480,
+      "title": "Delay (delay_ms)"
+    },
+    {
+      "id": "get1",
+      "def_name": "modular_agent_std::data::GetValueModule",
+      "configs": {
+        "key": "value"
+      },
+      "x": 920,
+      "y": 480
+    },
+    {
+      "id": "return1",
+      "def_name": "modular_agent_std::execution::SubflowReturnModule",
+      "configs": {},
+      "x": 1160,
+      "y": 480
+    },
+    {
+      "id": "result1",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 650,
+      "y": 740,
+      "title": "Result"
+    },
+    {
+      "id": "status1",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 920,
+      "y": 740,
+      "title": "Status"
+    },
+    {
+      "id": "run2",
+      "def_name": "modular_agent_std::execution::RunModule",
+      "configs": {
+        "policy": "latest",
+        "concurrency": 2
+      },
+      "x": 330,
+      "y": 960,
+      "title": "Run: latest"
+    },
+    {
+      "id": "delay2",
+      "def_name": "modular_agent_std::time::DelayModule",
+      "configs": {
+        "delay_path": "delay_ms"
+      },
+      "x": 650,
+      "y": 960,
+      "title": "Delay (delay_ms)"
+    },
+    {
+      "id": "get2",
+      "def_name": "modular_agent_std::data::GetValueModule",
+      "configs": {
+        "key": "value"
+      },
+      "x": 920,
+      "y": 960
+    },
+    {
+      "id": "return2",
+      "def_name": "modular_agent_std::execution::SubflowReturnModule",
+      "configs": {},
+      "x": 1160,
+      "y": 960
+    },
+    {
+      "id": "result2",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 650,
+      "y": 1220,
+      "title": "Result"
+    },
+    {
+      "id": "status2",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 920,
+      "y": 1220,
+      "title": "Status"
+    },
+    {
+      "id": "run3",
+      "def_name": "modular_agent_std::execution::RunModule",
+      "configs": {
+        "policy": "ignore_while_running",
+        "concurrency": 2
+      },
+      "x": 330,
+      "y": 1440,
+      "title": "Run: ignore_while_running"
+    },
+    {
+      "id": "delay3",
+      "def_name": "modular_agent_std::time::DelayModule",
+      "configs": {
+        "delay_path": "delay_ms"
+      },
+      "x": 650,
+      "y": 1440,
+      "title": "Delay (delay_ms)"
+    },
+    {
+      "id": "get3",
+      "def_name": "modular_agent_std::data::GetValueModule",
+      "configs": {
+        "key": "value"
+      },
+      "x": 920,
+      "y": 1440
+    },
+    {
+      "id": "return3",
+      "def_name": "modular_agent_std::execution::SubflowReturnModule",
+      "configs": {},
+      "x": 1160,
+      "y": 1440
+    },
+    {
+      "id": "result3",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 650,
+      "y": 1700,
+      "title": "Result"
+    },
+    {
+      "id": "status3",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 920,
+      "y": 1700,
+      "title": "Status"
+    }
+  ],
+  "connections": [
+    {
+      "source": "input0",
+      "source_handle": "object",
+      "target": "run0",
+      "target_handle": "value"
+    },
+    {
+      "source": "input1",
+      "source_handle": "object",
+      "target": "run0",
+      "target_handle": "value"
+    },
+    {
+      "source": "input2",
+      "source_handle": "object",
+      "target": "run0",
+      "target_handle": "value"
+    },
+    {
+      "source": "run0",
+      "source_handle": "body",
+      "target": "delay0",
+      "target_handle": "value"
+    },
+    {
+      "source": "delay0",
+      "source_handle": "value",
+      "target": "get0",
+      "target_handle": "value"
+    },
+    {
+      "source": "get0",
+      "source_handle": "value",
+      "target": "return0",
+      "target_handle": "value"
+    },
+    {
+      "source": "run0",
+      "source_handle": "result",
+      "target": "result0",
+      "target_handle": "value"
+    },
+    {
+      "source": "run0",
+      "source_handle": "status",
+      "target": "status0",
+      "target_handle": "value"
+    },
+    {
+      "source": "input0",
+      "source_handle": "object",
+      "target": "run1",
+      "target_handle": "value"
+    },
+    {
+      "source": "input1",
+      "source_handle": "object",
+      "target": "run1",
+      "target_handle": "value"
+    },
+    {
+      "source": "input2",
+      "source_handle": "object",
+      "target": "run1",
+      "target_handle": "value"
+    },
+    {
+      "source": "run1",
+      "source_handle": "body",
+      "target": "delay1",
+      "target_handle": "value"
+    },
+    {
+      "source": "delay1",
+      "source_handle": "value",
+      "target": "get1",
+      "target_handle": "value"
+    },
+    {
+      "source": "get1",
+      "source_handle": "value",
+      "target": "return1",
+      "target_handle": "value"
+    },
+    {
+      "source": "run1",
+      "source_handle": "result",
+      "target": "result1",
+      "target_handle": "value"
+    },
+    {
+      "source": "run1",
+      "source_handle": "status",
+      "target": "status1",
+      "target_handle": "value"
+    },
+    {
+      "source": "input0",
+      "source_handle": "object",
+      "target": "run2",
+      "target_handle": "value"
+    },
+    {
+      "source": "input1",
+      "source_handle": "object",
+      "target": "run2",
+      "target_handle": "value"
+    },
+    {
+      "source": "input2",
+      "source_handle": "object",
+      "target": "run2",
+      "target_handle": "value"
+    },
+    {
+      "source": "run2",
+      "source_handle": "body",
+      "target": "delay2",
+      "target_handle": "value"
+    },
+    {
+      "source": "delay2",
+      "source_handle": "value",
+      "target": "get2",
+      "target_handle": "value"
+    },
+    {
+      "source": "get2",
+      "source_handle": "value",
+      "target": "return2",
+      "target_handle": "value"
+    },
+    {
+      "source": "run2",
+      "source_handle": "result",
+      "target": "result2",
+      "target_handle": "value"
+    },
+    {
+      "source": "run2",
+      "source_handle": "status",
+      "target": "status2",
+      "target_handle": "value"
+    },
+    {
+      "source": "input0",
+      "source_handle": "object",
+      "target": "run3",
+      "target_handle": "value"
+    },
+    {
+      "source": "input1",
+      "source_handle": "object",
+      "target": "run3",
+      "target_handle": "value"
+    },
+    {
+      "source": "input2",
+      "source_handle": "object",
+      "target": "run3",
+      "target_handle": "value"
+    },
+    {
+      "source": "run3",
+      "source_handle": "body",
+      "target": "delay3",
+      "target_handle": "value"
+    },
+    {
+      "source": "delay3",
+      "source_handle": "value",
+      "target": "get3",
+      "target_handle": "value"
+    },
+    {
+      "source": "get3",
+      "source_handle": "value",
+      "target": "return3",
+      "target_handle": "value"
+    },
+    {
+      "source": "run3",
+      "source_handle": "result",
+      "target": "result3",
+      "target_handle": "value"
+    },
+    {
+      "source": "run3",
+      "source_handle": "status",
+      "target": "status3",
+      "target_handle": "value"
+    }
+  ]
+}

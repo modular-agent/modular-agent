@@ -759,6 +759,8 @@ export class EditorState {
     );
     if (result !== undefined) {
       this.history.push(cmd);
+    } else {
+      this.edges = this.edges.filter((candidate) => candidate.id !== edge.id);
     }
   }
 

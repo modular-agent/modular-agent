@@ -33,3 +33,8 @@ yaml = ["serde_yaml_ng"]
 name = "main_test"
 path = "tests/main_test.rs"
 required-features = ["test-utils"]
+
+[[test]]
+name = "execution_test"
+path = "tests/execution_test.rs"
+required-features = ["test-utils"]

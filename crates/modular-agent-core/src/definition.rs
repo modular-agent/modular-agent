@@ -16,6 +16,41 @@ use crate::value::Value;
 /// A map of module definition names to their definitions.
 pub type ModuleDefinitions = FnvIndexMap<String, ModuleDefinition>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortMode {
+    #[default]
+    Value,
+    Stream,
+    Both,
+}
+impl PortMode {
+    pub fn supports_stream(self) -> bool {
+        self != Self::Value
+    }
+    pub fn compatible(self, other: Self) -> bool {
+        self == other || self == Self::Both || other == Self::Both
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PortModes {
+    #[serde(default, skip_serializing_if = "FnvIndexMap::is_empty")]
+    pub inputs: FnvIndexMap<String, PortMode>,
+    #[serde(default, skip_serializing_if = "FnvIndexMap::is_empty")]
+    pub outputs: FnvIndexMap<String, PortMode>,
+}
+impl PortModes {
+    pub fn is_empty(&self) -> bool {
+        self.inputs.is_empty() && self.outputs.is_empty()
+    }
+    pub fn input(&self, port: &str) -> PortMode {
+        self.inputs.get(port).copied().unwrap_or_default()
+    }
+    pub fn output(&self, port: &str) -> PortMode {
+        self.outputs.get(port).copied().unwrap_or_default()
+    }
+}
+
 /// The definition (blueprint) of a module type.
 ///
 /// A module definition describes the metadata and capabilities of a module type,
@@ -58,6 +93,9 @@ pub struct ModuleDefinition {
     /// own `policy` and `capacity` win.
     #[serde(default, skip_serializing_if = "FnvIndexMap::is_empty")]
     pub input_policies: FnvIndexMap<String, PortPolicy>,
+
+    #[serde(default, skip_serializing_if = "PortModes::is_empty")]
+    pub port_modes: PortModes,
 
     /// Configuration specifications for this module type.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,6 +178,14 @@ pub type ModuleNewBoxedFn =
     fn(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Box<dyn Module>>;
 
 impl ModuleDefinition {
+    pub fn input_mode(mut self, port: impl Into<String>, mode: PortMode) -> Self {
+        self.port_modes.inputs.insert(port.into(), mode);
+        self
+    }
+    pub fn output_mode(mut self, port: impl Into<String>, mode: PortMode) -> Self {
+        self.port_modes.outputs.insert(port.into(), mode);
+        self
+    }
     /// Creates a new module definition.
     ///
     /// # Arguments

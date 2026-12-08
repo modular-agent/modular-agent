@@ -226,6 +226,15 @@ pub struct SubflowCall {
     pub max_values: usize,
 }
 
+/// A wired boundary starts at an output port, without re-entering its caller.
+#[derive(Clone, Debug)]
+pub struct OutputSubflowCall {
+    pub source: SubflowPort,
+    pub outputs: Vec<SubflowPort>,
+    pub queue_capacity: usize,
+    pub max_values: usize,
+}
+
 fn receive(
     index: usize,
     mut receiver: StreamReceiver,
@@ -276,6 +285,32 @@ impl ExecutionScope {
     }
 
     pub fn call_subflow(&self, graph: SubflowCall, inputs: Vec<Value>) -> Result<CallHandle> {
+        self.call_subflow_from(graph, inputs, false)
+    }
+
+    pub fn call_output_subflow(
+        &self,
+        graph: OutputSubflowCall,
+        inputs: Vec<Value>,
+    ) -> Result<CallHandle> {
+        self.call_subflow_from(
+            SubflowCall {
+                input: graph.source,
+                outputs: graph.outputs,
+                queue_capacity: graph.queue_capacity,
+                max_values: graph.max_values,
+            },
+            inputs,
+            true,
+        )
+    }
+
+    fn call_subflow_from(
+        &self,
+        graph: SubflowCall,
+        inputs: Vec<Value>,
+        from_output: bool,
+    ) -> Result<CallHandle> {
         if graph.queue_capacity == 0 || graph.outputs.is_empty() {
             return Err(Error::InvalidConfig(
                 "subflow needs outputs and positive queue capacity".into(),
@@ -289,8 +324,12 @@ impl ExecutionScope {
             self.ma
                 .validate_execution_port(self, &output.module, &output.port, true)?;
         }
-        self.ma
-            .validate_execution_port(self, &graph.input.module, &graph.input.port, false)?;
+        self.ma.validate_execution_port(
+            self,
+            &graph.input.module,
+            &graph.input.port,
+            from_output,
+        )?;
         let work = self.inner.work()?;
         let started = Instant::now();
         let max_values = graph.max_values;
@@ -309,12 +348,19 @@ impl ExecutionScope {
                     )
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let input = scope.input_stream(
-                &graph.input.module,
-                &graph.input.port,
-                EdgePolicy::Wait,
-                graph.queue_capacity,
-            )?;
+            let input = if from_output {
+                scope
+                    .ma
+                    .open_output_stream(scope.context(), &graph.input.module, &graph.input.port)
+                    .await?
+            } else {
+                scope.input_stream(
+                    &graph.input.module,
+                    &graph.input.port,
+                    EdgePolicy::Wait,
+                    graph.queue_capacity,
+                )?
+            };
             ready_tx.send(receivers).map_err(|_| Error::Cancelled)?;
             for value in inputs {
                 input.send(value).await?;

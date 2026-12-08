@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 
 use modular_agent_core::{
-    AsModule, Error, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
-    Value, async_trait, modular_agent,
+    AsModule, Error, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
+    Result, Value, async_trait, modular_agent,
 };
 use regex::Regex;
 
@@ -355,6 +355,9 @@ fn eval_cond(cond: &Cond, value: &Value) -> bool {
 
 /// Routes the input value to `t` or `f` depending on a condition.
 ///
+/// Stream inputs close both outputs explicitly, including a branch with no values.
+/// Wire one branch to Subflow Return to use this node as a finite subflow filter.
+///
 /// The condition is written as `[key] <operator> <literal>`, for example `> 10`,
 /// `== "abc"` or `user.age >= 18`. Supported operators are `==`, `!=`, `=~`, `!~`, `>`,
 /// `>=`, `<` and `<=`; supported literals are numbers, strings, booleans, `null` and
@@ -404,6 +407,9 @@ fn eval_cond(cond: &Cond, value: &Value) -> bool {
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_T, PORT_F],
+    input_mode(port = PORT_VALUE, mode = both),
+    output_mode(port = PORT_T, mode = both),
+    output_mode(port = PORT_F, mode = both),
     string_config(name = CONFIG_COND),
     hint(color=5),
 )]
@@ -425,6 +431,32 @@ impl IfModule {
 
 #[async_trait]
 impl AsModule for IfModule {
+    async fn process_stream(
+        &mut self,
+        ctx: ModuleContext,
+        _: String,
+        input: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        let (mut yes, mut no) = (None, None);
+        if let modular_agent_core::StreamNotification::Item(value) = &input.notification {
+            let cond = self.cond.as_ref().ok_or_else(|| {
+                Error::InvalidConfig("config cond must be a valid condition".into())
+            })?;
+            if eval_cond(cond, value) {
+                yes = Some(value.clone());
+            } else {
+                no = Some(value.clone());
+            }
+        }
+        crate::streams::forward(
+            self.ma(),
+            self.id(),
+            ctx,
+            input,
+            vec![(PORT_T, yes), (PORT_F, no)],
+        )
+        .await
+    }
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         // Keep an invalid condition from blocking the load of a patch; it is reported
         // on the first process() call instead.

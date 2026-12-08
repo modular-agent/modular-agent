@@ -35,6 +35,7 @@
   import { useEditor } from "./context.svelte";
   import { getNodeStyle } from "./custom-ui/registry";
   import PortLight from "./port-light.svelte";
+  import { portMode, portModeLabel } from "./port-modes";
 
   type Props = NodeProps & {
     data: ModuleSpec;
@@ -241,8 +242,16 @@
           {#if input === "unit"}
             <div class="text-left text-[1.55rem] leading-none ml-6" style:color>▸</div>
           {:else}
-            <div class="text-left ml-7" style:color>
+            <div
+              class="text-left ml-7"
+              style:color
+              title={portModeLabel(portMode(moduleDef, "input", input))}
+            >
               {input}
+              {#if portMode(moduleDef, "input", input) !== "value"}<small
+                  class="opacity-60 text-[0.65rem]"
+                  >{portMode(moduleDef, "input", input) === "stream" ? " S" : " V/S"}</small
+                >{/if}
             </div>
           {/if}
         {/each}
@@ -253,8 +262,16 @@
           {#if output === "unit"}
             <div class="text-right text-[1.55rem] leading-none mr-5" style:color>▸</div>
           {:else}
-            <div class="text-right mr-7" style:color>
+            <div
+              class="text-right mr-7"
+              style:color
+              title={portModeLabel(portMode(moduleDef, "output", output))}
+            >
               {output}
+              {#if portMode(moduleDef, "output", output) !== "value"}<small
+                  class="opacity-60 text-[0.65rem]"
+                  >{portMode(moduleDef, "output", output) === "stream" ? " S" : " V/S"}</small
+                >{/if}
             </div>
           {/if}
         {/each}

@@ -1369,6 +1369,33 @@ impl ModularAgent {
             }
         }
 
+        {
+            let defs = self.defs.lock();
+            let mode = |id: &str, port: &str, output: bool| {
+                patch
+                    .modules
+                    .iter()
+                    .find(|m| m.id == id)
+                    .and_then(|m| defs.get(&m.def_name))
+                    .map(|d| {
+                        if output {
+                            d.port_modes.output(port)
+                        } else {
+                            d.port_modes.input(port)
+                        }
+                    })
+                    .unwrap_or_default()
+            };
+            if !mode(&connection.source, &connection.source_handle, true).compatible(mode(
+                &connection.target,
+                &connection.target_handle,
+                false,
+            )) {
+                return Err(Error::ExecutionContract(
+                    "incompatible Value/Stream connection".into(),
+                ));
+            }
+        }
         let (policy, capacity) = self.edge_settings(&connection, patch);
 
         let mut connections = self.connections.lock();
@@ -2071,8 +2098,15 @@ impl ModularAgent {
                     let flow = ctx.id();
                     let span = process_span(&at, &module_id_clone, &def_name, flow, &port);
                     let fut = async {
+                        let mut module = module_clone.lock().await;
+                        // A Value may be superseded while waiting for the module
+                        // mutex (for example a completed Latest result waiting
+                        // for a busy viewer). Recheck at the delivery boundary.
+                        if ctx.is_cancelled() && !ctx.is_wind_down() {
+                            return;
+                        }
                         tracing::debug!(target: TARGET, value = %ValuePreview(&value), "in");
-                        if let Err(e) = module_clone.lock().await.process(ctx, port, value).await {
+                        if let Err(e) = module.process(ctx, port, value).await {
                             tracing::error!(
                                 target: TARGET,
                                 patch = at.patch,
@@ -2515,12 +2549,7 @@ impl ModularAgent {
         self.notify_observers(ModularAgentEvent::ModuleError(module_id, message));
     }
 
-    pub(crate) fn emit_module_log(
-        &self,
-        module_id: String,
-        level: ModuleLogLevel,
-        message: String,
-    ) {
+    pub fn emit_module_log(&self, module_id: String, level: ModuleLogLevel, message: String) {
         self.notify_observers(ModularAgentEvent::ModuleLog {
             module_id,
             level,

@@ -114,6 +114,27 @@ pub struct ExecutionQueue {
     options: ExecutionQueueOptions,
 }
 impl ExecutionQueue {
+    /// Admit a request with its own variables/frames but this queue's ownership.
+    pub async fn submit_with_context<F, Fut>(
+        &self,
+        context: crate::ModuleContext,
+        body: F,
+    ) -> Result<RequestHandle>
+    where
+        F: FnOnce(ExecutionScope) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Vec<Value>>> + Send + 'static,
+    {
+        self.submit(move |scope| async move {
+            let cancel = context.cancel_token().cloned().unwrap_or_default();
+            let scope = scope.with_context(context)?;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(Error::Cancelled),
+                result = body(scope) => result,
+            }
+        })
+        .await
+    }
     pub fn id(&self) -> crate::ExecutionId {
         self.execution.id()
     }
