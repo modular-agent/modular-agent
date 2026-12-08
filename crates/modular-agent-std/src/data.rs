@@ -3,9 +3,8 @@ use std::{collections::VecDeque, vec};
 
 use im::{HashMap, Vector};
 use modular_agent_core::{
-    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FLOW_LOCAL_DEFAULT_TTL_SECS, FlowLocal,
-    ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait,
-    modular_agent, parse_index,
+    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal, ModularAgent, ModuleContext,
+    ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait, modular_agent, parse_index,
 };
 
 use crate::dynamic_spec::{self, NumberedPorts, NumberedSpecOptions};
@@ -322,6 +321,17 @@ fn set_nested_value<K: AsRef<str>>(root: &mut Value, keys: &[K], new_value: Valu
 ///
 /// When the `use_ctx` config is true, inputs are matched by context key (including map frames)
 /// so that mapped items zip correctly even when they interleave.
+///
+/// # Configuration
+/// - `n`: Number of input ports (default: 2)
+/// - `k0`..`k(n-1)`: Key each input is stored under (default: the port name)
+/// - `use_ctx`: Match the inputs by flow instead of by arrival order (default: false)
+/// - `ttl_sec`: With `use_ctx`, seconds the inputs of an incomplete set are kept after
+///   the last one arrived before they are discarded; 0 keeps them without limit
+///   (default: 0). Set it, or a smaller `capacity`, where large values such as images
+///   can be left waiting in a patch that runs for long.
+/// - `capacity`: With `use_ctx`, number of flows kept at a time; beyond it the flow
+///   written to longest ago is discarded (default: 1024)
 #[modular_agent(
     title = "ZipToObject",
     category = CATEGORY,
@@ -329,7 +339,7 @@ fn set_nested_value<K: AsRef<str>>(root: &mut Value, keys: &[K], new_value: Valu
     outputs = [PORT_OBJECT],
     integer_config(name = CONFIG_N, default = 2),
     boolean_config(name = CONFIG_USE_CTX),
-    integer_config(name = CONFIG_TTL_SEC, default = FLOW_LOCAL_DEFAULT_TTL_SECS as i64),
+    integer_config(name = CONFIG_TTL_SEC, description = "0: no expiry"),
     integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64),
 )]
 struct ZipToObjectModule {
@@ -369,21 +379,18 @@ impl ZipToObjectModule {
         let (use_ctx, ttl_sec, capacity) = match spec.configs.as_ref() {
             Some(cfg) => (
                 cfg.get_bool_or_default(CONFIG_USE_CTX),
-                cfg.get_integer_or(CONFIG_TTL_SEC, FLOW_LOCAL_DEFAULT_TTL_SECS as i64) as u64,
+                cfg.get_integer_or(CONFIG_TTL_SEC, 0) as u64,
                 cfg.get_integer_or(CONFIG_CAPACITY, FLOW_LOCAL_DEFAULT_CAPACITY as i64) as usize,
             ),
-            None => (
-                false,
-                FLOW_LOCAL_DEFAULT_TTL_SECS,
-                FLOW_LOCAL_DEFAULT_CAPACITY,
-            ),
+            None => (false, 0, FLOW_LOCAL_DEFAULT_CAPACITY),
         };
         Ok((n, use_ctx, ttl_sec, capacity, keys))
     }
 
     fn reset_state(&mut self) {
         self.queues = vec![VecDeque::new(); self.n];
-        self.ctx_buffers = FlowLocal::new(self.capacity, Some(Duration::from_secs(self.ttl_sec)));
+        let ttl = (self.ttl_sec > 0).then(|| Duration::from_secs(self.ttl_sec));
+        self.ctx_buffers = FlowLocal::new(self.capacity, ttl);
     }
 }
 
@@ -391,7 +398,8 @@ impl ZipToObjectModule {
 impl AsModule for ZipToObjectModule {
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity, keys) = Self::update_spec(&mut spec)?;
-        let ctx_buffers = FlowLocal::new(capacity, Some(Duration::from_secs(ttl_sec)));
+        let ttl = (ttl_sec > 0).then(|| Duration::from_secs(ttl_sec));
+        let ctx_buffers = FlowLocal::new(capacity, ttl);
         let data = ModuleData::new(ma, id, spec);
         Ok(Self {
             data,
@@ -678,11 +686,7 @@ mod tests {
         for (key, type_, value) in [
             (CONFIG_N, "integer", Value::integer(2)),
             (CONFIG_USE_CTX, "boolean", Value::boolean(false)),
-            (
-                CONFIG_TTL_SEC,
-                "integer",
-                Value::integer(FLOW_LOCAL_DEFAULT_TTL_SECS as i64),
-            ),
+            (CONFIG_TTL_SEC, "integer", Value::integer(0)),
             (
                 CONFIG_CAPACITY,
                 "integer",

@@ -25,7 +25,7 @@ tokio = { version = "1", features = ["time"] }
 [features]
 default = ["image", "yaml", "watch"]
 image = []
-test-utils = ["modular-agent-core/test-utils", "tokio/macros"]
+test-utils = ["modular-agent-core/test-utils", "tokio/macros", "tokio/test-util"]
 watch = ["dep:notify-debouncer-full"]
 yaml = ["serde_yaml_ng"]
 

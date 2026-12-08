@@ -263,10 +263,10 @@ the items share.
 
 - Nothing tells a module that a flow has ended, so the values are bounded: a write
   beyond the capacity drops the flow written to longest ago, and with a ttl a value is
-  gone that long after its last write. `FLOW_LOCAL_DEFAULT_CAPACITY` (1024) and
-  `FLOW_LOCAL_DEFAULT_TTL_SECS` (60) are the defaults for every use; the two tool modules
-  set no ttl, since a tool call can outlast any, and the two collecting modules set none
-  unless their `ttl_sec` config asks for one, since an item of a map can.
+  gone that long after its last write. `FLOW_LOCAL_DEFAULT_CAPACITY` (1024) is the
+  default for every use. No use sets a ttl by default, since what a flow waits for — an
+  LLM request, a tool call, an approval — can outlast any: the two tool modules set
+  none, and the std modules set one only when their `ttl_sec` config asks for it.
 - It is for bookkeeping within a flow. A value that has to outlast its flow is a
   `Saved<T>` field.
 
@@ -440,7 +440,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `instance.rs` | `InstanceKey`, the sides of a patch's modules, its instances (copying, release), and routing by key where a shared module feeds a per-instance one |
 | `instance_module.rs` | EnterInstanceModule, ExitInstanceModule: the modules the instances of a patch begin and end at; SavedInstancesModule: the keys of the instances with saved values |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
-| `flow_local.rs` | `FlowLocal<T>`: what a module keeps per flow, bounded by a capacity and a ttl, and the defaults of both |
+| `flow_local.rs` | `FlowLocal<T>`: what a module keeps per flow, bounded by a capacity and an optional ttl, and the default capacity |
 | `saved.rs` | `Saved<T>`, `SavedJournal<T>`, `SavedStore` with its memory and directory implementations, and the reading and writing of a module's saved fields |
 | `channel_module.rs` | ExternalChannelInModule, ExternalChannelOutModule, LocalChannelInModule, LocalChannelOutModule: the modules that read and write channels |
 | `value.rs` | Value type system and serialization |

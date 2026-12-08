@@ -3,9 +3,8 @@ use std::time::Duration;
 
 use im::{Vector, vector};
 use modular_agent_core::{
-    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FLOW_LOCAL_DEFAULT_TTL_SECS, FlowLocal,
-    ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait,
-    modular_agent,
+    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal, ModularAgent, ModuleContext,
+    ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait, modular_agent,
 };
 
 const CATEGORY: &str = "Std/Array";
@@ -623,6 +622,16 @@ impl MapItems {
 ///
 /// When the `use_ctx` config is true, inputs are matched by context key (including map frames)
 /// so that mapped items zip correctly even when they interleave.
+///
+/// # Configuration
+/// - `n`: Number of input ports (default: 2)
+/// - `use_ctx`: Match the inputs by flow instead of by arrival order (default: false)
+/// - `ttl_sec`: With `use_ctx`, seconds the inputs of an incomplete set are kept after
+///   the last one arrived before they are discarded; 0 keeps them without limit
+///   (default: 0). Set it, or a smaller `capacity`, where large values such as images
+///   can be left waiting in a patch that runs for long.
+/// - `capacity`: With `use_ctx`, number of flows kept at a time; beyond it the flow
+///   written to longest ago is discarded (default: 1024)
 #[modular_agent(
     title = "ZipToArray",
     category = CATEGORY,
@@ -630,7 +639,7 @@ impl MapItems {
     outputs = [PORT_ARRAY],
     integer_config(name = CONFIG_N, default = 2),
     boolean_config(name = CONFIG_USE_CTX),
-    integer_config(name = CONFIG_TTL_SEC, default = FLOW_LOCAL_DEFAULT_TTL_SECS as i64),
+    integer_config(name = CONFIG_TTL_SEC, description = "0: no expiry"),
     integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64),
 )]
 struct ZipToArrayModule {
@@ -671,8 +680,8 @@ impl ZipToArrayModule {
         let ttl_sec = spec
             .configs
             .as_ref()
-            .map(|c| c.get_integer_or(CONFIG_TTL_SEC, FLOW_LOCAL_DEFAULT_TTL_SECS as i64) as u64)
-            .unwrap_or(FLOW_LOCAL_DEFAULT_TTL_SECS);
+            .map(|c| c.get_integer_or(CONFIG_TTL_SEC, 0) as u64)
+            .unwrap_or(0);
 
         let capacity = spec
             .configs
@@ -687,7 +696,8 @@ impl ZipToArrayModule {
 
     fn reset_state(&mut self) {
         self.queues = vec![VecDeque::new(); self.n];
-        self.ctx_buffers = FlowLocal::new(self.capacity, Some(Duration::from_secs(self.ttl_sec)));
+        let ttl = (self.ttl_sec > 0).then(|| Duration::from_secs(self.ttl_sec));
+        self.ctx_buffers = FlowLocal::new(self.capacity, ttl);
     }
 }
 
@@ -696,7 +706,8 @@ impl AsModule for ZipToArrayModule {
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity) = Self::update_spec(&mut spec)?;
 
-        let ctx_buffers = FlowLocal::new(capacity, Some(Duration::from_secs(ttl_sec)));
+        let ttl = (ttl_sec > 0).then(|| Duration::from_secs(ttl_sec));
+        let ctx_buffers = FlowLocal::new(capacity, ttl);
 
         let data = ModuleData::new(ma, id, spec);
 

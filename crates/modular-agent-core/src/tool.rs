@@ -67,7 +67,7 @@ const INSTANCE_INHERIT: &str = "inherit";
 const INSTANCE_NONE: &str = "none";
 
 /// Fallback timeout (seconds) when `timeout_secs` config is unset or unreadable.
-const DEFAULT_TIMEOUT_SECS: i64 = 60;
+const DEFAULT_TIMEOUT_SECS: i64 = 300;
 
 /// Fallback loop limit when `max_iterations` config is unset or unreadable.
 const DEFAULT_MAX_ITERATIONS: i64 = 25;
@@ -987,7 +987,7 @@ impl AsModule for ListToolsModule {
 /// * `description` - Human-readable description of the tool
 /// * `parameters` - JSON Schema describing the tool's parameters
 /// * `timeout_secs` - Seconds to wait for the workflow's result before timing
-///   out (default: 60). `0` waits indefinitely. On timeout the caller receives
+///   out (default: 300). `0` waits indefinitely. On timeout the caller receives
 ///   a tool result with `is_error: true` so the LLM can recover.
 /// * `instance` - The instance of the patch a call runs in (default:
 ///   `per_call`):
@@ -1013,7 +1013,7 @@ impl AsModule for ListToolsModule {
     string_config(name=CONFIG_TOOL_NAME),
     text_config(name=CONFIG_TOOL_DESCRIPTION),
     object_config(name=CONFIG_TOOL_PARAMETERS),
-    integer_config(name=CONFIG_TIMEOUT_SECS, default=60),
+    integer_config(name=CONFIG_TIMEOUT_SECS, default=DEFAULT_TIMEOUT_SECS),
     string_config(name=CONFIG_INSTANCE, default=INSTANCE_PER_CALL),
 )]
 pub struct CustomToolModule {
@@ -1233,7 +1233,7 @@ impl CustomTool {
 
     /// Executes a tool call through the wrapped module.
     ///
-    /// Waits up to the module's `timeout_secs` config (default 60) for a result;
+    /// Waits up to the module's `timeout_secs` config (default 300) for a result;
     /// `0` waits indefinitely. The timeout is read at call time so runtime config
     /// changes take effect. On timeout an `Error::Timeout` is returned, which
     /// the LLM tool-call path (`call_tools`) turns into an `is_error` tool result.

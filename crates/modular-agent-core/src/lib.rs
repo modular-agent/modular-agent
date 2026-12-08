@@ -120,7 +120,7 @@ pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, Modu
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
-pub use flow_local::{FLOW_LOCAL_DEFAULT_CAPACITY, FLOW_LOCAL_DEFAULT_TTL_SECS, FlowLocal};
+pub use flow_local::{FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal};
 pub use instance::{
     InstanceId, InstanceInfo, InstanceKey, InstanceLifetime, PatchSides, ScopedInstance,
 };

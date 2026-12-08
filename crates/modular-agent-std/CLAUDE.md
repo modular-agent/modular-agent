@@ -86,13 +86,21 @@ that did not arrive then emits an error value in its place, so every output port
 once per set. An input that arrives after its set went ahead is dropped in context
 mode; in FIFO mode nothing tells it apart from the next set, which it starts.
 
+In context mode the sets are a core `FlowLocal`. An incomplete set, and the mark of one
+that went ahead, stay until `ttl_sec` (default 0: no expiry, since a branch can take
+longer than any ttl) or `capacity` lets the flow go.
+
 ### ZipToArray / ZipToObject
 
 Combine multiple inputs into single output:
 
 - Configurable number of inputs (`n` config)
 - FIFO or context-aware mode (`use_ctx`)
-- In context mode the waiting values are a core `FlowLocal`, bounded by `ttl_sec` and `capacity`
+- In context mode the waiting values are a core `FlowLocal`, bounded by `capacity` and,
+  when set, `ttl_sec` (default 0: no expiry, as for Sync)
+
+For these two and Sync, set `ttl_sec` or a smaller `capacity` where large values such as
+images can be left waiting in a patch that runs for long.
 
 ### Template
 
