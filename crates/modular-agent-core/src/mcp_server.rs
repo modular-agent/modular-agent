@@ -82,6 +82,7 @@ use crate::channel::{ChannelKey, ChannelScope};
 use crate::config::ModuleConfigs;
 use crate::context::ModuleContext;
 use crate::definition::ModuleDefinition;
+use crate::edge::EdgePolicy;
 use crate::error::{Error, Result};
 use crate::modular_agent::{ModularAgent, ModularAgentEvent};
 use crate::patch::validate_patch_name;
@@ -795,6 +796,24 @@ struct ConnectionParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct AddConnectionParams {
+    #[serde(flatten)]
+    connection: ConnectionParams,
+    /// What happens to a value that arrives while the connection's queue is
+    /// full: "wait" (the source module waits for room), "drop_new" (the
+    /// arriving value is discarded) or "drop_old" (the oldest queued value
+    /// is discarded). Omit to follow the target port's default, which is
+    /// "wait" unless the module type says otherwise. "Latest only" is
+    /// "drop_old" with capacity 1. No effect on a "config:<key>" target,
+    /// which has no queue.
+    policy: Option<String>,
+    /// Number of values the connection's queue holds, at least 1. Omit to
+    /// follow the target port's default, which is 256 unless the module
+    /// type says otherwise. No effect on a "config:<key>" target.
+    capacity: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct SavePatchParams {
     /// Patch id to save.
     patch_id: String,
@@ -1255,11 +1274,18 @@ impl McpServer {
     }
 
     /// Connect a source module's output port to a target module's input port
-    /// (or "config:<key>" to drive a config value).
+    /// (or "config:<key>" to drive a config value). The optional policy and
+    /// capacity say what the connection does when values arrive faster than
+    /// the target takes them. To change them on an existing connection,
+    /// remove_connection and add it again.
     #[tool]
     async fn add_connection(
         &self,
-        Parameters(p): Parameters<ConnectionParams>,
+        Parameters(AddConnectionParams {
+            connection: p,
+            policy,
+            capacity,
+        }): Parameters<AddConnectionParams>,
     ) -> Result<CallToolResult, McpError> {
         let Some(source_spec) = self.ma.get_module_spec(&p.source).await else {
             return err_text(missing_module_text(&self.ma, "Source module", &p.source).await);
@@ -1305,12 +1331,26 @@ impl McpServer {
             ));
         }
 
+        let policy = match policy {
+            // Read through EdgePolicy's own serde, so the names accepted
+            // here are the ones a patch file carries.
+            Some(name) => match serde_json::from_value::<EdgePolicy>(JsonValue::String(name)) {
+                Ok(policy) => Some(policy),
+                Err(e) => return err_text(format!("Invalid policy: {e}.")),
+            },
+            None => None,
+        };
+        if capacity == Some(0) {
+            return err_text("Invalid capacity 0: a connection's queue holds at least 1 value.");
+        }
+
         let connection = ConnectionSpec {
             source: p.source,
             source_handle: p.source_handle,
             target: p.target,
             target_handle: p.target_handle,
-            ..Default::default()
+            policy,
+            capacity,
         };
         match self.ma.add_connection(&p.patch_id, connection).await {
             Ok(()) => ok_text("Connection added"),
@@ -2258,6 +2298,129 @@ mod tests {
             assert!(store.read(&primary).unwrap().is_none());
 
             ma.quit();
+        }
+
+        /// Adds two modules and returns the arguments of an add_connection
+        /// call between them, built as JSON the way a client sends them.
+        async fn connection_args(server: &McpServer, patch_id: &str) -> JsonValue {
+            let mut ids = Vec::new();
+            for _ in 0..2 {
+                let result = add_numbered(server, patch_id, serde_json::Map::new()).await;
+                ids.push(result_json(&result)["id"].clone());
+            }
+            serde_json::json!({
+                "patch_id": patch_id,
+                "source": ids[0],
+                "source_handle": "0",
+                "target": ids[1],
+                "target_handle": "in",
+            })
+        }
+
+        async fn add_connection(server: &McpServer, args: JsonValue) -> CallToolResult {
+            let params = serde_json::from_value(args).expect("add_connection arguments");
+            server.add_connection(Parameters(params)).await.unwrap()
+        }
+
+        async fn patch_spec_json(server: &McpServer, patch_id: &str) -> JsonValue {
+            let result = complete(
+                server
+                    .get_patch_spec(Parameters(PatchIdParams {
+                        patch_id: patch_id.to_string(),
+                    }))
+                    .await,
+            );
+            result_json(&result)
+        }
+
+        #[tokio::test]
+        async fn add_connection_stores_policy_and_capacity() {
+            let (ma, _, patch_id) = setup().await;
+            let dir = tempfile::tempdir().unwrap();
+            let server = McpServer::new(
+                ma.clone(),
+                Some(dir.path().to_path_buf()),
+                Arc::new(EventRing::new()),
+            );
+
+            let mut args = connection_args(&server, &patch_id).await;
+            args["policy"] = "drop_old".into();
+            args["capacity"] = 1.into();
+            let result = add_connection(&server, args).await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+
+            let connection = &patch_spec_json(&server, &patch_id).await["connections"][0];
+            assert_eq!(connection["policy"], "drop_old");
+            assert_eq!(connection["capacity"], 1);
+
+            let result = server
+                .save_patch(Parameters(SavePatchParams {
+                    patch_id: patch_id.clone(),
+                    name: Some("latest".into()),
+                }))
+                .await
+                .unwrap();
+            assert!(!is_error(&result), "{}", result_text(&result));
+            let saved = std::fs::read_to_string(dir.path().join("latest.json")).unwrap();
+            let saved: JsonValue = serde_json::from_str(&saved).unwrap();
+            assert_eq!(saved["connections"][0]["policy"], "drop_old");
+            assert_eq!(saved["connections"][0]["capacity"], 1);
+
+            ma.quit();
+        }
+
+        #[tokio::test]
+        async fn add_connection_without_policy_and_capacity_sets_neither() {
+            let (ma, server, patch_id) = setup().await;
+
+            let args = connection_args(&server, &patch_id).await;
+            let result = add_connection(&server, args).await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+
+            let connection = &patch_spec_json(&server, &patch_id).await["connections"][0];
+            assert_eq!(connection["target_handle"], "in");
+            assert!(connection.get("policy").is_none(), "{connection}");
+            assert!(connection.get("capacity").is_none(), "{connection}");
+
+            ma.quit();
+        }
+
+        #[tokio::test]
+        async fn add_connection_rejects_unknown_policy_and_zero_capacity() {
+            let (ma, server, patch_id) = setup().await;
+            let args = connection_args(&server, &patch_id).await;
+
+            let mut unknown_policy = args.clone();
+            unknown_policy["policy"] = "latest".into();
+            let result = add_connection(&server, unknown_policy).await;
+            assert!(is_error(&result));
+            let text = result_text(&result);
+            assert!(text.contains("latest"), "{text}");
+            assert!(
+                text.contains("drop_old"),
+                "valid names must be listed: {text}"
+            );
+
+            let mut zero_capacity = args;
+            zero_capacity["capacity"] = 0.into();
+            let result = add_connection(&server, zero_capacity).await;
+            assert!(is_error(&result));
+            assert!(result_text(&result).contains("at least 1"));
+
+            let spec = ma.get_patch_spec(&patch_id).await.unwrap();
+            assert!(spec.connections.is_empty(), "nothing must be connected");
+
+            ma.quit();
+        }
+
+        #[test]
+        fn add_connection_input_schema_lists_endpoints_with_policy_and_capacity() {
+            let tools = McpServer::tool_router().list_all();
+            let tool = tools.iter().find(|t| t.name == "add_connection").unwrap();
+            let properties = &tool.input_schema["properties"];
+            for name in ["patch_id", "source", "target_handle", "policy", "capacity"] {
+                assert!(properties[name].is_object(), "{name}: {properties:?}");
+            }
         }
 
         #[test]
