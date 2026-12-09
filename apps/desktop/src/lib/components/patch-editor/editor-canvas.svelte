@@ -647,6 +647,9 @@
         })}
       onaddmodule={() => editor.showModuleList(mouseX, mouseY)}
       onaddframe={() => editor.addFrame({ x: editor.paneContextMenuX, y: editor.paneContextMenuY })}
+      oncopyframeid={editor.paneContextMenuFrame === null
+        ? undefined
+        : () => editor.copyFrameId(editor.paneContextMenuFrame!)}
       ondeleteframe={editor.paneContextMenuFrame === null
         ? undefined
         : () => editor.deleteFrame(editor.paneContextMenuFrame!)}

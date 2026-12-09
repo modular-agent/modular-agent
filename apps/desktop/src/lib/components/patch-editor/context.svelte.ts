@@ -1260,6 +1260,17 @@ export class EditorState {
     await withErrorToast(() => this.history.executeAndPush(this, cmd), "Failed to delete frame");
   }
 
+  // The toast carries the id: the menu this is called from does not show it.
+  async copyFrameId(frameId: string) {
+    try {
+      await writeText(frameId);
+      toast.success(`Copied frame id: ${frameId}`);
+    } catch (e) {
+      toast.error("Failed to copy");
+      console.error("Failed to copy:", e);
+    }
+  }
+
   /** Sets `key` or an extension (`title`) of a frame. */
   async updateFrame(frameId: string, key: string, oldValue: unknown, newValue: unknown) {
     if (this.readonly || oldValue === newValue) return;
