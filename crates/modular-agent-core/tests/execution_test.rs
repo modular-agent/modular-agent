@@ -588,7 +588,8 @@ async fn instance_release_cancels_only_its_executions() {
     let (ma, patch) = setup().await;
     ma.start_patch(&patch).await.unwrap();
     ma.set_instance_release_timeout(Duration::ZERO);
-    let instance = ma.create_scoped_instance(&patch).await.unwrap();
+    let frame = ma.add_frame(&patch, FrameSpec::default()).await.unwrap();
+    let instance = ma.create_scoped_instance(&patch, &frame).await.unwrap();
     let handle = ma
         .start_execution(&patch, instance.enter(&ModuleContext::new()), |_| pending())
         .await
@@ -610,6 +611,154 @@ async fn instance_release_cancels_only_its_executions() {
     independent.cancel();
     assert!(matches!(
         outcome(&independent).await,
+        ExecutionOutcome::Cancelled
+    ));
+    stop(&ma).await;
+}
+
+#[tokio::test]
+async fn stream_routes_to_its_existing_frame_instance() {
+    let (ma, patch) = setup().await;
+    let source = add(&ma, &patch, Transform::DEF_NAME).await;
+    let target = add(&ma, &patch, Transform::DEF_NAME).await;
+    let frame = ma.add_frame(&patch, FrameSpec::default()).await.unwrap();
+    ma.set_module_frame(&patch, &target, Some(frame.clone()))
+        .await
+        .unwrap();
+    ma.add_connection(
+        &patch,
+        ConnectionSpec {
+            source: source.clone(),
+            source_handle: "out".into(),
+            target,
+            target_handle: "in".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    ma.start_patch(&patch).await.unwrap();
+    let instance = ma.create_scoped_instance(&patch, &frame).await.unwrap();
+    let copy = ma.get_patch_instances(&patch).unwrap()[0]
+        .modules
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let ma2 = ma.clone();
+    let handle = ma.start_execution(&patch, instance.enter(&ModuleContext::new()), move |scope| async move {
+        let mut output = scope.subscribe_output(&copy, "out", EdgePolicy::Wait, 8)?;
+        let input = ma2.open_output_stream(scope.context(), &source, "out").await?;
+        input.send(Value::integer(3)).await?;
+        input.finish(StreamOutcome::Succeeded).await?;
+        assert!(matches!(output.recv().await?.notification, StreamNotification::Item(v) if v == Value::integer(6)));
+        assert!(matches!(output.recv().await?.notification, StreamNotification::End(StreamOutcome::Succeeded)));
+        Ok(())
+    }).await.unwrap();
+    assert!(matches!(
+        outcome(&handle).await,
+        ExecutionOutcome::Succeeded
+    ));
+    stop(&ma).await;
+}
+
+#[tokio::test]
+async fn equal_instance_keys_in_different_frames_have_independent_execution_owners() {
+    let (ma, patch) = setup().await;
+    let source = add(&ma, &patch, Transform::DEF_NAME).await;
+    let mut frames = Vec::new();
+    for _ in 0..2 {
+        let frame = ma
+            .add_frame(
+                &patch,
+                FrameSpec {
+                    key: "key".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let target = add(&ma, &patch, Legacy::DEF_NAME).await;
+        ma.set_module_frame(&patch, &target, Some(frame.clone()))
+            .await
+            .unwrap();
+        ma.add_connection(
+            &patch,
+            ConnectionSpec {
+                source: source.clone(),
+                source_handle: "out".into(),
+                target,
+                target_handle: "in".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        frames.push(frame);
+    }
+    ma.start_patch(&patch).await.unwrap();
+    ma.send_module_out(
+        source.clone(),
+        ModuleContext::new(),
+        "out".into(),
+        Value::object(im::hashmap! { "key".into() => Value::string("same") }),
+    )
+    .await
+    .unwrap();
+    let instances = ma.get_patch_instances(&patch).unwrap();
+    assert_eq!(instances.len(), 2);
+    let context = |frame: &str| {
+        let key: InstanceKey = serde_json::from_value(serde_json::json!({
+            "patch_id": patch, "frame_id": frame, "lifetime": "persistent", "value": "same"
+        }))
+        .unwrap();
+        let mut context = serde_json::to_value(ModuleContext::new()).unwrap();
+        context["key"] = serde_json::to_value(key).unwrap();
+        serde_json::from_value::<ModuleContext>(context).unwrap()
+    };
+    let other = instances
+        .iter()
+        .find(|i| i.frame == frames[1])
+        .unwrap()
+        .modules
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    let (tx, rx) = oneshot::channel();
+    let ma2 = ma.clone();
+    let first = ma
+        .start_execution(&patch, context(&frames[0]), move |scope| async move {
+            assert!(matches!(
+                scope.input_stream(&other, "in", EdgePolicy::Wait, 8),
+                Err(Error::ExecutionContract(_))
+            ));
+            // A fan-out into another keyed frame cannot select a new owner at stream open.
+            assert!(matches!(
+                ma2.open_output_stream(scope.context(), &source, "out")
+                    .await,
+                Err(Error::FrameKeyMissing { .. })
+            ));
+            tx.send(()).unwrap();
+            pending().await
+        })
+        .await
+        .unwrap();
+    rx.await.unwrap();
+    let second = ma
+        .start_execution(&patch, context(&frames[1]), |_| pending())
+        .await
+        .unwrap();
+    ma.remove_frame(&patch, &frames[0]).await.unwrap();
+    assert!(matches!(outcome(&first).await, ExecutionOutcome::Cancelled));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), second.wait())
+            .await
+            .is_err()
+    );
+    second.cancel();
+    assert!(matches!(
+        outcome(&second).await,
         ExecutionOutcome::Cancelled
     ));
     stop(&ma).await;

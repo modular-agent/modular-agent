@@ -175,7 +175,7 @@ impl Drop for Controller {
 #[derive(Default)]
 struct ExecutionNode {
     settings: Option<Settings>,
-    controllers: HashMap<Option<InstanceId>, Controller>,
+    controllers: HashMap<Option<(String, String, InstanceId)>, Controller>,
     sequence: u64,
 }
 
@@ -278,7 +278,13 @@ impl ExecutionNode {
         )?;
         self.controllers
             .retain(|_, c| !c.scope.cancel_token().is_cancelled());
-        let key = ctx.key().map(|k| k.id().clone());
+        let key = ctx.key().map(|k| {
+            (
+                k.patch_id().to_owned(),
+                k.frame_id().to_owned(),
+                k.id().clone(),
+            )
+        });
         if !self.controllers.contains_key(&key) {
             if self.controllers.len() >= 1024 {
                 return Err(Error::ExecutionContract(

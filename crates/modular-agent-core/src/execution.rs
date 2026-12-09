@@ -40,6 +40,7 @@ pub(crate) struct ExecutionInner {
     pub parent: Option<ExecutionId>,
     pub patch: String,
     pub instance: Option<InstanceId>,
+    pub frame: Option<String>,
     pub token: CancellationToken,
     pub state: Mutex<ExecutionState>,
     changed: Notify,
@@ -320,6 +321,7 @@ where
         parent,
         patch,
         instance: context.key().map(|k| k.id().clone()),
+        frame: context.key().map(|k| k.frame_id().to_owned()),
         token,
         state: Mutex::new(ExecutionState::default()),
         changed: Notify::new(),
@@ -491,7 +493,11 @@ impl ModularAgent {
         })
     }
 
-    pub(crate) async fn finish_executions(&self, patch: &str, instance: Option<&InstanceId>) {
+    pub(crate) async fn finish_executions(
+        &self,
+        patch: &str,
+        instance: Option<(&str, &InstanceId)>,
+    ) {
         let handles = self
             .executions
             .0
@@ -499,7 +505,10 @@ impl ModularAgent {
             .values()
             .filter_map(Weak::upgrade)
             .filter(|e| {
-                e.patch == patch && instance.is_none_or(|id| e.instance.as_ref() == Some(id))
+                e.patch == patch
+                    && instance.is_none_or(|(frame, id)| {
+                        e.frame.as_deref() == Some(frame) && e.instance.as_ref() == Some(id)
+                    })
             })
             .map(ExecutionHandle)
             .collect::<Vec<_>>();

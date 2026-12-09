@@ -78,6 +78,9 @@ input returns `[]`, since completion is explicit even when there are no values.
 
 - Ports use the same appearance and connection rules for values and streams.
   Stream items and completion remain distinct inside the engine.
+- Stream targets are fixed when the stream opens. A stream can enter its
+  execution's existing frame instance, but item values do not select or create
+  another instance. Frames with a key require a matching execution context.
 - Run/For Each `body` must have one path ending in Subflow Return. Leave Return's
   `result` unconnected; connect the caller's `result` to Display instead.
 - Item-wise transforms and filters work on the body path through core's default

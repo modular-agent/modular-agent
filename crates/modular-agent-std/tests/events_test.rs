@@ -930,13 +930,7 @@ async fn debounce_into_latest_run_suppresses_old_results() {
 async fn accumulator_state_is_isolated_by_real_instance_keys() {
     let ma = setup_modular_agent().await;
     let patch = ma.new_patch().unwrap();
-    let enter = node(
-        &ma,
-        &patch,
-        "modular_agent_core::instance_module::EnterInstanceModule",
-        &[("key", Value::string("key"))],
-    )
-    .await;
+    let enter = node(&ma, &patch, "modular_agent_std::ui::RouterModule", &[]).await;
     let counter = node(
         &ma,
         &patch,
@@ -944,13 +938,19 @@ async fn accumulator_state_is_isolated_by_real_instance_keys() {
         &[],
     )
     .await;
-    let exit = node(
-        &ma,
-        &patch,
-        "modular_agent_core::instance_module::ExitInstanceModule",
-        &[],
-    )
-    .await;
+    let frame = ma
+        .add_frame(
+            &patch,
+            FrameSpec {
+                key: "key".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    ma.set_module_frame(&patch, &counter, Some(frame))
+        .await
+        .unwrap();
     let probe = node(
         &ma,
         &patch,
@@ -958,7 +958,7 @@ async fn accumulator_state_is_isolated_by_real_instance_keys() {
         &[],
     )
     .await;
-    for (source, target) in [(&enter, &counter), (&counter, &exit), (&exit, &probe)] {
+    for (source, target) in [(&enter, &counter), (&counter, &probe)] {
         ma.add_connection(
             &patch,
             ConnectionSpec {

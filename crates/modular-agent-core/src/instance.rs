@@ -819,7 +819,7 @@ impl ModularAgent {
         self.instances.live.fetch_sub(1, Ordering::Relaxed);
         instance.released.cancel();
         #[cfg(feature = "structured-execution")]
-        self.finish_executions(patch_id, Some(id)).await;
+        self.finish_executions(patch_id, Some((frame_id, id))).await;
         for module_id in instance.modules.values() {
             if let Err(e) = self.remove_module_internal(module_id).await {
                 log::error!("Failed to remove module {}: {}", module_id, e);
@@ -1270,7 +1270,8 @@ impl ModularAgent {
         let token = state
             .patches
             .get(patch_id)
-            .and_then(|p| p.instances.get(key.id()))
+            .and_then(|p| p.frames.get(key.frame_id()))
+            .and_then(|f| f.instances.get(key.id()))
             .map(|i| i.released.clone())
             .ok_or_else(|| Error::InstanceNotFound(format!("{:?}", key.id())))?;
         // Register before teardown can remove the instance and snapshot its work.
@@ -1298,7 +1299,8 @@ impl ModularAgent {
             .get(module)
             .ok_or_else(|| Error::ModuleNotFound(module.into()))?;
         if node.patch_id != scope.inner.patch
-            || (node.instance.is_some() && node.instance != scope.inner.instance)
+            || (node.instance.is_some()
+                && (node.instance != scope.inner.instance || node.frame != scope.inner.frame))
         {
             return Err(Error::ExecutionContract(
                 "module is outside the execution owner".into(),

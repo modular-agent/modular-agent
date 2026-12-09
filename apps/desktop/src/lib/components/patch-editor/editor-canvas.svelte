@@ -51,6 +51,7 @@
   import PaneContextMenu from "./pane-context-menu.svelte";
 
   const editor = useEditor();
+
   // --- Hotkey resolution ---
 
   const hotkeys: ResolvedHotkeys = $derived(coreSettingsStore.hotkeys);

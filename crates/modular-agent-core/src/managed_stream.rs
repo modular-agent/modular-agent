@@ -555,11 +555,27 @@ impl ModularAgent {
         self.validate_execution_port(&scope, module, port, true)?;
         let targets = self.connection_targets(module, Some(port));
         let expected_targets = targets.len();
-        let route = self.route(module, &ctx, &targets, false);
-        let (ctx, targets) = match route {
-            Route::Direct => (ctx, targets),
-            Route::Stamp(key) => (ctx.with_key(key), targets),
-            Route::Targets(targets) => (ctx, targets),
+        // A stream freezes its targets before its first item. Route by the
+        // execution's existing instance, never by an individual item's value.
+        let route = self.route(module, &ctx, &Value::unit(), &targets, false);
+        let targets = match route {
+            Route::Direct => targets,
+            Route::Targets(targets, error) => {
+                if let Some(error) = error {
+                    return Err(error);
+                }
+                targets
+                    .into_iter()
+                    .map(|(target, routed)| {
+                        if routed.key() != ctx.key() {
+                            return Err(Error::ExecutionContract(
+                                "stream routing cannot change its execution instance".into(),
+                            ));
+                        }
+                        Ok(target)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            }
             Route::Create(_) => {
                 return Err(Error::ExecutionContract(
                     "create the instance before starting an execution".into(),
@@ -574,6 +590,7 @@ impl ModularAgent {
         let mut edges = targets
             .into_iter()
             .map(|target| {
+                self.validate_execution_port(&scope, &target.target, &target.target_handle, false)?;
                 target.edge.ok_or_else(|| {
                     Error::ExecutionContract("streams cannot target config ports".into())
                 })

@@ -729,7 +729,8 @@ async fn completion_order_is_configurable_after_restart() {
 async fn instance_release_does_not_cancel_independent_requests() {
     let (ma, patch, run, probe) = setup(false, "parallel").await;
     ma.set_instance_release_timeout(Duration::ZERO);
-    let instance = ma.create_scoped_instance(&patch).await.unwrap();
+    let frame = ma.add_frame(&patch, FrameSpec::default()).await.unwrap();
+    let instance = ma.create_scoped_instance(&patch, &frame).await.unwrap();
     ma.get_module(&run)
         .unwrap()
         .lock()
