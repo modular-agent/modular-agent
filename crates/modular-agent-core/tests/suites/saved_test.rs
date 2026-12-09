@@ -2,10 +2,11 @@ extern crate modular_agent_core as ma;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ma::test_utils::ProbeReceiver;
 use ma::{
-    DirSavedStore, ModularAgent, ModularAgentEvent, ModuleContext, ModuleStatus, PatchSpec,
+    DirSavedStore, Error, ModularAgent, ModularAgentEvent, ModuleContext, ModuleStatus, PatchSpec,
     SavedInstance, Value,
 };
 
@@ -17,6 +18,9 @@ use crate::common::net::Net;
 const SAVED_INSTANCES_DEF: &str = "modular_agent_core::instance_module::SavedInstancesModule";
 
 const PATCH: &str = "Folder/Counters";
+
+/// How long a probe is watched to see that nothing arrives.
+const QUIET: Duration = Duration::from_millis(200);
 
 async fn setup() -> ModularAgent {
     let ma = ModularAgent::init().unwrap();
@@ -236,6 +240,48 @@ async fn a_scoped_instance_and_an_unnamed_patch_save_nothing() {
     ma.quit();
 }
 
+/// A Saved Instances module that lists the frame `frame_id`, with a source
+/// ahead of it and probes on what it emits.
+struct Lister {
+    net: Net,
+    module: String,
+    source: String,
+    keys: ProbeReceiver,
+    errors: ProbeReceiver,
+}
+
+impl Lister {
+    /// Adds the modules to the patch of `net`, which is stopped.
+    async fn add(net: &Net, frame_id: &str) -> Self {
+        let source = net.source().await;
+        let module = net
+            .module(
+                SAVED_INSTANCES_DEF,
+                &[("frame_id", Value::string(frame_id))],
+            )
+            .await;
+        let keys = net.probe().await;
+        let errors = net.probe().await;
+        net.connect((&source, PORT_OUT), (&module, "unit")).await;
+        net.connect((&module, "keys"), (&keys, "value")).await;
+        net.connect((&module, "err"), (&errors, "value")).await;
+        Self {
+            net: net.clone(),
+            keys: net.probe_receiver(&keys).await,
+            errors: net.probe_receiver(&errors).await,
+            module,
+            source,
+        }
+    }
+
+    /// What the module emits for one input.
+    async fn keys(&self) -> serde_json::Value {
+        self.net.emit(&self.source, Value::unit()).await;
+        let (_, keys) = self.keys.recv().await.unwrap();
+        keys.to_json()
+    }
+}
+
 /// What Saved Instances emits for the fixture's patch as values come in.
 async fn saved_instances_lists_keys(ma: ModularAgent) {
     let fixture = fixture().await;
@@ -243,34 +289,23 @@ async fn saved_instances_lists_keys(ma: ModularAgent) {
     let net = &counters.net;
 
     net.stop().await;
-    let source = net.source().await;
-    let lister = net.module(SAVED_INSTANCES_DEF, &[]).await;
-    let probe = net.probe().await;
-    net.connect((&source, PORT_OUT), (&lister, "unit")).await;
-    net.connect((&lister, "keys"), (&probe, "value")).await;
-    let probe = net.probe_receiver(&probe).await;
+    let lister = Lister::add(net, &counters.frame).await;
     net.start().await;
 
-    let keys = async || {
-        net.emit(&source, Value::unit()).await;
-        let (_, keys) = probe.recv().await.unwrap();
-        keys.to_json()
-    };
-
-    assert_eq!(keys().await, serde_json::json!([]));
+    assert_eq!(lister.keys().await, serde_json::json!([]));
 
     assert_eq!(counters.count("b").await, 1);
     assert_eq!(counters.count("a").await, 1);
     // The counter in no frame has a value and no key.
     assert_eq!(counters.plain_count().await, 1);
-    assert_eq!(keys().await, serde_json::json!(["a", "b"]));
+    assert_eq!(lister.keys().await, serde_json::json!(["a", "b"]));
 
     // Saved, not running: the list is the same once the instances are gone.
     net.stop().await;
     net.start().await;
-    assert_eq!(keys().await, serde_json::json!(["a", "b"]));
+    assert_eq!(lister.keys().await, serde_json::json!(["a", "b"]));
 
-    // What a removed node left behind is not the patch's any more.
+    // What a removed node left behind is not the frame's any more.
     let spec = ma.get_patch_spec(&net.patch_id).await.unwrap();
     let counter = spec
         .modules
@@ -278,7 +313,7 @@ async fn saved_instances_lists_keys(ma: ModularAgent) {
         .find(|m| m.node_id == fixture.counter)
         .unwrap();
     ma.remove_module(&net.patch_id, &counter.id).await.unwrap();
-    assert_eq!(keys().await, serde_json::json!([]));
+    assert_eq!(lister.keys().await, serde_json::json!([]));
 
     ma.quit();
 }
@@ -289,6 +324,110 @@ async fn saved_instances_lists_the_keys_with_saved_values() {
 
     let dir = tempfile::tempdir().unwrap();
     saved_instances_lists_keys(setup_with_dir(dir.path()).await).await;
+}
+
+#[tokio::test]
+async fn saved_instances_lists_the_keys_of_the_frame_it_names() {
+    let fixture = fixture().await;
+    let ma = setup().await;
+    let counters = fixture.run(&ma, Some(PATCH)).await;
+    let net = &counters.net;
+
+    // A second frame next to the fixture's, with a counter of its own.
+    net.stop().await;
+    let other_source = net.source().await;
+    let other_counter = net.module(SavedCounterModule::DEF_NAME, &[]).await;
+    let other_probe = net.probe().await;
+    net.connect((&other_source, PORT_OUT), (&other_counter, PORT_IN))
+        .await;
+    net.connect((&other_counter, PORT_COUNT), (&other_probe, "value"))
+        .await;
+    let other_frame = net.frame("key", &[&other_counter]).await;
+    let other_probe = net.probe_receiver(&other_probe).await;
+    let lister = Lister::add(net, &counters.frame).await;
+    let other_lister = Lister::add(net, &other_frame).await;
+    net.start().await;
+
+    let other_count = async |key: &str| {
+        let value = Value::from_json(serde_json::json!({ "key": key })).unwrap();
+        net.emit(&other_source, value).await;
+        let (_, count) = other_probe.recv().await.unwrap();
+        count.as_i64().unwrap()
+    };
+
+    assert_eq!(counters.count("a").await, 1);
+    assert_eq!(counters.count("b").await, 1);
+    assert_eq!(other_count("b").await, 1);
+    assert_eq!(other_count("c").await, 1);
+    assert_eq!(lister.keys().await, serde_json::json!(["a", "b"]));
+    assert_eq!(other_lister.keys().await, serde_json::json!(["b", "c"]));
+
+    // A key from the list, sent into the frame, goes on where its instance
+    // left off.
+    net.stop().await;
+    net.start().await;
+    for key in lister.keys().await.as_array().unwrap() {
+        assert_eq!(counters.count(key.as_str().unwrap()).await, 2);
+    }
+    // The other frame's instance of that name is not this frame's.
+    assert_eq!(counters.count("c").await, 1);
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn saved_instances_fails_without_a_frame_to_list() {
+    let fixture = fixture().await;
+    let ma = setup().await;
+    let counters = fixture.run(&ma, Some(PATCH)).await;
+    let net = &counters.net;
+
+    net.stop().await;
+    let unset = Lister::add(net, "").await;
+    let missing = Lister::add(net, "missing").await;
+    net.start().await;
+    assert_eq!(counters.count("a").await, 1);
+
+    net.emit(&unset.source, Value::unit()).await;
+    let (_, error) = unset.errors.recv().await.unwrap();
+    assert!(
+        matches!(&error, Value::Error(e) if matches!(**e, Error::InvalidConfig(_))),
+        "{error:?}"
+    );
+    assert!(unset.keys.recv_with_timeout(QUIET).await.is_err());
+
+    net.emit(&missing.source, Value::unit()).await;
+    let (_, error) = missing.errors.recv().await.unwrap();
+    assert!(
+        matches!(&error, Value::Error(e) if matches!(&**e, Error::FrameNotFound(id) if id == "missing")),
+        "{error:?}"
+    );
+    assert!(missing.keys.recv_with_timeout(QUIET).await.is_err());
+
+    ma.quit();
+}
+
+#[tokio::test]
+async fn saved_instances_in_a_frame_lists_from_its_copies() {
+    let fixture = fixture().await;
+    let ma = setup().await;
+    let counters = fixture.run(&ma, Some(PATCH)).await;
+    let net = &counters.net;
+
+    net.stop().await;
+    let lister = Lister::add(net, &counters.frame).await;
+    net.frame("key", &[&lister.module]).await;
+    net.start().await;
+    assert_eq!(counters.count("a").await, 1);
+
+    let value = Value::from_json(serde_json::json!({ "key": "x" })).unwrap();
+    net.emit(&lister.source, value).await;
+    let (ctx, keys) = lister.keys.recv().await.unwrap();
+    assert_eq!(keys.to_json(), serde_json::json!(["a"]));
+    // The copy made for the instance the value named answered.
+    assert_eq!(ctx.key().unwrap().id().value, "x");
+
+    ma.quit();
 }
 
 /// Two `ModularAgent`s on one directory stand in for two processes running

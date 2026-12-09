@@ -1026,11 +1026,14 @@ impl ModularAgent {
         self.saved_store.read().instances(patch_name, node_id)
     }
 
-    /// The keys of the persistent instances for which a node of the patch
-    /// `patch_id` has saved values or journals, sorted. What a node that is
-    /// no longer in the patch left behind does not count.
-    pub fn saved_instance_keys(&self, patch_id: &str) -> Result<Vec<String>> {
-        let nodes = self.primary_node_ids(patch_id);
+    /// The keys of the persistent instances of the frame `frame_id` of the
+    /// patch `patch_id` that have saved values or journals, sorted: the keys
+    /// a node now in the frame has something saved for. What a node that
+    /// has left the frame or the patch left behind does not count.
+    ///
+    /// Fails with [`Error::FrameNotFound`] when the patch has no such frame.
+    pub fn saved_instance_keys(&self, patch_id: &str, frame_id: &str) -> Result<Vec<String>> {
+        let nodes = self.frame_node_ids(patch_id, frame_id)?;
         let store = self.saved_store.read();
         let Some(patch) = self.saved_patch_name(patch_id) else {
             return Ok(Vec::new());

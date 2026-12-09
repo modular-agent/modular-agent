@@ -1048,16 +1048,27 @@ impl ModularAgent {
         node.frame = frame.map(str::to_string);
     }
 
-    /// The node ids of the modules the patch has now: those of its spec.
-    pub(crate) fn primary_node_ids(&self, patch_id: &str) -> Vec<String> {
-        self.instances
-            .state
-            .lock()
+    /// The node ids of the modules the frame has now: those of the patch's
+    /// spec that are in it.
+    pub(crate) fn frame_node_ids(&self, patch_id: &str, frame_id: &str) -> Result<Vec<String>> {
+        let state = self.instances.state.lock();
+        let known = state
+            .patches
+            .get(patch_id)
+            .is_some_and(|patch| patch.frames.contains_key(frame_id));
+        if !known {
+            return Err(Error::FrameNotFound(frame_id.to_string()));
+        }
+        Ok(state
             .nodes
             .values()
-            .filter(|node| node.patch_id == patch_id && node.instance.is_none())
+            .filter(|node| {
+                node.patch_id == patch_id
+                    && node.instance.is_none()
+                    && node.frame.as_deref() == Some(frame_id)
+            })
             .map(|node| node.node_id.clone())
-            .collect()
+            .collect())
     }
 
     /// Records a change to a module's spec. Called by the module itself,

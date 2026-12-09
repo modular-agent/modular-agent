@@ -239,13 +239,16 @@ reads and writes them; a module has no save or restore code.
   which `Patch::start` holds) to the store call, a rename exclusively. `rename_saved` does
   the move for a patch that is not loaded, for a host that renames the file itself.
   `clear_saved(patch_name, node_id, instance)` removes values by patch, node, instance or
-  both (the built-in MCP server exposes it as `clear_saved`); a running module keeps its
-  value, so it takes effect at the next start. Removing a node or deleting a patch file
+  both (the built-in MCP server exposes it as `clear_saved`, where `frame_id` stands for
+  the nodes a frame of the open patch has now, and an instance key is taken only with a
+  node or a frame, since it names an instance within one frame); a running module keeps
+  its value, so it takes effect at the next start. Removing a node or deleting a patch file
   removes no values. `saved_instances(patch_name, node_id)` lists the instances a node has
   anything saved for.
-- **Reading from another module**: `saved_instance_keys(patch_id)` is the keys of the
-  persistent instances any node the patch has now saved something for (Saved Instances
-  emits it), and `read_saved_journal(patch_id, node_id, instance, field)` the stored
+- **Reading from another module**: `saved_instance_keys(patch_id, frame_id)` is the keys
+  of the persistent instances of a frame that any node now in the frame saved something
+  for (Saved Instances emits it; `Error::FrameNotFound` for a frame the patch does not
+  have), and `read_saved_journal(patch_id, node_id, instance, field)` the stored
   entries of a journal another node of the patch writes — released ones included where
   the store keeps them, unwritten ones not. A module passes its own `patch_id()` and
   `instance()`, so it reads within its patch and instance; both are empty where nothing
@@ -357,10 +360,12 @@ an instance, on channels only that instance has:
 
 ## Built-in Instance Modules
 
-- **SavedInstancesModule** (`Saved Instances`): shared. On any input it emits the keys
-  of the persistent instances the patch has saved values for, sorted — the keys to send
-  into a frame to go on where an instance left off. Values saved outside the instances
-  have no key and are not listed.
+- **SavedInstancesModule** (`Saved Instances`): on any input it emits the keys of the
+  persistent instances that the frame its `frame_id` config names has saved values for,
+  sorted — the keys to send into that frame to go on where an instance left off. An
+  empty `frame_id` and one that names no frame of the patch are errors. Values saved
+  without a key are not listed. It is not shared: in a frame it is copied like any
+  module, and each copy lists the same frame.
 
 **CustomToolModule** (`Custom Tool`, `tool.rs`) is shared: it stands outside the frames,
 and the modules that run a call are the ones connected between `tool_in` and `tool_out`.
