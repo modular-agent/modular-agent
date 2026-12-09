@@ -379,10 +379,10 @@ impl ManagedStream {
         for edge in &self.edges {
             edge.unwatch_stream(self.id);
         }
-        if let Some((inlet, edge)) = &self.attachment {
-            if let Some(inlet) = inlet.upgrade() {
-                inlet.detach(edge);
-            }
+        if let Some((inlet, edge)) = &self.attachment
+            && let Some(inlet) = inlet.upgrade()
+        {
+            inlet.detach(edge);
         }
     }
 }

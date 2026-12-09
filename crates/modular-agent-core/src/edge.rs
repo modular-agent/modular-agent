@@ -4,13 +4,13 @@
 //! from `output()`, and the target module's loop pops from all of its incoming
 //! queues in turn through an [`Inlet`].
 
-use std::collections::VecDeque;
 #[cfg(feature = "structured-execution")]
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::VecDeque;
 use std::sync::Arc;
 #[cfg(feature = "structured-execution")]
 use std::sync::Weak;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -147,6 +147,9 @@ impl EdgeQueue {
             })
     }
 
+    // Return the delivery for retry without allocating on every full queue,
+    // just as try_push does for ordinary values.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn try_push_delivery(
         &self,
         ctx: ModuleContext,

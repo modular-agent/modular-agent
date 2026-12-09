@@ -160,10 +160,12 @@ impl ExecutionScope {
             self.ma.clone(),
             self.inner.patch.clone(),
             self.context.clone(),
-            Some(self.id()),
-            self.inner.token.child_token(),
-            None,
-            Some(guard),
+            ExecutionStart {
+                parent: Some(self.id()),
+                token: self.inner.token.child_token(),
+                owner: None,
+                parent_guard: Some(guard),
+            },
             body,
         ))
     }
@@ -288,20 +290,30 @@ impl Drop for WorkGuard {
     }
 }
 
-fn start<F, Fut>(
-    ma: ModularAgent,
-    patch: String,
-    mut context: ModuleContext,
+struct ExecutionStart {
     parent: Option<ExecutionId>,
     token: CancellationToken,
     owner: Option<CancellationToken>,
     parent_guard: Option<WorkGuard>,
+}
+
+fn start<F, Fut>(
+    ma: ModularAgent,
+    patch: String,
+    mut context: ModuleContext,
+    options: ExecutionStart,
     body: F,
 ) -> ExecutionHandle
 where
     F: FnOnce(ExecutionScope) -> Fut + Send + 'static,
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
+    let ExecutionStart {
+        parent,
+        token,
+        owner,
+        parent_guard,
+    } = options;
     context.clear_execution();
     let inner = Arc::new(ExecutionInner {
         id: ExecutionId(NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed)),
@@ -468,10 +480,12 @@ impl ModularAgent {
                 self.base(),
                 patch_id.into(),
                 context,
-                None,
-                token,
-                owner,
-                None,
+                ExecutionStart {
+                    parent: None,
+                    token,
+                    owner,
+                    parent_guard: None,
+                },
                 body,
             )
         })

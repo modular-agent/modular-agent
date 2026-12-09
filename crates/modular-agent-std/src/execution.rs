@@ -326,10 +326,10 @@ impl ExecutionNode {
         }
         let controller = self.controllers.get_mut(&key).unwrap();
         let publication = controller.scope.cancel_token().child_token();
-        if settings.queue.policy == ExecutionPolicy::Latest {
-            if let Some(previous) = controller.publication.replace(publication.clone()) {
-                previous.cancel();
-            }
+        if settings.queue.policy == ExecutionPolicy::Latest
+            && let Some(previous) = controller.publication.replace(publication.clone())
+        {
+            previous.cancel();
         }
         self.sequence += 1;
         let reporter = Reporter {

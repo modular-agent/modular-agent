@@ -175,10 +175,10 @@ impl<O: Operator> Engine<O> {
             let ma = data.ma.clone();
             let module = data.id.clone();
             tokio::spawn(async move {
-                if let Err(error) = future.await {
-                    if !matches!(error, Error::Cancelled) {
-                        ma.emit_module_log(module, ModuleLogLevel::Error, error.to_string());
-                    }
+                if let Err(error) = future.await
+                    && !matches!(error, Error::Cancelled)
+                {
+                    ma.emit_module_log(module, ModuleLogLevel::Error, error.to_string());
                 }
             });
         }
