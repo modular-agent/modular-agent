@@ -886,9 +886,13 @@ struct ClearSavedParams {
     /// Patch name (not the id); the patch does not have to be open.
     patch_name: String,
     /// Only the values of the node with this node id (the "node_id" of a
-    /// module in get_patch_spec).
+    /// module in get_patch_spec). Not together with frame_id.
     node_id: Option<String>,
-    /// Only the values of the instance with this key.
+    /// Only the values of the nodes now in the frame with this id (as shown
+    /// under "frames" in get_patch_spec). The patch has to be open.
+    frame_id: Option<String>,
+    /// Only the values of the instance with this key. A key names an
+    /// instance within one frame, so it needs frame_id or node_id.
     instance_key: Option<String>,
     /// Only the values of the primary instance. Not together with
     /// instance_key.
@@ -1563,29 +1567,66 @@ impl McpServer {
 
     /// Remove values that modules of a patch have saved (the values a
     /// module keeps across restarts, such as the conversation a Responses
-    /// module continues): all of the patch's, or only those of one node, of
-    /// one instance, or both. Use it when a module fails to start with
-    /// "Saved value at ... cannot be read", passing the patch, node and
-    /// instance the message names. Stop the patch first: a running module
-    /// keeps its value and reads the store only when it starts.
+    /// module continues): all of the patch's, or only those of one node or
+    /// of the nodes in one frame, of one instance, or both. Use it when a
+    /// module fails to start with "Saved value at ... cannot be read",
+    /// passing the patch, node and instance the message names; to forget
+    /// one instance of a frame, pass frame_id and instance_key. Stop the
+    /// patch first: a running module keeps its value and reads the store
+    /// only when it starts.
     #[tool]
     async fn clear_saved(
         &self,
         Parameters(p): Parameters<ClearSavedParams>,
     ) -> Result<CallToolResult, McpError> {
+        if p.node_id.is_some() && p.frame_id.is_some() {
+            return err_text("Pass either node_id or frame_id, not both.");
+        }
+        if p.instance_key.is_some() && p.node_id.is_none() && p.frame_id.is_none() {
+            return err_text(
+                "instance_key names an instance within one frame: pass frame_id or node_id with it.",
+            );
+        }
         let instance = match (p.instance_key, p.primary.unwrap_or(false)) {
             (Some(_), true) => return err_text("Pass either instance_key or primary, not both."),
             (Some(key), false) => Some(SavedInstance::Key(key)),
             (None, true) => Some(SavedInstance::Primary),
             (None, false) => None,
         };
-        match self
-            .ma
-            .clear_saved(&p.patch_name, p.node_id.as_deref(), instance.as_ref())
-        {
-            Ok(()) => ok_text("Saved values removed"),
-            Err(e) => err_text(e.to_string()),
+        let nodes: Vec<Option<String>> = match &p.frame_id {
+            None => vec![p.node_id],
+            // Saved values are kept by node, and which nodes a frame has is
+            // in the spec of the loaded patch only.
+            Some(frame_id) => {
+                let spec = match self.ma.find_patch_id_by_name(&p.patch_name) {
+                    Some(patch_id) => self.ma.get_patch_spec(&patch_id).await,
+                    None => None,
+                };
+                let Some(spec) = spec else {
+                    return err_text(format!(
+                        "Patch \"{}\" is not open, so the nodes of its frames are not known. Open it, or pass node_id.",
+                        p.patch_name
+                    ));
+                };
+                if !spec.frames.iter().any(|frame| &frame.id == frame_id) {
+                    return err_text(Error::FrameNotFound(frame_id.clone()).to_string());
+                }
+                spec.modules
+                    .into_iter()
+                    .filter(|module| module.frame.as_ref() == Some(frame_id))
+                    .map(|module| Some(module.node_id))
+                    .collect()
+            }
+        };
+        for node in &nodes {
+            if let Err(e) = self
+                .ma
+                .clear_saved(&p.patch_name, node.as_deref(), instance.as_ref())
+            {
+                return err_text(e.to_string());
+            }
         }
+        ok_text("Saved values removed")
     }
 
     /// Write a test value to a channel that an ExternalChannelInModule of a
@@ -2378,6 +2419,7 @@ mod tests {
                 server.clear_saved(Parameters(ClearSavedParams {
                     patch_name: "P".into(),
                     node_id: Some("n1".into()),
+                    frame_id: None,
                     instance_key: instance_key.map(str::to_string),
                     primary,
                 }))
@@ -2395,6 +2437,97 @@ mod tests {
             let result = complete(clear(None, Some(true)).await);
             assert!(!is_error(&result), "{}", result_text(&result));
             assert!(store.read(&primary).unwrap().is_none());
+
+            ma.quit();
+        }
+
+        #[tokio::test]
+        async fn clear_saved_with_a_frame_removes_the_values_of_its_nodes() {
+            use crate::saved::{InMemorySavedStore, SavedAddress, SavedStore};
+
+            let (ma, server, _) = setup().await;
+            let store = Arc::new(InMemorySavedStore::new());
+            ma.set_saved_store(store.clone());
+            let patch_id = ma.new_patch_with_name("P".to_string()).unwrap();
+            let frame =
+                result_json(&add_frame(&server, serde_json::json!({ "patch_id": patch_id })).await);
+            let frame_id = frame["id"].as_str().unwrap();
+            let def_name = McpNumberedModule::DEF_NAME;
+            let result = add_module_in_frame(&server, &patch_id, def_name, frame_id).await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+            add_numbered(&server, &patch_id, serde_json::Map::new()).await;
+            let spec = ma.get_patch_spec(&patch_id).await.unwrap();
+            let node_id = |framed: bool| {
+                let module = spec.modules.iter().find(|m| m.frame.is_some() == framed);
+                module.unwrap().node_id.clone()
+            };
+            let (inside, outside) = (node_id(true), node_id(false));
+
+            let address = |node: &str, key: &str| SavedAddress {
+                patch: "P".into(),
+                node: node.into(),
+                instance: SavedInstance::Key(key.into()),
+                field: "count".into(),
+            };
+            let inside_a = address(&inside, "a");
+            let inside_b = address(&inside, "b");
+            let outside_a = address(&outside, "a");
+            for address in [&inside_a, &inside_b, &outside_a] {
+                store.write(address, &serde_json::json!(1)).unwrap();
+            }
+            let saved = |address: &SavedAddress| store.read(address).unwrap().is_some();
+            let clear = async |patch_name: &str,
+                               node_id: Option<&str>,
+                               frame_id: Option<&str>,
+                               instance_key: Option<&str>| {
+                let params = ClearSavedParams {
+                    patch_name: patch_name.into(),
+                    node_id: node_id.map(str::to_string),
+                    frame_id: frame_id.map(str::to_string),
+                    instance_key: instance_key.map(str::to_string),
+                    primary: None,
+                };
+                complete(server.clear_saved(Parameters(params)).await)
+            };
+
+            for (result, text) in [
+                // A key names an instance within a frame only.
+                (
+                    clear("P", None, None, Some("a")).await,
+                    "frame_id or node_id",
+                ),
+                (
+                    clear("P", Some(&inside), Some(frame_id), None).await,
+                    "not both",
+                ),
+                (
+                    clear("P", None, Some("missing"), None).await,
+                    "Frame missing not found",
+                ),
+                // The nodes of a frame are known for a loaded patch only.
+                (
+                    clear("Closed", None, Some(frame_id), None).await,
+                    "not open",
+                ),
+            ] {
+                assert!(is_error(&result), "{}", result_text(&result));
+                assert!(
+                    result_text(&result).contains(text),
+                    "{}",
+                    result_text(&result)
+                );
+            }
+            assert!(saved(&inside_a) && saved(&inside_b) && saved(&outside_a));
+
+            let result = clear("P", None, Some(frame_id), Some("a")).await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+            assert!(!saved(&inside_a));
+            assert!(saved(&inside_b) && saved(&outside_a));
+
+            let result = clear("P", None, Some(frame_id), None).await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+            assert!(!saved(&inside_b));
+            assert!(saved(&outside_a));
 
             ma.quit();
         }
