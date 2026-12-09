@@ -1003,10 +1003,10 @@ fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
 /// neither does it when there is no response to a user message. To make a
 /// response again after a failed one, send a unit value to `message`.
 ///
-/// A copy made for an instance of the patch (the modules between Enter
-/// Instance and Exit Instance) has a history of its own. To keep one
-/// conversation per chat thread, make the thread id the key of an Enter
-/// Instance: the same key goes on with its conversation after a restart. In
+/// A copy made for an instance (the module is in a frame) has a history of
+/// its own. To keep one conversation per chat thread, make the thread id the
+/// key of the frame: the same key goes on with its conversation after a
+/// restart. In
 /// an instance made for a single call (Custom Tool's `per_call`) the history
 /// starts empty each time and is not saved. Two Messages modules never share
 /// a history.
@@ -1138,10 +1138,10 @@ impl AsModule for MessagesModule {
 /// module to the input.
 ///
 /// The Messages module is named by its node id. The conversation read is the
-/// one of the instance this module is in. Placed between the same Enter
-/// Instance and Exit Instance as the Messages module, it reads the
-/// conversation of the key its input arrived with. Placed outside them, it
-/// reads the conversation of a Messages module that is outside them too.
+/// one of the instance this module is in. Placed in the same frame as the
+/// Messages module, it reads the conversation of the key its input arrived
+/// with. Placed outside the frames, it reads the conversation of a Messages
+/// module that is outside them too.
 /// Only the current conversation is read, not the ones before a `reset`.
 ///
 /// The messages come from where the application saves them, so the array is
@@ -1417,8 +1417,8 @@ mod tests {
     use im::hashmap;
     use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
     use modular_agent_core::{
-        ChannelKey, ConnectionSpec, DirSavedStore, ModuleStatus, SavedInstance, ToolCall,
-        ToolCallFunction,
+        ChannelKey, ConnectionSpec, DirSavedStore, FrameSpec, ModuleStatus, SavedInstance,
+        ToolCall, ToolCallFunction,
     };
 
     /// The prefix `build_context` (modular-agent-core) puts on the injected
@@ -2010,8 +2010,6 @@ mod tests {
     }
 
     const EXT_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
-    const ENTER_DEF: &str = "modular_agent_core::instance_module::EnterInstanceModule";
-    const EXIT_DEF: &str = "modular_agent_core::instance_module::ExitInstanceModule";
 
     /// The channel [`say`] writes to and the path its values carry their
     /// instance key at.
@@ -2032,10 +2030,10 @@ mod tests {
     }
 
     /// Build a running patch whose Messages module is copied for each
-    /// instance: ExtIn -> Enter Instance -> Messages -> Exit Instance ->
-    /// probe. The histories are saved to `dir`, or in memory for `None`.
-    /// Returns the patch, the Messages module of the primary instance and
-    /// the probe's receiver.
+    /// instance: ExtIn -> [Messages] -> probe, with the Messages module in
+    /// a frame that reads its key at [`THREAD`]. The histories are saved to
+    /// `dir`, or in memory for `None`. Returns the patch, the Messages
+    /// module of its spec and the probe's receiver.
     async fn setup_messages_in_instances(
         dir: Option<&Path>,
     ) -> (ModularAgent, String, String, ProbeReceiver) {
@@ -2049,22 +2047,20 @@ mod tests {
             vec![("name", Value::string(THREADS))],
         )
         .await;
-        let enter = add_module_with(
-            &ma,
-            &patch_id,
-            ENTER_DEF,
-            vec![("key", Value::string(THREAD))],
-        )
-        .await;
         let module_id = add_messages_module(&ma, &patch_id, vec![]).await;
-        let exit = add_module_with(&ma, &patch_id, EXIT_DEF, vec![]).await;
         let probe_id = add_module_with(&ma, &patch_id, TestProbeModule::DEF_NAME, vec![]).await;
+        let threads = FrameSpec {
+            key: THREAD.to_string(),
+            ..Default::default()
+        };
+        let frame = ma.add_frame(&patch_id, threads).await.unwrap();
+        ma.set_module_frame(&patch_id, &module_id, Some(frame))
+            .await
+            .unwrap();
 
         for (source, source_handle, target, target_handle) in [
-            (&ext_in, "value", &enter, "value"),
-            (&enter, "value", &module_id, PORT_MESSAGE),
-            (&module_id, PORT_MESSAGES, &exit, "value"),
-            (&exit, "value", &probe_id, "value"),
+            (&ext_in, "value", &module_id, PORT_MESSAGE),
+            (&module_id, PORT_MESSAGES, &probe_id, "value"),
         ] {
             ma.add_connection(
                 &patch_id,
@@ -2102,6 +2098,12 @@ mod tests {
             value.unwrap(),
         )
         .await;
+    }
+
+    /// The frame of the patch [`setup_messages_in_instances`] builds.
+    async fn frame_of(ma: &ModularAgent, patch_id: &str) -> String {
+        let spec = ma.get_patch_spec(patch_id).await.unwrap();
+        spec.frames[0].id.clone()
     }
 
     /// The copy of `module_id` each instance of the patch has, oldest
@@ -2219,7 +2221,8 @@ mod tests {
         let (ma, patch_id, module_id, _probe_rx) =
             setup_messages_in_instances(Some(dir.path())).await;
 
-        let _instance = ma.create_scoped_instance(&patch_id).await.unwrap();
+        let frame = frame_of(&ma, &patch_id).await;
+        let _instance = ma.create_scoped_instance(&patch_id, &frame).await.unwrap();
         let copy = copies_of(&ma, &patch_id, &module_id).await.remove(0);
         wait_until_started(&ma, &copy).await;
         send(
@@ -2240,21 +2243,14 @@ mod tests {
 
         let (ma, patch_id, _module_id, probe_rx) = setup_messages_in_instances(None).await;
 
-        // ExtIn -> Enter Instance -> Message History -> Exit Instance ->
-        // probe, next to the Messages module and keyed the same way.
+        // ExtIn -> [Message History] -> probe, in the frame the Messages
+        // module is in.
         ma.stop_patch(&patch_id).await.unwrap();
         let ext_in = add_module_with(
             &ma,
             &patch_id,
             EXT_IN_DEF,
             vec![("name", Value::string(ASK))],
-        )
-        .await;
-        let enter = add_module_with(
-            &ma,
-            &patch_id,
-            ENTER_DEF,
-            vec![("key", Value::string(THREAD))],
         )
         .await;
         let history = add_module_with(
@@ -2264,13 +2260,14 @@ mod tests {
             vec![(CONFIG_NODE_ID, Value::string(NODE))],
         )
         .await;
-        let exit = add_module_with(&ma, &patch_id, EXIT_DEF, vec![]).await;
+        let frame = frame_of(&ma, &patch_id).await;
+        ma.set_module_frame(&patch_id, &history, Some(frame))
+            .await
+            .unwrap();
         let probe_id = add_module_with(&ma, &patch_id, TestProbeModule::DEF_NAME, vec![]).await;
         for (source, source_handle, target, target_handle) in [
-            (&ext_in, "value", &enter, "value"),
-            (&enter, "value", &history, PORT_UNIT),
-            (&history, PORT_MESSAGES, &exit, "value"),
-            (&exit, "value", &probe_id, "value"),
+            (&ext_in, "value", &history, PORT_UNIT),
+            (&history, PORT_MESSAGES, &probe_id, "value"),
         ] {
             ma.add_connection(
                 &patch_id,

@@ -42,18 +42,12 @@ use syn::{
 /// - `kind = "..."` - Module kind (default: "Module")
 /// - `hide_title` - Hide the title in the UI
 /// - `hint(key = value, ...)` - UI hints (e.g., `hint(color = 3, width = 2)`)
-/// - `shared` - A node exists once in its patch, however many instances the
-///   patch runs as (default: the node takes the side of what it is connected
-///   to, and is copied for each instance on the instance side). For types
-///   that start flows from outside events, which a copy per instance would
-///   handle once per instance, and for types whose node is itself a
-///   process-wide endpoint
-/// - `instance_inputs = ["port1", ...]` / `instance_outputs = ["port1", ...]` -
-///   Ports of a `shared` type that are on the instance side: what is
-///   connected to them is copied for each instance, and a value leaving such
-///   an output goes to the instance the key in its context names. They need
-///   not be named in `inputs` / `outputs` as well, and come after the ports
-///   named there; one named in both keeps its place there
+/// - `shared` - A node cannot be in a frame: it exists once in its patch,
+///   however many instances the frames of the patch have (default: the node
+///   is copied for each instance of the frame it is in). For types that
+///   start flows from outside events, which a copy per instance would handle
+///   once per instance, and for types whose node is itself a process-wide
+///   endpoint
 ///
 /// ## Ports
 ///
@@ -177,8 +171,6 @@ struct ModuleArgs {
     global_configs: Vec<ConfigSpec>,
     hints: Vec<(Expr, Expr)>,
     shared: bool,
-    instance_inputs: Vec<Expr>,
-    instance_outputs: Vec<Expr>,
 }
 
 #[derive(Default)]
@@ -272,8 +264,6 @@ fn expand_modular_agent(
         global_configs: Vec::new(),
         hints: Vec::new(),
         shared: false,
-        instance_inputs: Vec::new(),
-        instance_outputs: Vec::new(),
     };
 
     for meta in args {
@@ -407,12 +397,6 @@ fn expand_modular_agent(
             Meta::Path(p) if p.is_ident("shared") => {
                 parsed.shared = true;
             }
-            Meta::NameValue(nv) if nv.path.is_ident("instance_inputs") => {
-                parsed.instance_inputs = parse_expr_array(nv.value)?;
-            }
-            Meta::NameValue(nv) if nv.path.is_ident("instance_outputs") => {
-                parsed.instance_outputs = parse_expr_array(nv.value)?;
-            }
             other => {
                 return Err(syn::Error::new_spanned(
                     other,
@@ -500,29 +484,7 @@ fn expand_modular_agent(
     };
     let description = parsed.description.map(|d| quote! { .description(#d) });
     let category = quote! { .category(#category) };
-    if !parsed.shared
-        && let Some(port) = parsed
-            .instance_inputs
-            .first()
-            .or(parsed.instance_outputs.first())
-    {
-        return Err(syn::Error::new_spanned(
-            port,
-            "modular_agent: `instance_inputs` / `instance_outputs` need `shared`",
-        ));
-    }
-    let sharing = {
-        let shared = parsed.shared.then(|| quote! { .shared() });
-        let inputs = (!parsed.instance_inputs.is_empty()).then(|| {
-            let values = &parsed.instance_inputs;
-            quote! { .instance_inputs(vec![#(#values),*]) }
-        });
-        let outputs = (!parsed.instance_outputs.is_empty()).then(|| {
-            let values = &parsed.instance_outputs;
-            quote! { .instance_outputs(vec![#(#values),*]) }
-        });
-        quote! { #shared #inputs #outputs }
-    };
+    let shared = parsed.shared.then(|| quote! { .shared() });
 
     let inputs = if parsed.inputs.is_empty() {
         quote! {}
@@ -1258,7 +1220,7 @@ fn expand_modular_agent(
         #(#config_calls)*
         #(#global_config_calls)*
         #(#hint_calls)*
-        #sharing
+        #shared
     };
 
     let expanded = quote! {

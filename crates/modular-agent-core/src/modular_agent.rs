@@ -20,7 +20,7 @@ use crate::definition::{ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 use crate::edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, EdgeQueue, Inlet};
 use crate::error::{Error, Result};
 use crate::id::{assign_node_id, new_id, new_node_id, update_ids};
-use crate::instance::{InstanceId, Instances};
+use crate::instance::{InstanceKey, Instances};
 use crate::message;
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
 use crate::patch::{Patch, PatchInfo};
@@ -533,6 +533,10 @@ impl ModularAgent {
             names.insert(name.clone(), id.clone());
         }
 
+        for frame in &patch.spec().frames {
+            self.record_frame(&id, frame);
+        }
+
         // add modules
         for module in &patch.spec().modules {
             if let Err(e) = self.add_module_internal(id.clone(), module.clone(), None) {
@@ -837,6 +841,9 @@ impl ModularAgent {
         let id = frame.id.clone();
         frames.push(frame);
         check_frame_tree(&frames)?;
+        if let Some(frame) = frames.last() {
+            self.record_frame(patch_id, frame);
+        }
         patch.spec_mut().frames = frames;
         drop(patch);
 
@@ -863,12 +870,13 @@ impl ModularAgent {
         let mut patch = patch.lock().await;
 
         let mut frames = patch.spec().frames.clone();
-        frames
-            .iter_mut()
-            .find(|frame| frame.id == frame_id)
-            .ok_or_else(|| Error::FrameNotFound(frame_id.to_string()))?
-            .update(value)?;
+        let index = frames
+            .iter()
+            .position(|frame| frame.id == frame_id)
+            .ok_or_else(|| Error::FrameNotFound(frame_id.to_string()))?;
+        frames[index].update(value)?;
         check_frame_tree(&frames)?;
+        self.record_frame(patch_id, &frames[index]);
         patch.spec_mut().frames = frames;
         drop(patch);
 
@@ -904,15 +912,22 @@ impl ModularAgent {
         for module in &mut spec.modules {
             if module.frame.as_deref() == Some(frame_id) {
                 module.frame = parent.clone();
+                self.record_module_frame(&module.id, parent.as_deref());
                 moved.push(module.id.clone());
             }
         }
         drop(patch);
+        self.release_frame(patch_id, frame_id).await;
 
+        let emptied = !moved.is_empty();
         for module_id in moved {
             self.emit_module_spec_updated(module_id);
         }
-        self.emit_patch_structure_changed(patch_id.to_string());
+        if emptied {
+            self.emit_patch_graph_changed(patch_id.to_string());
+        } else {
+            self.emit_patch_structure_changed(patch_id.to_string());
+        }
         Ok(())
     }
 
@@ -948,11 +963,12 @@ impl ModularAgent {
             &module.def_name,
             |def_name| self.is_shared_type(def_name),
         )?;
+        self.record_module_frame(module_id, frame.as_deref());
         module.frame = frame;
         drop(patch);
 
         self.emit_module_spec_updated(module_id.to_string());
-        self.emit_patch_structure_changed(patch_id.to_string());
+        self.emit_patch_graph_changed(patch_id.to_string());
         Ok(())
     }
 
@@ -1258,8 +1274,8 @@ impl ModularAgent {
     }
 
     /// Builds a module of `patch_id` from `spec` and registers it: as a
-    /// module of the patch's primary instance, or as a copy made for
-    /// `instance`.
+    /// module of the patch's spec, or as a copy made for the instance
+    /// `instance` selects.
     ///
     /// The module is built without the frame of `spec`, which the returned
     /// spec has again. Which frame a module is in is kept in the patch's
@@ -1269,7 +1285,7 @@ impl ModularAgent {
         &self,
         patch_id: String,
         mut spec: ModuleSpec,
-        instance: Option<&InstanceId>,
+        instance: Option<&InstanceKey>,
     ) -> Result<ModuleSpec> {
         let mut modules = self.modules.lock();
         if modules.contains_key(&spec.id) {
@@ -1280,11 +1296,11 @@ impl ModularAgent {
         // base(): the module keeps this handle for its lifetime, so runtime
         // events it emits later must not inherit the creator's origin tag.
         let mut module = module_new(self.base(), spec_id.clone(), spec)?;
-        if let Some(instance) = instance {
-            module.set_instance(instance.clone());
+        if let Some(key) = instance {
+            module.set_instance(key.frame_id().to_string(), key.id().clone());
         }
         let mut constructed = module.spec().clone();
-        self.record_module(&patch_id, &constructed, instance);
+        self.record_module(&patch_id, &constructed, frame.as_deref(), instance);
         constructed.frame = frame;
         module.set_patch_id(patch_id);
         modules.insert(spec_id, Arc::new(AsyncMutex::new(module)));
@@ -1371,7 +1387,6 @@ impl ModularAgent {
             target_handle: connection.target_handle,
             edge,
         });
-        self.note_structure_changed();
         Ok(())
     }
 
@@ -1406,7 +1421,7 @@ impl ModularAgent {
     /// A queue into a shared module is fed by the copies instances have of
     /// the connection too, and stays until the last of them is removed: an
     /// instance keeps the connections it was made with.
-    fn detach_edge(&self, target: &ConnectionTarget) {
+    pub(crate) fn detach_edge(&self, target: &ConnectionTarget) {
         let Some(edge) = &target.edge else {
             return;
         };
@@ -1673,7 +1688,6 @@ impl ModularAgent {
                     connections.swap_remove(&connection.source);
                 }
             }
-            self.note_structure_changed();
         }
         for target in &removed {
             self.detach_edge(target);
@@ -2331,6 +2345,11 @@ impl ModularAgent {
     /// `port`. The call returns once all of them have taken it: a full
     /// connection whose policy is to wait holds the caller until its
     /// consumer makes room.
+    ///
+    /// Fails with [`Error::FrameKeyMissing`] when a connection leads into a
+    /// frame that reads a key, the value has none and its flow is in no
+    /// instance of the frame. The other connections have delivered the
+    /// value by then.
     pub async fn send_module_out(
         &self,
         module_id: String,
@@ -2338,15 +2357,14 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
-        message::module_out(self, &module_id, ctx, &port, value).await;
-        Ok(())
+        message::module_out(self, &module_id, ctx, &port, value).await
     }
 
     /// Send output from a module without waiting.
     ///
     /// Best effort: a full connection whose policy is to wait does not get
     /// the value. Prefer [`send_module_out`](Self::send_module_out) wherever
-    /// the caller can await.
+    /// the caller can await. Fails as that does.
     pub fn try_send_module_out(
         &self,
         module_id: String,
@@ -2354,8 +2372,7 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
-        message::try_module_out(self, &module_id, ctx, &port, value);
-        Ok(())
+        message::try_module_out(self, &module_id, ctx, &port, value)
     }
 
     /// Subscribe to all `ModularAgent` events.

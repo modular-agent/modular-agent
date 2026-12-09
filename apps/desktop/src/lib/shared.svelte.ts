@@ -81,8 +81,7 @@ class SharedPatchEvents {
   structureChanged = $state<Record<string, number>>({});
 
   // patchId → latest seq of a structure change from any origin, our own edits
-  // included: the sides of a patch's modules follow from its connections,
-  // whoever changed them.
+  // included: it makes the patch's instances stale, whoever made it.
   structureRevision = $state<Record<string, number>>({});
 
   // patchId → latest seq of an instance of the patch being made or released

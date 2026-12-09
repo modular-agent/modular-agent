@@ -11,7 +11,6 @@ const COMMANDS: &[&str] = &[
     "update_patch_spec",
     "get_patch_info",
     "get_patch_infos",
-    "get_patch_sides",
     "get_patch_instances",
     "get_instance_spec",
     "get_module_definition",

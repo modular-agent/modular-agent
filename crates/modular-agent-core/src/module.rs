@@ -125,26 +125,31 @@ pub trait Module: Send + Sync + 'static {
     /// Sets the patch ID.
     fn set_patch_id(&mut self, patch_id: String);
 
-    /// Returns the instance of the patch this module is a copy for. `None`
-    /// for a module of the primary instance and for a shared module.
+    /// Returns the instance this module is a copy for. `None` for a module
+    /// of the patch's spec, whether it is in a frame or not.
     fn instance(&self) -> Option<&InstanceId>;
 
-    /// Sets the instance this module is a copy for.
-    fn set_instance(&mut self, instance: InstanceId);
+    /// Returns the frame whose instance this module is a copy for. `None`
+    /// where [`instance`](Self::instance) is.
+    fn instance_frame(&self) -> Option<&str>;
 
-    /// Returns `ctx` carrying the key `value` of this module's patch.
+    /// Sets the instance of the frame `frame_id` this module is a copy for.
+    fn set_instance(&mut self, frame_id: String, instance: InstanceId);
+
+    /// Returns `ctx` carrying the key `value` of the frame `frame_id` of
+    /// this module's patch.
     ///
-    /// Where a connection leads from a shared module to a per-instance one,
-    /// a value sent with the returned context goes to the instance `value`
-    /// names, which is made if the patch does not have it yet: every flow
-    /// keyed with the same value runs in the same copy of the patch's
-    /// per-instance modules. The key replaces the one `ctx` had.
+    /// Where a connection leads into that frame, a value sent with the
+    /// returned context goes to the instance `value` names, which is made
+    /// if the frame does not have it yet: every flow keyed with the same
+    /// value runs in the same copy of the frame's modules. The key replaces
+    /// the one `ctx` had, and gives way to one the value itself has at the
+    /// frame's `key` path.
     ///
-    /// Call it from a shared module, and send the value from an output its
-    /// definition puts on the instance side (`instance_outputs`): the key
-    /// is not read on a connection between two per-instance modules.
-    fn keyed(&self, ctx: &ModuleContext, value: String) -> ModuleContext {
-        ctx.with_key(InstanceKey::persistent(self.patch_id(), value))
+    /// [`ModularAgent::target_frame`] tells which frame the connections
+    /// from one of the module's ports lead into.
+    fn keyed(&self, ctx: &ModuleContext, frame_id: &str, value: String) -> ModuleContext {
+        ctx.with_key(InstanceKey::persistent(self.patch_id(), frame_id, value))
     }
 
     /// Starts the module.
@@ -201,8 +206,11 @@ pub struct ModuleData {
     /// Empty string when the module does not belong to any patch.
     pub patch_id: String,
 
-    /// The instance of the patch the module is a copy for, if it is one.
+    /// The instance the module is a copy for, if it is one.
     pub instance: Option<InstanceId>,
+
+    /// The frame that instance is one of.
+    pub instance_frame: Option<String>,
 
     /// The current lifecycle status of the module.
     pub status: ModuleStatus,
@@ -225,6 +233,7 @@ impl ModuleData {
             spec,
             patch_id: String::new(),
             instance: None,
+            instance_frame: None,
             status: ModuleStatus::Init,
         }
     }
@@ -500,7 +509,12 @@ impl<T: AsModule> Module for T {
         self.data().instance.as_ref()
     }
 
-    fn set_instance(&mut self, instance: InstanceId) {
+    fn instance_frame(&self) -> Option<&str> {
+        self.data().instance_frame.as_deref()
+    }
+
+    fn set_instance(&mut self, frame_id: String, instance: InstanceId) {
+        self.mut_data().instance_frame = Some(frame_id);
         self.mut_data().instance = Some(instance);
     }
 

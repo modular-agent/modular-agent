@@ -91,7 +91,7 @@ An **`ModuleDefinition`** is the blueprint the `#[modular_agent]` macro generate
 
 A module has two ids. In a patch file, `id` is the **node id**: it stays the same across saves and loads, and connections refer to it. A module added to a loaded patch gets a random 16-digit hex node id; ids written by hand are kept as they are. In a loaded patch, `id` is the **runtime id**, unique in the process and assigned anew on every load, and the node id is carried in `node_id`. `PatchSpec::to_json` writes the file form.
 
-A patch can run as several instances, each a copy of the modules between an Enter Instance and an Exit Instance; the modules outside them exist once and serve every instance. Which side a node is on follows from its connections: a definition with `shared` (and, for the boundary modules, `instance_inputs` / `instance_outputs`) fixes the side of its ports, and every other node takes the side of what it is connected to. A connection that bypasses Enter Instance or Exit Instance stays in the patch and delivers nothing. A Custom Tool is both boundaries at once: what is connected between its `tool_in` and `tool_out` runs, by default, in an instance made for each call.
+A patch can have frames, and a frame can run as several instances, each a copy of the modules in it; the modules in no frame exist once and serve every instance. A value that enters a frame on a connection from outside it goes to the instance named by what the value has at the frame's `key` path, which is made when the first such value arrives; a flow that already runs in an instance of the frame stays in it; and a frame without a `key` passes the value to the modules as the patch has them. A value that lacks the key a frame asks for is not delivered on that connection, and the module that sent it gets an error. Connections that leave a frame deliver as anywhere else. A definition with `shared` cannot be put into a frame. A Custom Tool stands outside the frames: when the modules connected between its `tool_in` and `tool_out` are in a frame, they run, by default, in an instance made for each call.
 
 When a patch written against older definitions is opened, `reconcile_spec()` migrates each spec: missing config keys are filled with the current defaults, keys that no longer exist in the definition are renamed with a `_` prefix (a module can still read them once in `new()` for lazy migration before they are stripped), and ports and config specs are overwritten from the current definition.
 
@@ -337,18 +337,18 @@ Then ask, for example:
 
 > Create a flow that listens to a Slack channel, sends each message to a Chat module, and posts the reply back to the channel.
 
-The server exposes 24 tools:
+The server exposes 23 tools:
 
 - **Definitions** — `list_module_definitions`, `get_module_definition`
 - **Patch CRUD** — `list_patches`, `create_patch`, `get_patch_spec`, `save_patch`
 - **Module / connection editing** — `add_module`, `update_module_spec`, `set_module_configs`, `remove_module`, `add_connection`, `remove_connection`
 - **Frames** — `add_frame`, `update_frame`, `remove_frame`, `set_module_frame`
-- **Instances and saved values** — `get_patch_sides`, `get_patch_instances`, `clear_saved`
+- **Instances and saved values** — `get_patch_instances`, `clear_saved`
 - **Run & verify** — `start_patch`, `stop_patch`, `write_channel`, `get_module_errors`, `get_external_outputs`
 
 `add_connection` optionally takes a `policy` (`wait`, `drop_new` or `drop_old`: what happens to a value that arrives while the connection's queue is full) and a `capacity` (how many values the queue holds). "Latest only" is `drop_old` with a capacity of 1. To change them on an existing connection, remove it and add it again.
 
-A frame declares which modules are copied for each instance: the ones put in it, with `add_module`'s `frame` or with `set_module_frame`. For now a frame is only stored with the patch, and a running patch does not read it.
+A frame says which modules are copied for each instance: the ones put in it, with `add_module`'s `frame` or with `set_module_frame`. Its `key` is the path at which a value entering the frame names its instance.
 
 A typical session: `list_module_definitions` to discover the catalog, then `create_patch` → `add_module` ×4 (Slack Listener, Slack To Message, Chat, Slack Post) → `add_connection` ×3 → `save_patch`. The flow can then be verified end to end: `start_patch`, feed a test value with `write_channel`, and poll `get_external_outputs` / `get_module_errors`. Both polling tools return `latest_seq` — the seq of the last record returned — which the client passes back as `since_seq` on the next call to receive only new records; `dropped > 0` means the event collector fell behind the broadcast stream and some events were never captured. Separately, the capture buffer keeps only the most recent 200 records per kind, so records not polled in time can age out without affecting `dropped`. Structure changes emit `ModularAgentEvent::PatchStructureChanged` so hosts (e.g. modular-agent-desktop) can refresh their UI live.
 

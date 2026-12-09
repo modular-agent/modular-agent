@@ -11,7 +11,6 @@ import {
   getModuleStatuses,
   getPatchInfo,
   getPatchInstances,
-  getPatchSides,
   getPatchSpec,
   setModuleConfigs,
   startPatch as startPatchAPI,
@@ -20,9 +19,7 @@ import {
   updatePatchSpec,
   type ModuleSpec,
   type ConnectionSpec,
-  type InstanceId,
   type InstanceInfo,
-  type PatchSides,
 } from "tauri-plugin-modular-agent-api";
 
 import { goto } from "$app/navigation";
@@ -64,16 +61,11 @@ import {
 } from "./history.svelte";
 import { InspectorState, EXTENSION_KEYS } from "./inspector-state.svelte";
 import {
-  declaredInstancePorts,
   findInstance,
-  invalidConnKeys,
   keepShown,
-  PORT_RING_GAP,
-  PORT_RING_WIDTH,
-  portKey,
   restoreNodes,
   withoutSelection,
-  type PortKind,
+  type InstanceRef,
 } from "./instances";
 import { edgeKey, reconcileFlow } from "./merge";
 
@@ -192,27 +184,13 @@ export class EditorState {
   selectedCount = $derived(this.nodes.filter((n) => n.selected).length);
   dirty = $derived.by(() => this.history.dirty);
 
-  // Instances. Core works out the sides from the connections and lists the
-  // instances; the editor shows what it reports.
-  sides = $state.raw<PatchSides>({ per_instance: [], invalid_connections: [] });
+  // The instances of the patch's frames, as core lists them.
   instances = $state.raw<InstanceInfo[]>([]);
   // The instance on the canvas; null is the primary one, which is what the
   // patch's spec describes and the only one that can be edited.
-  selectedInstance = $state.raw<InstanceId | null>(null);
+  selectedInstance = $state.raw<InstanceRef | null>(null);
   readonly = $derived(this.selectedInstance !== null);
   shownInstance = $derived(findInstance(this.instances, this.selectedInstance));
-  // Ids of the per-instance modules among the nodes on the canvas: the
-  // copies when an instance is shown.
-  perInstanceIds = $derived(
-    new Set(
-      this.shownInstance ? Object.values(this.shownInstance.modules) : this.sides.per_instance,
-    ),
-  );
-  // An instance has no copy of an invalid connection.
-  invalidConnKeys = $derived(this.readonly ? new Set<string>() : invalidConnKeys(this.sides));
-  private declaredInstancePorts = $derived(
-    declaredInstancePorts(this.nodes, getModuleDefinitions()),
-  );
 
   // The primary instance's nodes and edges while another one is on the canvas
   private primaryFlow: { nodes: PatchNode[]; edges: PatchEdge[] } | null = null;
@@ -273,8 +251,8 @@ export class EditorState {
       };
     });
 
-    // The sides follow the connections and an instance is stale once the
-    // structure changed, so both are fetched again on either event.
+    // An instance is stale once the structure changed, so the instances are
+    // fetched again on either event.
     $effect(() => {
       void sharedPatchEvents.structureRevision[this.patch_id];
       void sharedPatchEvents.instancesChanged[this.patch_id];
@@ -510,40 +488,21 @@ export class EditorState {
   // --- Instances ---
 
   /**
-   * Whether a port is on the instance side: any port of a per-instance module,
-   * and the ports a shared one declares there.
-   */
-  isInstancePort(nodeId: string, kind: PortKind, port: string | null | undefined): boolean {
-    if (this.perInstanceIds.has(nodeId)) return true;
-    return port != null && this.declaredInstancePorts.has(portKey(nodeId, kind, port));
-  }
-
-  /**
-   * How far the ring of an instance-side port reaches past its handle, where
-   * a connection to it ends; 0 for a handle without one. A `config:` handle
-   * has none, whatever its side.
-   */
-  portRingOutset(nodeId: string, kind: PortKind, port: string | null | undefined): number {
-    if (port?.startsWith("config:")) return 0;
-    return this.isInstancePort(nodeId, kind, port) ? PORT_RING_GAP + PORT_RING_WIDTH : 0;
-  }
-
-  /**
    * Puts an instance on the canvas, or the primary one for null. Any other
    * than the primary one is shown read-only: an edit changes the patch, which
    * is what the primary instance runs.
    */
-  async selectInstance(id: InstanceId | null) {
+  async selectInstance(ref: InstanceRef | null) {
     const gen = ++this.viewGen;
-    if (id === null) {
+    if (ref === null) {
       this.showPrimary();
       return;
     }
-    await withErrorToast(() => this.showInstance(id, gen), "Failed to show instance");
+    await withErrorToast(() => this.showInstance(ref, gen), "Failed to show instance");
   }
 
-  private async showInstance(id: InstanceId, gen: number) {
-    const spec = await getInstanceSpec(this.patch_id, id);
+  private async showInstance(ref: InstanceRef, gen: number) {
+    const spec = await getInstanceSpec(this.patch_id, ref.frame, ref.id);
     if (gen !== this.viewGen || !this.isTabOpen()) return;
 
     const target = patchToFlow({ id: this.patch_id, name: this.name, running: this.running }, spec);
@@ -553,11 +512,11 @@ export class EditorState {
       this.edges = withoutSelection(this.edges);
     }
     // A node already on the canvas stays as it is, with what it displays: a
-    // shared module is the same module in every instance, and nothing edits
-    // a copy.
+    // module outside the frame is the same module in every instance, and
+    // nothing edits a copy.
     this.nodes = keepShown(this.nodes, target.nodes, (node) => node.id);
     this.edges = keepShown(this.edges, target.edges, edgeKey);
-    this.selectedInstance = id;
+    this.selectedInstance = { frame: ref.frame, id: ref.id };
   }
 
   private showPrimary() {
@@ -572,8 +531,8 @@ export class EditorState {
   }
 
   /**
-   * Fetches the sides and the instances again. Requests arriving while one
-   * is under way are folded into a single further round.
+   * Fetches the instances again. Requests arriving while one is under way
+   * are folded into a single further round.
    */
   private async refreshInstances() {
     if (this.instancesRefreshing) {
@@ -593,11 +552,7 @@ export class EditorState {
 
   private async fetchInstances() {
     if (!this.isTabOpen()) return;
-    const [sides, instances] = await Promise.all([
-      getPatchSides(this.patch_id),
-      getPatchInstances(this.patch_id),
-    ]);
-    this.sides = sides;
+    const instances = await getPatchInstances(this.patch_id);
     this.instances = instances;
 
     const selected = this.selectedInstance;
@@ -606,10 +561,10 @@ export class EditorState {
       // Released: stopping the patch releases every instance.
       this.viewGen++;
       this.showPrimary();
-      toast.info(`Instance "${selected.value}" was released`);
+      toast.info(`Instance "${selected.id.value}" was released`);
       return;
     }
-    // The shared modules around the instance's copies follow the patch.
+    // The modules around the instance's copies follow the patch.
     await this.showInstance(selected, this.viewGen);
   }
 

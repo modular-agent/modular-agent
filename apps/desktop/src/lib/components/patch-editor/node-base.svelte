@@ -13,27 +13,13 @@
   const HANDLE_GAP = 25.5;
   const DEFAULT_MAX_NODE_HEIGHT = 500;
   const DEFAULT_MAX_NODE_WIDTH = 500;
-
-  // A per-instance node lies on a larger card. How far the card reaches past
-  // the node, and its radius, as fractions of the snap grid, which sizes the
-  // nodes. The radius is less than the reach: the cards of two nodes that touch
-  // then overlap along straight edges, and their outline has no dent where they
-  // meet.
-  const CARD_OUTSET = 28 / 240;
-  const CARD_RADIUS = 24 / 240;
 </script>
 
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { Snippet } from "svelte";
 
-  import {
-    Handle,
-    NodeResizer,
-    Position,
-    useUpdateNodeInternals,
-    ViewportPortal,
-  } from "@xyflow/svelte";
+  import { Handle, NodeResizer, Position, useUpdateNodeInternals } from "@xyflow/svelte";
   import type { NodeProps, ResizeDragEvent, ResizeParams } from "@xyflow/svelte";
   import { type ModuleDefinition, type ModuleSpec } from "tauri-plugin-modular-agent-api";
 
@@ -48,7 +34,6 @@
 
   import { useEditor } from "./context.svelte";
   import { getNodeStyle } from "./custom-ui/registry";
-  import { PORT_RING_GAP, PORT_RING_WIDTH, type PortKind } from "./instances";
   import PortLight from "./port-light.svelte";
 
   type Props = NodeProps & {
@@ -68,8 +53,6 @@
     selected,
     width,
     height,
-    positionAbsoluteX,
-    positionAbsoluteY,
     portColors,
     halted = false,
     title,
@@ -87,17 +70,10 @@
 
   const editor = useEditor();
 
-  function handleStyle(kind: PortKind, portName: string): string {
+  function handleStyle(portName: string): string {
     const color = resolveHandleColor(portName) ?? "currentColor";
-    let style = `${DEFAULT_HANDLE_STYLE} background-color: transparent; border: ${PORT_RING_WIDTH}px solid ${color};`;
-    if (editor.isInstancePort(id, kind, portName)) {
-      style += `outline: ${PORT_RING_WIDTH}px solid ${color}; outline-offset: ${PORT_RING_GAP}px;`;
-    }
-    return style;
+    return `${DEFAULT_HANDLE_STYLE} background-color: transparent; border: 2px solid ${color};`;
   }
-
-  const perInstance = $derived(editor.perInstanceIds.has(id));
-  const cardOutset = $derived(editor.snapGridSize * CARD_OUTSET);
 
   const inputs = $derived(data.inputs ?? []);
   const outputs = $derived(data.outputs ?? []);
@@ -227,19 +203,6 @@
   {onResize}
   {onResizeEnd}
 />
-{#if perInstance}
-  <!-- Under the nodes, not in this one: a selected node is raised over its neighbours. -->
-  <ViewportPortal target="back">
-    <div
-      class="absolute pointer-events-none bg-module-background"
-      style:left="{positionAbsoluteX - cardOutset}px"
-      style:top="{positionAbsoluteY - cardOutset}px"
-      style:width="{clientWidth + 2 * cardOutset}px"
-      style:height="{clientHeight + 2 * cardOutset}px"
-      style:border-radius="{editor.snapGridSize * CARD_RADIUS}px"
-    ></div>
-  </ViewportPortal>
-{/if}
 <div
   bind:clientWidth
   bind:clientHeight
@@ -317,10 +280,7 @@
     id={input}
     type="target"
     position={Position.Left}
-    style="top: {idx * HANDLE_GAP + handleOffset}px; left: {HANDLE_INSET}px; {handleStyle(
-      'input',
-      input,
-    )}"
+    style="top: {idx * HANDLE_GAP + handleOffset}px; left: {HANDLE_INSET}px; {handleStyle(input)}"
   >
     <PortLight seq={moduleEvent?.portIn[input]} />
   </Handle>
@@ -330,10 +290,7 @@
     id={output}
     type="source"
     position={Position.Right}
-    style="top: {idx * HANDLE_GAP + handleOffset}px; right: {HANDLE_INSET}px; {handleStyle(
-      'output',
-      output,
-    )}"
+    style="top: {idx * HANDLE_GAP + handleOffset}px; right: {HANDLE_INSET}px; {handleStyle(output)}"
   >
     <PortLight seq={moduleEvent?.portOut[output]} />
   </Handle>
@@ -343,22 +300,13 @@
     id="err"
     type="source"
     position={Position.Right}
-    style="top: {(ht ?? height ?? 100) - 20}px; right: {HANDLE_INSET}px; {handleStyle(
-      'output',
-      'err',
-    )}"
+    style="top: {(ht ?? height ?? 100) - 20}px; right: {HANDLE_INSET}px; {handleStyle('err')}"
   >
     <PortLight seq={moduleEvent?.portOut.err} />
   </Handle>
 {/if}
 
 <style>
-  /* The cards are translucent as a layer, not one by one: where two of them
-     overlap they then show as one area, not a darker band. */
-  :global(.svelte-flow__viewport-back) {
-    opacity: 0.6;
-  }
-
   .custom-bg {
     --md-code-bg: color-mix(in srgb, currentColor 12%, transparent);
     --md-border: color-mix(in srgb, currentColor 35%, transparent);

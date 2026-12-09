@@ -91,7 +91,7 @@ async fn main() -> Result<(), Error> {
 
 モジュールには id が 2 つあります。パッチファイルの `id` は**ノード id** です: 保存と読み込みをまたいで変わらず、connections はこれを参照します。読み込んだパッチに追加したモジュールには、ランダムな 16 桁の hex のノード id が付きます。手で書いた id はそのまま使われます。読み込んだパッチの `id` は**実行時 id** です: プロセス内で一意で、読み込みのたびに振り直され、ノード id は `node_id` に入ります。`PatchSpec::to_json` はファイルの形で書き出します。
 
-パッチは複数のインスタンスで動かせます。インスタンスは Enter Instance と Exit Instance の間にあるモジュールの複製で、その外側のモジュールは 1 つだけ存在し、すべてのインスタンスから使われます。ノードがどちらの側にあるかは配線から決まります: 定義に `shared` があればポートの側が固定され（境界になるモジュールは `instance_inputs` / `instance_outputs` でインスタンス側のポートを指定します）、それ以外のノードはつながっている相手の側になります。Enter Instance と Exit Instance を通らずに両側を結ぶ配線は、パッチに残りますが値を届けません。Custom Tool は入口と出口を兼ねます。`tool_in` と `tool_out` の間につないだモジュールは、既定では呼び出しごとに作られるインスタンスで動きます。
+パッチには枠を置けます。枠は複数のインスタンスで動かせます。インスタンスは枠の中のモジュールの複製で、どの枠にも入っていないモジュールは 1 つだけ存在し、すべてのインスタンスから使われます。枠の外から配線を通って枠に入る値は、枠の `key` のパスにある値が指すインスタンスへ届きます。そのインスタンスは、最初の値が届いたときに作られます。すでにその枠のインスタンスで動いているフローは、そのインスタンスに留まります。`key` のない枠では、値はパッチにあるモジュールへそのまま届きます。枠が `key` を求めているのに値がそれを持たないとき、その配線は値を届けず、送ったモジュールがエラーを受け取ります。枠から出る配線は、ほかの配線と同じように値を届けます。定義に `shared` があるモジュールは枠に入れられません。Custom Tool は枠の外に置きます。`tool_in` と `tool_out` の間につないだモジュールが枠の中にあれば、既定では呼び出しごとに作られるインスタンスで動きます。
 
 古い定義に対して書かれたパッチを開くと、`reconcile_spec()` が各 spec を移行します: 欠けている config キーは現在のデフォルト値で埋められ、定義に存在しなくなったキーは `_` 接頭辞にリネームされ（モジュールは `new()` の中で一度だけ読み取れるため lazy migration が可能。その後は取り除かれる）、ポートと config spec は現在の定義で上書きされます。
 
@@ -336,18 +336,18 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 
 > Slack チャンネルを listen して、メッセージを Chat モジュールに送り、返答をチャンネルに投稿するフローを作って
 
-サーバーは 24 のツールを公開します:
+サーバーは 23 のツールを公開します:
 
 - **定義参照** — `list_module_definitions`、`get_module_definition`
 - **パッチ CRUD** — `list_patches`、`create_patch`、`get_patch_spec`、`save_patch`
 - **モジュール / 接続編集** — `add_module`、`update_module_spec`、`set_module_configs`、`remove_module`、`add_connection`、`remove_connection`
 - **枠** — `add_frame`、`update_frame`、`remove_frame`、`set_module_frame`
-- **インスタンスと保存した値** — `get_patch_sides`、`get_patch_instances`、`clear_saved`
+- **インスタンスと保存した値** — `get_patch_instances`、`clear_saved`
 - **実行・検証** — `start_patch`、`stop_patch`、`write_channel`、`get_module_errors`、`get_external_outputs`
 
 `add_connection` には、`policy`（`wait` / `drop_new` / `drop_old`: 接続のキューが満杯のときに届いた値の扱い）と `capacity`（キューが保持する値の数）を任意で渡せます。「最新だけ」は `drop_old` と容量 1 です。既存の接続で変えるときは、削除して追加し直します。
 
-枠は、インスタンスごとに複製するモジュールを宣言します。`add_module` の `frame` か `set_module_frame` で枠に入れたモジュールが対象です。いまのところ枠はパッチに保存されるだけで、実行中のパッチは枠を読みません。
+枠は、インスタンスごとに複製するモジュールを決めます。`add_module` の `frame` か `set_module_frame` で枠に入れたモジュールが対象です。枠の `key` は、枠に入る値がインスタンスを指すパスです。
 
 典型的なセッション: `list_module_definitions` でカタログを取得し、`create_patch` → `add_module` ×4（Slack Listener / Slack To Message / Chat / Slack Post）→ `add_connection` ×3 → `save_patch`。さらに `start_patch` で実行し、`write_channel` でテスト値を投入して `get_external_outputs` / `get_module_errors` をポーリングすれば、フローをエンドツーエンドで動作確認できます。両ポーリングツールは `latest_seq`（そのレスポンスで返した最後のレコードの seq）を返し、次の呼び出しで `since_seq` として渡すと新しいレコードだけを受け取れます。`dropped > 0` はイベントコレクタが broadcast ストリームに追いつけず、一部のイベントをキャプチャできなかったことを示します。なお、キャプチャバッファ自体は種別ごとに最新 200 レコードのみ保持するため、ポーリングが間に合わなかったレコードは `dropped` に反映されずに押し出されることがあります。構造変更は `ModularAgentEvent::PatchStructureChanged` を emit するため、ホスト（modular-agent-desktop など）は UI をライブ更新できます。
 
