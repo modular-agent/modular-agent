@@ -1,9 +1,17 @@
 import type { InstanceInfo } from "tauri-plugin-modular-agent-api";
 import { describe, expect, it } from "vitest";
 
-import type { PatchNode } from "$lib/types";
+import { frameSpecToNode } from "$lib/frames";
+import type { PatchEdge, PatchNode } from "$lib/types";
 
-import { findInstance, instanceKey, keepShown, restoreNodes, withoutSelection } from "./instances";
+import {
+  composeFlow,
+  findInstance,
+  instanceKey,
+  keepShown,
+  restoreNodes,
+  withoutSelection,
+} from "./instances";
 
 function node(id: string, configs: Record<string, any> = {}, selected = false): PatchNode {
   return {
@@ -80,5 +88,78 @@ describe("restoreNodes", () => {
     expect(result[0].data.configs).toEqual({ text: "new" });
     expect(result[0].selected).toBe(true);
     expect(result[1]).toBe(saved[1]);
+  });
+});
+
+describe("composeFlow", () => {
+  function member(id: string, nodeId: string, frame: string): PatchNode {
+    return {
+      id,
+      position: { x: 0, y: 0 },
+      parentId: `frame:${frame}`,
+      data: { id, node_id: nodeId, def_name: "test_module", frame },
+    };
+  }
+
+  function edge(source: string, target: string): PatchEdge {
+    return { id: `${source}-${target}`, source, sourceHandle: "out", target, targetHandle: "in" };
+  }
+
+  function ends(edges: PatchEdge[]): string[] {
+    return edges.map((e) => `${e.source}>${e.target}`).sort();
+  }
+
+  const frames = [frameSpecToNode({ id: "f1" }), frameSpecToNode({ id: "f2" })];
+  const outside = node("1");
+  const a = member("2", "na", "f1");
+  const b = member("3", "nb", "f2");
+  const patch = {
+    nodes: [...frames, outside, a, b],
+    edges: [edge("1", "2"), edge("2", "3")],
+  };
+
+  // What core lists for an instance of f1: its copy, and the modules the
+  // patch has outside f1 under their own ids.
+  const copyA = member("10", "na", "f1");
+  const ofF1 = {
+    frame: "f1",
+    nodes: [...frames, outside, copyA, b],
+    edges: [edge("1", "10"), edge("10", "3")],
+  };
+  const copyB = member("20", "nb", "f2");
+  const ofF2 = {
+    frame: "f2",
+    nodes: [...frames, outside, a, copyB],
+    edges: [edge("1", "2"), edge("2", "20")],
+  };
+
+  it("is the patch when no frame shows an instance", () => {
+    const flow = composeFlow(patch, []);
+    expect(flow.nodes).toEqual(patch.nodes);
+    expect(ends(flow.edges)).toEqual(["1>2", "2>3"]);
+  });
+
+  it("puts the copies of one frame in place of its modules and leaves the rest", () => {
+    const flow = composeFlow(patch, [ofF1]);
+    expect(flow.nodes.map((n) => n.id)).toEqual(["frame:f1", "frame:f2", "1", "3", "10"]);
+    expect(flow.nodes[2]).toBe(outside);
+    expect(flow.nodes[3]).toBe(b);
+    expect(ends(flow.edges)).toEqual(["10>3", "1>10"]);
+  });
+
+  it("joins the copies of two frames that both show an instance", () => {
+    const flow = composeFlow(patch, [ofF1, ofF2]);
+    expect(flow.nodes.map((n) => n.id)).toEqual(["frame:f1", "frame:f2", "1", "10", "20"]);
+    expect(ends(flow.edges)).toEqual(["10>20", "1>10"]);
+  });
+
+  it("keeps the frames ahead of the modules", () => {
+    const flow = composeFlow(patch, [ofF2]);
+    expect(flow.nodes.slice(0, 2)).toEqual(frames);
+  });
+
+  it("drops a copy's connection to a module the canvas does not have", () => {
+    const stale = { ...ofF1, edges: [edge("1", "10"), edge("10", "99")] };
+    expect(ends(composeFlow(patch, [stale]).edges)).toEqual(["1>10"]);
   });
 });

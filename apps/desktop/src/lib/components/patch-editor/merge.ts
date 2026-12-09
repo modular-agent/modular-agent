@@ -1,4 +1,5 @@
-import type { PatchEdge, PatchFlow, PatchNode } from "$lib/types";
+import { framesFirst } from "$lib/frames";
+import type { CanvasNode, PatchEdge, PatchFlow } from "$lib/types";
 
 const KEY_SEP = "\u0000";
 
@@ -15,9 +16,12 @@ export function connKey(
 }
 
 export type ReconcileResult = {
-  nodes: PatchNode[];
+  nodes: CanvasNode[];
   edges: PatchEdge[];
-  /** Module ids present in the current flow but absent from the target. */
+  /**
+   * Ids of the nodes present in the current flow but absent from the target:
+   * module ids, and the node ids of frames.
+   */
   removedModuleIds: Set<string>;
   /** connKey()s of edges present in the current flow but absent from the target. */
   removedConnKeys: Set<string>;
@@ -44,18 +48,20 @@ function dataWithoutGeometry(data: Record<string, unknown>): Record<string, unkn
  * Merge a freshly loaded target flow (from patchToFlow) into the current
  * canvas nodes/edges, preserving object identity wherever nothing changed.
  *
- * Nodes are keyed by module id: surviving nodes keep their current array order
- * (SvelteFlow stacking order) and additions are appended. A surviving node is
- * returned as the identical object when its geometry (position/width/height)
- * and data are unchanged; otherwise it is shallow-copied with the target's
- * geometry and data, preserving local-only state such as `selected`.
+ * Nodes are keyed by id (a module's, or a frame's node id): surviving nodes
+ * keep their current array order (SvelteFlow stacking order) and additions
+ * are appended, except that frames stay ahead of the modules. A surviving
+ * node is returned as the identical object when its geometry
+ * (position/width/height), its parent and its data are unchanged; otherwise
+ * it is shallow-copied with the target's, preserving local-only state such
+ * as `selected`.
  *
  * Edges are keyed by their connection tuple: surviving edges keep the existing
  * object (id, selected) and only take the target's `style`; additions are
  * appended as-is. The viewport is not touched.
  */
 export function reconcileFlow(
-  curNodes: PatchNode[],
+  curNodes: CanvasNode[],
   curEdges: PatchEdge[],
   target: PatchFlow,
 ): ReconcileResult {
@@ -65,7 +71,7 @@ export function reconcileFlow(
   const targetNodes = new Map(target.nodes.map((n) => [n.id, n]));
   const curNodeIds = new Set(curNodes.map((n) => n.id));
   const removedModuleIds = new Set<string>();
-  const nodes: PatchNode[] = [];
+  let nodes: CanvasNode[] = [];
 
   for (const cur of curNodes) {
     const tgt = targetNodes.get(cur.id);
@@ -77,6 +83,7 @@ export function reconcileFlow(
     const sameGeometry =
       cur.position.x === tgt.position.x &&
       cur.position.y === tgt.position.y &&
+      cur.parentId === tgt.parentId &&
       cur.width === tgt.width &&
       cur.height === tgt.height;
     if (
@@ -89,10 +96,11 @@ export function reconcileFlow(
       nodes.push({
         ...cur,
         position: tgt.position,
+        parentId: tgt.parentId,
         width: tgt.width,
         height: tgt.height,
         data: tgt.data,
-      });
+      } as CanvasNode);
       changed = true;
     }
   }
@@ -102,6 +110,7 @@ export function reconcileFlow(
       changed = true;
     }
   }
+  nodes = framesFirst(nodes);
 
   // Edges
   const targetEdges = new Map(target.edges.map((e) => [edgeKey(e), e]));

@@ -1,5 +1,11 @@
 import type { Edge, Node } from "@xyflow/svelte";
-import type { ModuleSpec, ModuleStatus, PatchInfo, Viewport } from "tauri-plugin-modular-agent-api";
+import type {
+  FrameSpec,
+  ModuleSpec,
+  ModuleStatus,
+  PatchInfo,
+  Viewport,
+} from "tauri-plugin-modular-agent-api";
 
 // Messages
 
@@ -78,7 +84,7 @@ export type PatchRenamedMessage = {
 export type PatchFlow = {
   id: string;
   name: string;
-  nodes: PatchNode[];
+  nodes: CanvasNode[];
   edges: PatchEdge[];
   running: boolean;
   viewport: Viewport | null;
@@ -94,6 +100,13 @@ export type PatchNode = Node & {
   data: ModuleSpec;
   extensions?: Record<string, any>;
 };
+
+// A frame is a node too: the modules in it are its children (`parentId`), so
+// their `position` is relative to the frame's. The spec keeps patch
+// coordinates for both; lib/frames.ts converts.
+export type FrameNode = Node<FrameSpec, "frame">;
+
+export type CanvasNode = PatchNode | FrameNode;
 
 export type PatchEdge = Edge;
 

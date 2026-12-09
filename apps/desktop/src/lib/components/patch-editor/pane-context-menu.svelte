@@ -22,6 +22,8 @@
     onredo,
     onpaste,
     onaddmodule,
+    onaddframe,
+    ondeleteframe,
     ontogglesnap,
   }: {
     open: boolean;
@@ -43,6 +45,9 @@
     onredo?: () => void;
     onpaste?: () => void;
     onaddmodule?: () => void;
+    onaddframe?: () => void;
+    // Set when the menu was opened on a frame.
+    ondeleteframe?: () => void;
     ontogglesnap?: () => void;
   } = $props();
 
@@ -84,6 +89,10 @@
       Add module
       <ContextMenu.Shortcut>{hk("editor.add_module")}</ContextMenu.Shortcut>
     </ContextMenu.Item>
+    <ContextMenu.Item inset onclick={() => handle(onaddframe)}>Add frame</ContextMenu.Item>
+    {#if ondeleteframe}
+      <ContextMenu.Item inset onclick={() => handle(ondeleteframe)}>Delete frame</ContextMenu.Item>
+    {/if}
     <ContextMenu.Separator />
     <ContextMenu.Item inset disabled={!canUndo} onclick={() => handle(onundo)}>
       Undo

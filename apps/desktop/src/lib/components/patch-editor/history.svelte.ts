@@ -1,19 +1,32 @@
 import { toast } from "svelte-sonner";
 import {
+  addFrame,
   addModule,
   addModulesAndConnections,
   addConnection,
   getModuleSpec,
   newModuleSpec,
+  removeFrame,
   removeModule,
   removeConnection,
   setModuleConfigs,
   startModule,
   stopModule,
   updateModuleSpec,
+  type FrameSpec,
   type ModuleSpec,
 } from "tauri-plugin-modular-agent-api";
 
+import {
+  canvasPosition,
+  frameNodeId,
+  frameNodeToSpec,
+  frameSpecToNode,
+  isFrameNode,
+  withoutFrame,
+  type Point,
+  type Rect,
+} from "$lib/frames";
 import {
   moduleSpecToNode,
   connectionSpecToEdge,
@@ -22,7 +35,7 @@ import {
   getEdgeColor,
   resolveColorCss,
 } from "$lib/module";
-import type { PatchNode, PatchEdge } from "$lib/types";
+import type { CanvasNode, PatchNode, PatchEdge } from "$lib/types";
 
 import type { EditorState } from "./context.svelte";
 import { connKey } from "./merge";
@@ -38,18 +51,21 @@ export interface Command {
   /**
    * React to modules/connections removed by an external edit. May trim internal
    * deltas in place. Return false to discard the command from the history.
+   * A removed frame is in `removedModuleIds` under its node id.
    */
   pruneExternalRemovals?(removedModuleIds: Set<string>, removedConnKeys: Set<string>): boolean;
 }
 
 // --- Helper ---
 
-export function nodeToModuleSpec(node: PatchNode): ModuleSpec {
+/** The spec of a module node; `nodes` are the ones on the canvas with it. */
+export function nodeToModuleSpec(node: PatchNode, nodes: CanvasNode[]): ModuleSpec {
+  const { x, y } = canvasPosition(node, nodes);
   return {
     ...node.data,
     id: node.id,
-    x: node.position.x,
-    y: node.position.y,
+    x,
+    y,
     width: node.width ?? node.measured?.width,
     height: node.height ?? node.measured?.height,
   };
@@ -276,12 +292,18 @@ export class AddModuleCommand implements Command {
       spec.width = spec.width || size.width;
       spec.height = spec.height || size.height;
     }
+    // A node placed on a frame is in it, as one dropped there is.
+    const frame = editor.frameFor(this.moduleName, {
+      x: spec.x + spec.width / 2,
+      y: spec.y + spec.height / 2,
+    });
+    if (frame) spec.frame = frame;
     const id = await addModule(this.patchId, spec);
     spec.id = id;
     // Re-fetch the constructed spec: the module's new() may have added dynamic
     // configs/ports (e.g. ZipToObject k1..kn) that the local spec lacks.
     const actual = await getModuleSpec(id).catch(() => null);
-    this.node = moduleSpecToNode(actual ?? spec);
+    this.node = moduleSpecToNode(actual ?? spec, editor.nodes);
     editor.nodes = [...editor.nodes, this.node];
     if (editor.running && !this.node.data.disabled) {
       await startModule(this.node.id).catch((e) => {
@@ -324,44 +346,70 @@ export class AddModuleCommand implements Command {
 
 // ── DeleteCommand ──
 
+type DeletedFrame = {
+  spec: FrameSpec;
+  // The modules that were in the frame and stay in the patch.
+  members: string[];
+};
+
 export class DeleteCommand implements Command {
   label: string;
-  private deletedNodes: PatchNode[];
-  private deletedEdges: PatchEdge[];
+  private modules: ModuleSpec[];
+  private edges: PatchEdge[];
+  private frames: DeletedFrame[];
 
+  /** `nodes` are the ones on the canvas, `deleted` those of them to delete. */
   constructor(
     private patchId: string,
-    deletedNodes: PatchNode[],
+    nodes: CanvasNode[],
+    deleted: CanvasNode[],
     deletedEdges: PatchEdge[],
     label?: string,
   ) {
     this.label = label ?? "Delete";
-    // Deep copy to prevent stale references
-    this.deletedNodes = deletedNodes.map((n) => ({
-      ...n,
-      data: { ...n.data },
-      position: { ...n.position },
+    const deletedIds = new Set(deleted.map((n) => n.id));
+    // Specs rather than nodes: a node's position means nothing once the
+    // frame it is relative to is gone.
+    this.modules = deleted
+      .filter((n): n is PatchNode => !isFrameNode(n))
+      .map((n) => nodeToModuleSpec(n, nodes));
+    this.frames = deleted.filter(isFrameNode).map((frame) => ({
+      spec: frameNodeToSpec(frame),
+      members: nodes
+        .filter((n) => n.parentId === frame.id && !deletedIds.has(n.id))
+        .map((n) => n.id),
     }));
-    this.deletedEdges = deletedEdges.map((e) => ({ ...e }));
+    this.edges = deletedEdges.map((e) => ({ ...e }));
   }
 
   async execute(editor: EditorState) {
     // Remove edges first, then nodes
-    for (const e of this.deletedEdges) {
+    for (const e of this.edges) {
       await removeConnection(this.patchId, edgeToConnectionSpec(e)).catch(() => {});
     }
-    for (const n of this.deletedNodes) {
-      await removeModule(this.patchId, n.id).catch(() => {});
+    for (const m of this.modules) {
+      if (m.id) await removeModule(this.patchId, m.id).catch(() => {});
     }
-    const nodeIds = new Set(this.deletedNodes.map((n) => n.id));
-    const edgeIds = new Set(this.deletedEdges.map((e) => e.id));
-    editor.nodes = editor.nodes.filter((n) => !nodeIds.has(n.id));
+    for (const f of this.frames) {
+      await removeFrame(this.patchId, f.spec.id).catch(() => {});
+    }
+    const moduleIds = new Set(this.modules.map((m) => m.id));
+    const edgeIds = new Set(this.edges.map((e) => e.id));
+    let nodes = editor.nodes.filter((n) => !moduleIds.has(n.id));
+    for (const f of this.frames) nodes = withoutFrame(nodes, f.spec.id);
+    editor.nodes = nodes;
     editor.edges = editor.edges.filter((e) => !edgeIds.has(e.id));
   }
 
   async undo(editor: EditorState) {
-    const specs = this.deletedNodes.map(nodeToModuleSpec);
-    const connSpecs = this.deletedEdges.map(edgeToConnectionSpec);
+    // Frames first: the modules deleted with them name them.
+    for (const f of this.frames) {
+      await addFrame(this.patchId, f.spec);
+    }
+    const nodes = [...this.frames.map((f) => frameSpecToNode(f.spec)), ...editor.nodes];
+
+    const specs = this.modules;
+    const connSpecs = this.edges.map(edgeToConnectionSpec);
     const [addedModules, addedConns] = await addModulesAndConnections(
       this.patchId,
       specs,
@@ -384,8 +432,8 @@ export class DeleteCommand implements Command {
     }
 
     // Rebuild nodes/edges from returned specs
-    const newNodes = addedModules.map(moduleSpecToNode);
-    const allNodes = [...editor.nodes, ...newNodes];
+    const newNodes = addedModules.map((m) => moduleSpecToNode(m, nodes));
+    const allNodes = [...nodes, ...newNodes];
     const nodeDataMap = new Map(allNodes.map((n) => [n.id, n.data]));
     const newEdges = addedConns.map((conn) =>
       connectionSpecToEdge(conn, nodeDataMap.get(conn.source)?.port_colors),
@@ -395,12 +443,15 @@ export class DeleteCommand implements Command {
     editor.edges = [...editor.edges, ...newEdges];
 
     // Update internal references for future redo
-    this.deletedNodes = newNodes.map((n) => ({
-      ...n,
-      data: { ...n.data },
-      position: { ...n.position },
-    }));
-    this.deletedEdges = newEdges.map((e) => ({ ...e }));
+    this.modules = addedModules;
+    this.edges = newEdges.map((e) => ({ ...e }));
+
+    // The modules that stayed go back into their frames.
+    for (const f of this.frames) {
+      for (const id of f.members) {
+        await editor.setNodeFrame(id, f.spec.id);
+      }
+    }
 
     // Start modules if patch is running
     if (editor.running) {
@@ -413,12 +464,8 @@ export class DeleteCommand implements Command {
   }
 
   remapId(oldId: string, newId: string) {
-    this.deletedNodes = this.deletedNodes.map((n) =>
-      n.id === oldId
-        ? { ...n, id: newId, data: { ...n.data, id: newId }, position: { ...n.position } }
-        : n,
-    );
-    this.deletedEdges = this.deletedEdges.map((e) => {
+    this.modules = this.modules.map((m) => (m.id === oldId ? { ...m, id: newId } : m));
+    this.edges = this.edges.map((e) => {
       const updated = { ...e };
       let changed = false;
       if (e.source === oldId) {
@@ -431,23 +478,25 @@ export class DeleteCommand implements Command {
       }
       return changed ? updated : e;
     });
+    for (const f of this.frames) {
+      f.members = f.members.map((id) => (id === oldId ? newId : id));
+    }
   }
 
   pruneExternalRemovals(removedModuleIds: Set<string>, removedConnKeys: Set<string>): boolean {
     // Both endpoints of saved edges matter: undo must not re-create an edge
     // pointing at an externally-removed neighbor.
-    if (this.deletedNodes.some((n) => removedModuleIds.has(n.id))) return false;
-    if (
-      this.deletedEdges.some(
-        (e) => removedModuleIds.has(e.source) || removedModuleIds.has(e.target),
-      )
-    )
+    if (this.modules.some((m) => m.id != null && removedModuleIds.has(m.id))) return false;
+    if (this.edges.some((e) => removedModuleIds.has(e.source) || removedModuleIds.has(e.target)))
       return false;
     // Drop saved edges whose connection was removed externally (endpoints
     // surviving), so undo/redo cannot resurrect the deleted connection.
-    this.deletedEdges = this.deletedEdges.filter(
+    this.edges = this.edges.filter(
       (e) => !removedConnKeys.has(connKey(e.source, e.sourceHandle, e.target, e.targetHandle)),
     );
+    for (const f of this.frames) {
+      f.members = f.members.filter((id) => !removedModuleIds.has(id));
+    }
     return true;
   }
 }
@@ -455,8 +504,13 @@ export class DeleteCommand implements Command {
 // ── CutCommand ──
 
 export class CutCommand extends DeleteCommand {
-  constructor(patchId: string, deletedNodes: PatchNode[], deletedEdges: PatchEdge[]) {
-    super(patchId, deletedNodes, deletedEdges, "Cut");
+  constructor(
+    patchId: string,
+    nodes: CanvasNode[],
+    deleted: CanvasNode[],
+    deletedEdges: PatchEdge[],
+  ) {
+    super(patchId, nodes, deleted, deletedEdges, "Cut");
   }
 }
 
@@ -527,8 +581,13 @@ export class AddConnectionCommand implements Command {
 
 export type NodePositionDelta = {
   id: string;
-  oldPosition: { x: number; y: number };
-  newPosition: { x: number; y: number };
+  // Positions on the canvas, also for a module in a frame.
+  oldPosition: Point;
+  newPosition: Point;
+  // The frames a module was moved out of and into; absent when it stayed
+  // where it was.
+  oldFrame?: string | null;
+  newFrame?: string | null;
 };
 
 export class MoveNodesCommand implements Command {
@@ -543,19 +602,13 @@ export class MoveNodesCommand implements Command {
 
   async execute(editor: EditorState) {
     for (const d of this.deltas) {
-      editor.props.svelteFlow.updateNode(d.id, {
-        position: { x: d.newPosition.x, y: d.newPosition.y },
-      });
-      await updateModuleSpec(d.id, { x: d.newPosition.x, y: d.newPosition.y });
+      await editor.moveNodeTo(d.id, d.newPosition, d.newFrame);
     }
   }
 
   async undo(editor: EditorState) {
     for (const d of this.deltas) {
-      editor.props.svelteFlow.updateNode(d.id, {
-        position: { x: d.oldPosition.x, y: d.oldPosition.y },
-      });
-      await updateModuleSpec(d.id, { x: d.oldPosition.x, y: d.oldPosition.y });
+      await editor.moveNodeTo(d.id, d.oldPosition, d.oldFrame);
     }
   }
 
@@ -564,7 +617,11 @@ export class MoveNodesCommand implements Command {
   }
 
   pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
-    this.deltas = this.deltas.filter((d) => !removedModuleIds.has(d.id));
+    const gone = (frame: string | null | undefined) =>
+      frame != null && removedModuleIds.has(frameNodeId(frame));
+    this.deltas = this.deltas.filter(
+      (d) => !removedModuleIds.has(d.id) && !gone(d.oldFrame) && !gone(d.newFrame),
+    );
     return this.deltas.length > 0;
   }
 }
@@ -653,7 +710,7 @@ export class PasteCommand implements Command {
 
     const newNodes: PatchNode[] = [];
     for (const a of addedModules) {
-      const node = moduleSpecToNode(a);
+      const node = moduleSpecToNode(a, editor.nodes);
       node.selected = true;
       newNodes.push(node);
     }
@@ -685,7 +742,7 @@ export class PasteCommand implements Command {
     }
 
     // Update specs for next redo (with new IDs)
-    this.moduleSpecs = newNodes.map(nodeToModuleSpec);
+    this.moduleSpecs = newNodes.map((n) => nodeToModuleSpec(n, allNodes));
     this.connectionSpecs = newEdges.map(edgeToConnectionSpec);
 
     if (editor.running) {
@@ -971,6 +1028,105 @@ export class ToggleShowErrCommand implements Command {
   pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
     this.deltas = this.deltas.filter((d) => !removedModuleIds.has(d.id));
     return this.deltas.length > 0;
+  }
+}
+
+// ── AddFrameCommand ──
+
+export class AddFrameCommand implements Command {
+  readonly label = "Add Frame";
+
+  constructor(
+    private patchId: string,
+    private spec: FrameSpec,
+  ) {}
+
+  async execute(editor: EditorState) {
+    // The id core gives the frame the first time is kept, so that a redo
+    // brings back the frame the commands after this one name.
+    const id = await addFrame(this.patchId, this.spec);
+    this.spec = { ...this.spec, id };
+    editor.nodes = [frameSpecToNode(this.spec), ...editor.nodes];
+    // The modules it was put around are in it. Undoing needs no list of
+    // them: removing a frame leaves its modules in none.
+    for (const change of editor.frameChanges(id)) {
+      await editor.setNodeFrame(change.id, change.newFrame);
+    }
+  }
+
+  async undo(editor: EditorState) {
+    await removeFrame(this.patchId, this.spec.id);
+    editor.nodes = withoutFrame(editor.nodes, this.spec.id);
+  }
+
+  pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
+    return !removedModuleIds.has(frameNodeId(this.spec.id));
+  }
+}
+
+// ── ResizeFrameCommand ──
+
+/** A module that went from one frame into another, null being no frame. */
+export type FrameChange = { id: string; oldFrame: string | null; newFrame: string | null };
+
+export class ResizeFrameCommand implements Command {
+  readonly label = "Resize Frame";
+
+  /** `changes` are the modules the new rectangle took in or let go. */
+  constructor(
+    private frameId: string,
+    private oldRect: Rect,
+    private newRect: Rect,
+    private changes: FrameChange[],
+  ) {}
+
+  async execute(editor: EditorState) {
+    await editor.setFrameRect(this.frameId, this.newRect);
+    for (const c of this.changes) await editor.setNodeFrame(c.id, c.newFrame);
+  }
+
+  async undo(editor: EditorState) {
+    await editor.setFrameRect(this.frameId, this.oldRect);
+    for (const c of this.changes) await editor.setNodeFrame(c.id, c.oldFrame);
+  }
+
+  remapId(oldId: string, newId: string) {
+    this.changes = this.changes.map((c) => (c.id === oldId ? { ...c, id: newId } : c));
+  }
+
+  pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
+    if (removedModuleIds.has(frameNodeId(this.frameId))) return false;
+    const gone = (frame: string | null) =>
+      frame !== null && removedModuleIds.has(frameNodeId(frame));
+    this.changes = this.changes.filter(
+      (c) => !removedModuleIds.has(c.id) && !gone(c.oldFrame) && !gone(c.newFrame),
+    );
+    return true;
+  }
+}
+
+// ── UpdateFrameCommand ──
+
+export class UpdateFrameCommand implements Command {
+  readonly label = "Update Frame";
+
+  constructor(
+    private frameId: string,
+    private key: string,
+    private oldValue: unknown,
+    private newValue: unknown,
+  ) {}
+
+  async execute(editor: EditorState) {
+    await editor.setFrameField(this.frameId, this.key, this.newValue);
+  }
+
+  async undo(editor: EditorState) {
+    await editor.setFrameField(this.frameId, this.key, this.oldValue);
+  }
+
+  pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
+    return !removedModuleIds.has(frameNodeId(this.frameId));
   }
 }
 
