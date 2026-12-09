@@ -96,6 +96,26 @@ pub enum Error {
     #[error("Patch {0} not found")]
     PatchNotFound(String),
 
+    /// The patch has no frame with this id.
+    #[error("Frame {0} not found")]
+    FrameNotFound(String),
+
+    /// The patch already has a frame with this id.
+    #[error("Frame {0} already exists")]
+    FrameAlreadyExists(String),
+
+    /// The frame would be inside itself.
+    #[error("Frame {0} would be inside itself")]
+    FrameCycle(String),
+
+    /// The frame has a parent, and a frame inside a frame is not supported.
+    #[error("Frame {0} is inside another frame, which is not supported")]
+    NestedFrame(String),
+
+    /// A module of a shared type cannot be in a frame.
+    #[error("A module of type \"{0}\" cannot be in a frame")]
+    SharedModuleInFrame(String),
+
     /// The patch is not running, so no instance of it can be made.
     #[error("Patch {0} is not running")]
     PatchNotRunning(String),

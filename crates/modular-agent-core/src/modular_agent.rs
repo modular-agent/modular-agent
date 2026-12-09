@@ -19,7 +19,7 @@ use crate::context::ModuleContext;
 use crate::definition::{ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 use crate::edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, EdgeQueue, Inlet};
 use crate::error::{Error, Result};
-use crate::id::{assign_node_id, new_id, update_ids};
+use crate::id::{assign_node_id, new_id, new_node_id, update_ids};
 use crate::instance::{InstanceId, Instances};
 use crate::message;
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
@@ -27,7 +27,9 @@ use crate::patch::{Patch, PatchInfo};
 use crate::registry;
 use crate::resource::Resources;
 use crate::saved::{InMemorySavedStore, SavedStore};
-use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
+use crate::spec::{
+    ConnectionSpec, FrameSpec, ModuleSpec, PatchSpec, check_frame_tree, check_membership,
+};
 use crate::trace::{TARGET, ValuePreview, process_span};
 use crate::value::Value;
 
@@ -498,6 +500,11 @@ impl ModularAgent {
     }
 
     fn add_patch_raw(&self, spec: PatchSpec, name: Option<String>) -> Result<String> {
+        // Unlike a connection to a missing module, which is dropped, a frame
+        // that cannot be kept fails the patch: without it the modules would
+        // run as one where the patch says one per instance.
+        spec.check_frames(|def_name| self.is_shared_type(def_name))?;
+
         let (mut patch, dropped) = Patch::from_spec(spec);
         if let Some(name) = &name {
             patch.set_name(name.clone());
@@ -781,8 +788,9 @@ impl ModularAgent {
         // keep its stored spec so it survives the editor round-trip and the
         // save that follows (save_patch writes exactly what this returns).
         for module in &mut patch_spec.modules {
-            if let Some(spec) = self.get_module_spec(&module.id).await {
-                *module = spec;
+            if let Some(spec) = self.live_module_spec(&module.id).await {
+                let frame = module.frame.take();
+                *module = ModuleSpec { frame, ..spec };
             }
         }
 
@@ -800,6 +808,151 @@ impl ModularAgent {
         patch.update_spec(value)?;
         drop(patch);
         self.emit_patch_structure_changed(id.to_string());
+        Ok(())
+    }
+
+    // Frames
+
+    fn is_shared_type(&self, def_name: &str) -> bool {
+        self.defs.lock().get(def_name).is_some_and(|def| def.shared)
+    }
+
+    /// Add a frame to the specified patch, and returns its id.
+    ///
+    /// A frame without an id gets a new one. Fails with
+    /// [`Error::FrameAlreadyExists`] when the patch has a frame with the id,
+    /// [`Error::FrameNotFound`] when it has no frame with the parent's, and
+    /// [`Error::NestedFrame`] when the frame has a parent at all.
+    /// Emits [`ModularAgentEvent::PatchStructureChanged`].
+    pub async fn add_frame(&self, patch_id: &str, mut frame: FrameSpec) -> Result<String> {
+        let patch = self
+            .get_patch(patch_id)
+            .ok_or_else(|| Error::PatchNotFound(patch_id.to_string()))?;
+        let mut patch = patch.lock().await;
+
+        let mut frames = patch.spec().frames.clone();
+        if frame.id.is_empty() {
+            frame.id = new_node_id(&frames.iter().map(|frame| frame.id.clone()).collect());
+        }
+        let id = frame.id.clone();
+        frames.push(frame);
+        check_frame_tree(&frames)?;
+        patch.spec_mut().frames = frames;
+        drop(patch);
+
+        self.emit_patch_structure_changed(patch_id.to_string());
+        Ok(id)
+    }
+
+    /// Update the spec of a frame, as [`FrameSpec::update`] does.
+    ///
+    /// A new `parent` is checked like the one of an added frame
+    /// ([`add_frame`](Self::add_frame)), and fails with
+    /// [`Error::FrameCycle`] when it would put the frame inside itself.
+    /// Nothing is changed when the update fails.
+    /// Emits [`ModularAgentEvent::PatchStructureChanged`].
+    pub async fn update_frame_spec(
+        &self,
+        patch_id: &str,
+        frame_id: &str,
+        value: &JsonValue,
+    ) -> Result<()> {
+        let patch = self
+            .get_patch(patch_id)
+            .ok_or_else(|| Error::PatchNotFound(patch_id.to_string()))?;
+        let mut patch = patch.lock().await;
+
+        let mut frames = patch.spec().frames.clone();
+        frames
+            .iter_mut()
+            .find(|frame| frame.id == frame_id)
+            .ok_or_else(|| Error::FrameNotFound(frame_id.to_string()))?
+            .update(value)?;
+        check_frame_tree(&frames)?;
+        patch.spec_mut().frames = frames;
+        drop(patch);
+
+        self.emit_patch_structure_changed(patch_id.to_string());
+        Ok(())
+    }
+
+    /// Remove a frame from the specified patch.
+    ///
+    /// The modules and frames directly in it stay in the patch, in the frame
+    /// the removed one was in, or in none. Emits
+    /// [`ModularAgentEvent::ModuleSpecUpdated`] for each of those modules and
+    /// [`ModularAgentEvent::PatchStructureChanged`].
+    pub async fn remove_frame(&self, patch_id: &str, frame_id: &str) -> Result<()> {
+        let patch = self
+            .get_patch(patch_id)
+            .ok_or_else(|| Error::PatchNotFound(patch_id.to_string()))?;
+        let mut patch = patch.lock().await;
+
+        let spec = patch.spec_mut();
+        let index = spec
+            .frames
+            .iter()
+            .position(|frame| frame.id == frame_id)
+            .ok_or_else(|| Error::FrameNotFound(frame_id.to_string()))?;
+        let parent = spec.frames.remove(index).parent;
+        for frame in &mut spec.frames {
+            if frame.parent.as_deref() == Some(frame_id) {
+                frame.parent = parent.clone();
+            }
+        }
+        let mut moved = Vec::new();
+        for module in &mut spec.modules {
+            if module.frame.as_deref() == Some(frame_id) {
+                module.frame = parent.clone();
+                moved.push(module.id.clone());
+            }
+        }
+        drop(patch);
+
+        for module_id in moved {
+            self.emit_module_spec_updated(module_id);
+        }
+        self.emit_patch_structure_changed(patch_id.to_string());
+        Ok(())
+    }
+
+    /// Put a module of the specified patch into a frame, or with `None`
+    /// into no frame.
+    ///
+    /// Fails with [`Error::FrameNotFound`] when the patch has no such frame,
+    /// [`Error::SharedModuleInFrame`] when the module's type is shared, and
+    /// [`Error::ModuleNotInPatch`] when the module is not one of the patch's
+    /// spec, which a copy made for an instance is not.
+    /// Emits [`ModularAgentEvent::ModuleSpecUpdated`] and
+    /// [`ModularAgentEvent::PatchStructureChanged`].
+    pub async fn set_module_frame(
+        &self,
+        patch_id: &str,
+        module_id: &str,
+        frame: Option<String>,
+    ) -> Result<()> {
+        let patch = self
+            .get_patch(patch_id)
+            .ok_or_else(|| Error::PatchNotFound(patch_id.to_string()))?;
+        let mut patch = patch.lock().await;
+
+        let spec = patch.spec_mut();
+        let module = spec
+            .modules
+            .iter_mut()
+            .find(|module| module.id == module_id)
+            .ok_or_else(|| Error::ModuleNotInPatch(module_id.to_string()))?;
+        check_membership(
+            &spec.frames,
+            frame.as_deref(),
+            &module.def_name,
+            |def_name| self.is_shared_type(def_name),
+        )?;
+        module.frame = frame;
+        drop(patch);
+
+        self.emit_module_spec_updated(module_id.to_string());
+        self.emit_patch_structure_changed(patch_id.to_string());
         Ok(())
     }
 
@@ -901,6 +1054,25 @@ impl ModularAgent {
 
     /// Get the module spec by id.
     pub async fn get_module_spec(&self, module_id: &str) -> Option<ModuleSpec> {
+        let module = {
+            let modules = self.modules.lock();
+            modules.get(module_id)?.clone()
+        };
+        let (mut spec, patch_id) = {
+            let module = module.lock().await;
+            (module.spec().clone(), module.patch_id().to_string())
+        };
+        if let Some(patch) = self.get_patch(&patch_id) {
+            let patch = patch.lock().await;
+            let stored = patch.spec().modules.iter().find(|m| m.id == module_id);
+            spec.frame = stored.and_then(|stored| stored.frame.clone());
+        }
+        Some(spec)
+    }
+
+    /// The spec the module itself holds, which lacks the frame it is in
+    /// ([`add_module_internal`](Self::add_module_internal)).
+    async fn live_module_spec(&self, module_id: &str) -> Option<ModuleSpec> {
         let module = {
             let modules = self.modules.lock();
             modules.get(module_id)?.clone()
@@ -1055,6 +1227,7 @@ impl ModularAgent {
     /// Creates a new module instance from the given spec and adds it to the patch.
     /// Returns the id of the newly created module. The module is not started automatically;
     /// call [`start_patch`](Self::start_patch) or [`start_module`](Self::start_module) to start it.
+    /// A spec with a `frame` is checked as [`set_module_frame`](Self::set_module_frame) checks it.
     pub async fn add_module(&self, patch_id: String, mut spec: ModuleSpec) -> Result<String> {
         let patch = self
             .get_patch(&patch_id)
@@ -1066,6 +1239,12 @@ impl ModularAgent {
         // Held from choosing the node id until the module is in the patch,
         // so two concurrent adds cannot pick the same one.
         let mut patch = patch.lock().await;
+        check_membership(
+            &patch.spec().frames,
+            spec.frame.as_deref(),
+            &spec.def_name,
+            |def_name| self.is_shared_type(def_name),
+        )?;
         assign_node_id(&mut spec, &mut patch.node_ids());
         // Register the constructed spec: new() may have generated dynamic
         // configs/ports via update_spec, and the patch must reflect them.
@@ -1081,10 +1260,15 @@ impl ModularAgent {
     /// Builds a module of `patch_id` from `spec` and registers it: as a
     /// module of the patch's primary instance, or as a copy made for
     /// `instance`.
+    ///
+    /// The module is built without the frame of `spec`, which the returned
+    /// spec has again. Which frame a module is in is kept in the patch's
+    /// spec alone: the module is locked for as long as it processes a value,
+    /// and changing the frames of a patch must not wait for that.
     pub(crate) fn add_module_internal(
         &self,
         patch_id: String,
-        spec: ModuleSpec,
+        mut spec: ModuleSpec,
         instance: Option<&InstanceId>,
     ) -> Result<ModuleSpec> {
         let mut modules = self.modules.lock();
@@ -1092,14 +1276,16 @@ impl ModularAgent {
             return Err(Error::ModuleAlreadyExists(spec.id.to_string()));
         }
         let spec_id = spec.id.clone();
+        let frame = spec.frame.take();
         // base(): the module keeps this handle for its lifetime, so runtime
         // events it emits later must not inherit the creator's origin tag.
         let mut module = module_new(self.base(), spec_id.clone(), spec)?;
         if let Some(instance) = instance {
             module.set_instance(instance.clone());
         }
-        let constructed = module.spec().clone();
+        let mut constructed = module.spec().clone();
         self.record_module(&patch_id, &constructed, instance);
+        constructed.frame = frame;
         module.set_patch_id(patch_id);
         modules.insert(spec_id, Arc::new(AsyncMutex::new(module)));
         Ok(constructed)
@@ -1273,7 +1459,8 @@ impl ModularAgent {
     /// (re-adding a removed module) and gets a new one otherwise (pasting a copy).
     /// A connection may also end at a module already in the patch, named by its
     /// current id; any other id fails with [`Error::ModuleNotInPatch`] before
-    /// anything is added.
+    /// anything is added, and so does a module whose `frame` fails the checks
+    /// of [`set_module_frame`](Self::set_module_frame).
     /// The modules are not started automatically, even if the patch is running.
     pub async fn add_modules_and_connections(
         &self,
@@ -1296,6 +1483,14 @@ impl ModularAgent {
             update_ids(modules, connections, &mut patch.node_ids(), &existing);
         if let Some((_, missing)) = unresolved.into_iter().next() {
             return Err(Error::ModuleNotInPatch(missing));
+        }
+        for module in &modules {
+            check_membership(
+                &patch.spec().frames,
+                module.frame.as_deref(),
+                &module.def_name,
+                |def_name| self.is_shared_type(def_name),
+            )?;
         }
 
         // Track progress so a mid-batch failure can be rolled back: a

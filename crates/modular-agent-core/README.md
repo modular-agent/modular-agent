@@ -337,14 +337,18 @@ Then ask, for example:
 
 > Create a flow that listens to a Slack channel, sends each message to a Chat module, and posts the reply back to the channel.
 
-The server exposes 17 tools:
+The server exposes 24 tools:
 
 - **Definitions** — `list_module_definitions`, `get_module_definition`
 - **Patch CRUD** — `list_patches`, `create_patch`, `get_patch_spec`, `save_patch`
 - **Module / connection editing** — `add_module`, `update_module_spec`, `set_module_configs`, `remove_module`, `add_connection`, `remove_connection`
+- **Frames** — `add_frame`, `update_frame`, `remove_frame`, `set_module_frame`
+- **Instances and saved values** — `get_patch_sides`, `get_patch_instances`, `clear_saved`
 - **Run & verify** — `start_patch`, `stop_patch`, `write_channel`, `get_module_errors`, `get_external_outputs`
 
 `add_connection` optionally takes a `policy` (`wait`, `drop_new` or `drop_old`: what happens to a value that arrives while the connection's queue is full) and a `capacity` (how many values the queue holds). "Latest only" is `drop_old` with a capacity of 1. To change them on an existing connection, remove it and add it again.
+
+A frame declares which modules are copied for each instance: the ones put in it, with `add_module`'s `frame` or with `set_module_frame`. For now a frame is only stored with the patch, and a running patch does not read it.
 
 A typical session: `list_module_definitions` to discover the catalog, then `create_patch` → `add_module` ×4 (Slack Listener, Slack To Message, Chat, Slack Post) → `add_connection` ×3 → `save_patch`. The flow can then be verified end to end: `start_patch`, feed a test value with `write_channel`, and poll `get_external_outputs` / `get_module_errors`. Both polling tools return `latest_seq` — the seq of the last record returned — which the client passes back as `since_seq` on the next call to receive only new records; `dropped > 0` means the event collector fell behind the broadcast stream and some events were never captured. Separately, the capture buffer keeps only the most recent 200 records per kind, so records not polled in time can age out without affecting `dropped`. Structure changes emit `ModularAgentEvent::PatchStructureChanged` so hosts (e.g. modular-agent-desktop) can refresh their UI live.
 

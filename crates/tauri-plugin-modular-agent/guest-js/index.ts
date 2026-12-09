@@ -50,8 +50,17 @@ export type ModuleConfigSpec = {
 export type PatchSpec = {
   modules: ModuleSpec[];
   connections: ConnectionSpec[];
+  frames?: FrameSpec[];
   viewport: Viewport | null;
 };
+
+// A region of a patch. Where it is drawn (x, y, width, height, title) is in
+// the extensions; which modules are in it is each module's `frame`.
+export type FrameSpec = {
+  id: string;
+  parent?: string | null;
+  key?: string;
+} & Record<string, any>;
 
 export type ModuleConfigsMap = Record<string, ModuleConfigs>;
 
@@ -72,6 +81,8 @@ export type ModuleSpec = {
   configs?: ModuleConfigs | null;
   config_specs?: ModuleConfigSpecs | null;
   disabled?: boolean | null;
+  // Id of the frame the node is directly in.
+  frame?: string | null;
 } & ModuleSpecExtensions;
 
 export type EdgePolicy = "wait" | "drop_new" | "drop_old";
