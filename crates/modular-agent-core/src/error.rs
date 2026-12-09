@@ -12,6 +12,18 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum Error {
+    #[cfg(feature = "structured-execution")]
+    #[error("Execution has closed")]
+    ExecutionClosed,
+    #[cfg(feature = "structured-execution")]
+    #[error("Execution contract: {0}")]
+    ExecutionContract(String),
+    #[cfg(feature = "structured-execution")]
+    #[error("Stream has ended")]
+    StreamClosed,
+    #[cfg(feature = "structured-execution")]
+    #[error("Stream delivery failed: {0}")]
+    StreamDelivery(String),
     /// Invalid value in an array element.
     #[error("Invalid {0} value in array")]
     InvalidArrayValue(String),

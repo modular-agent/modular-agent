@@ -22,7 +22,14 @@ const CONFIG_USE_CTX: &str = "use_ctx";
 const CONFIG_TTL_SEC: &str = "ttl_sec";
 const CONFIG_CAPACITY: &str = "capacity";
 
-// Get Value
+/// Extracts a nested value from each input, preserving Stream completion.
+///
+/// Missing keys produce a unit value. An empty key emits no values.
+/// # Ports
+/// - Input `value`: A Value or Stream of values to inspect.
+/// - Output `value`: Extracted values, using the same protocol as the input.
+/// # Configuration
+/// - `key`: Dot-separated object keys or array indexes.
 #[modular_agent(
     title = "Get Value",
     category = CATEGORY,
@@ -396,6 +403,24 @@ impl ZipToObjectModule {
 
 #[async_trait]
 impl AsModule for ZipToObjectModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "ZipToObjectModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity, keys) = Self::update_spec(&mut spec)?;
         let ttl = (ttl_sec > 0).then(|| Duration::from_secs(ttl_sec));

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use modular_agent_core::{AsModule, ModularAgent, ModuleContext, Value};
 use modular_agent_llm::{
     chat::ChatModule, completion::CompletionModule, embeddings::EmbeddingsModule,

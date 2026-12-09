@@ -123,6 +123,10 @@ impl ConnectionTarget {
 /// ```
 #[derive(Clone)]
 pub struct ModularAgent {
+    #[cfg(feature = "structured-execution")]
+    pub(crate) executions: Arc<crate::execution::Executions>,
+    #[cfg(feature = "structured-execution")]
+    pub(crate) stream_outputs: Arc<crate::managed_stream::StreamOutputs>,
     // module id -> module
     pub(crate) modules: Arc<Mutex<FnvIndexMap<String, SharedModule>>>,
 
@@ -244,6 +248,10 @@ impl ModularAgent {
             module_tokens: Default::default(),
             module_statuses: Default::default(),
             context_tokens: Default::default(),
+            #[cfg(feature = "structured-execution")]
+            executions: Default::default(),
+            #[cfg(feature = "structured-execution")]
+            stream_outputs: Default::default(),
             instances: Default::default(),
             saved_store: Arc::new(RwLock::new(Arc::new(InMemorySavedStore::new()))),
             resources: Default::default(),
@@ -2001,7 +2009,7 @@ impl ModularAgent {
                     {
                         break;
                     }
-                    let Some((port, ctx, value)) = inlet.pop(generation) else {
+                    let Some((port, ctx, delivery)) = inlet.pop_delivery(generation) else {
                         tokio::select! {
                             // Control first: a loop that has been stopped
                             // must leave without taking the wake-up, which
@@ -2041,11 +2049,40 @@ impl ModularAgent {
                         continue;
                     }
                     ma.emit_module_input(module_id_clone.clone(), port.clone());
+                    #[cfg(feature = "structured-execution")]
+                    if let crate::delivery::Delivery::Stream(delivery) = delivery {
+                        let scope = delivery.stream.scope.for_delivery(ctx.clone());
+                        let ctx = ctx.with_execution(scope.clone());
+                        tracing::debug!(target: TARGET, execution = scope.id().0,
+                            stream = delivery.input.stream_id.0, module = module_id_clone, port,
+                            terminal = matches!(delivery.input.notification, crate::StreamNotification::End(_)), "stream input");
+                        let result = tokio::select! {
+                            biased;
+                            _ = token.cancelled() => Err(Error::Cancelled),
+                            _ = scope.cancel_token().cancelled() => Err(Error::Cancelled),
+                            result = async {
+                                module_clone.lock().await.process_stream(ctx, port, delivery.input.clone()).await
+                            } => result,
+                        };
+                        if let Err(error) = result {
+                            scope.fail(error);
+                        }
+                        drop(delivery);
+                        continue;
+                    }
+                    let value = delivery.into_value();
                     let flow = ctx.id();
                     let span = process_span(&at, &module_id_clone, &def_name, flow, &port);
                     let fut = async {
+                        let mut module = module_clone.lock().await;
+                        // A Value may be superseded while waiting for the module
+                        // mutex (for example a completed Latest result waiting
+                        // for a busy viewer). Recheck at the delivery boundary.
+                        if ctx.is_cancelled() && !ctx.is_wind_down() {
+                            return;
+                        }
                         tracing::debug!(target: TARGET, value = %ValuePreview(&value), "in");
-                        if let Err(e) = module_clone.lock().await.process(ctx, port, value).await {
+                        if let Err(e) = module.process(ctx, port, value).await {
                             tracing::error!(
                                 target: TARGET,
                                 patch = at.patch,
@@ -2357,6 +2394,33 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
+        #[cfg(feature = "structured-execution")]
+        if let Some(scope) = ctx.execution() {
+            scope.check()?;
+            if let Some(callback) = ctx.stream_output.clone() {
+                if !callback.active.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(Error::ExecutionContract("stream output outlived process; implement process_stream for deferred work".into()));
+                }
+                let adapter = &callback.adapter;
+                if adapter.module != module_id
+                    || adapter.execution != scope.id()
+                    || !Arc::ptr_eq(&self.executions, &scope.ma.executions)
+                {
+                    return Err(Error::ExecutionContract(
+                        "foreign stream output capability".into(),
+                    ));
+                }
+                let (_, stream) = adapter
+                    .outputs
+                    .iter()
+                    .find(|(name, _)| name == &port)
+                    .ok_or_else(|| Error::InvalidPin(port.clone()))?;
+                return stream.send_context(ctx, value).await;
+            }
+            return Err(Error::ExecutionContract(
+                "use open_output_stream for execution output".into(),
+            ));
+        }
         message::module_out(self, &module_id, ctx, &port, value).await
     }
 
@@ -2372,6 +2436,13 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
+        #[cfg(feature = "structured-execution")]
+        if let Some(scope) = ctx.execution() {
+            scope.check()?;
+            return Err(Error::ExecutionContract(
+                "use open_output_stream for execution output".into(),
+            ));
+        }
         message::try_module_out(self, &module_id, ctx, &port, value)
     }
 
@@ -2476,12 +2547,7 @@ impl ModularAgent {
         self.notify_observers(ModularAgentEvent::ModuleError(module_id, message));
     }
 
-    pub(crate) fn emit_module_log(
-        &self,
-        module_id: String,
-        level: ModuleLogLevel,
-        message: String,
-    ) {
+    pub fn emit_module_log(&self, module_id: String, level: ModuleLogLevel, message: String) {
         self.notify_observers(ModularAgentEvent::ModuleLog {
             module_id,
             level,

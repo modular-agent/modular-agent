@@ -1,0 +1,118 @@
+{
+  "modules": [
+    {
+      "id": "input",
+      "def_name": "modular_agent_std::input::ObjectInputModule",
+      "configs": {
+        "object": [
+          {
+            "value": "A",
+            "delay_ms": 3000
+          },
+          {
+            "value": "B",
+            "delay_ms": 300
+          },
+          {
+            "value": "C",
+            "delay_ms": 900
+          }
+        ]
+      },
+      "x": 0,
+      "y": 0,
+      "title": "Input array"
+    },
+    {
+      "id": "run0",
+      "def_name": "modular_agent_std::execution::ForEachModule",
+      "configs": {
+        "concurrency": 2,
+        "order": "input"
+      },
+      "x": 330,
+      "y": 0,
+      "title": "For Each"
+    },
+    {
+      "id": "delay0",
+      "def_name": "modular_agent_std::time::DelayModule",
+      "configs": {
+        "delay_path": "delay_ms"
+      },
+      "x": 650,
+      "y": 0,
+      "title": "Delay (delay_ms)"
+    },
+    {
+      "id": "get0",
+      "def_name": "modular_agent_std::data::GetValueModule",
+      "configs": {
+        "key": "value"
+      },
+      "x": 920,
+      "y": 0
+    },
+    {
+      "id": "return0",
+      "def_name": "modular_agent_std::execution::SubflowReturnModule",
+      "configs": {},
+      "x": 1160,
+      "y": 0
+    },
+    {
+      "id": "result0",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 650,
+      "y": 260,
+      "title": "Result"
+    },
+    {
+      "id": "status0",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "configs": {},
+      "x": 920,
+      "y": 260,
+      "title": "Status"
+    }
+  ],
+  "connections": [
+    {
+      "source": "input",
+      "source_handle": "object",
+      "target": "run0",
+      "target_handle": "array"
+    },
+    {
+      "source": "run0",
+      "source_handle": "body",
+      "target": "delay0",
+      "target_handle": "value"
+    },
+    {
+      "source": "delay0",
+      "source_handle": "value",
+      "target": "get0",
+      "target_handle": "value"
+    },
+    {
+      "source": "get0",
+      "source_handle": "value",
+      "target": "return0",
+      "target_handle": "value"
+    },
+    {
+      "source": "run0",
+      "source_handle": "result",
+      "target": "result0",
+      "target_handle": "value"
+    },
+    {
+      "source": "run0",
+      "source_handle": "status",
+      "target": "status0",
+      "target_handle": "value"
+    }
+  ]
+}

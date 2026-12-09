@@ -339,6 +339,24 @@ struct MapModule {
 
 #[async_trait]
 impl AsModule for MapModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "MapModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let data = ModuleData::new(ma, id, spec);
         Ok(Self { data })
@@ -394,7 +412,7 @@ impl AsModule for MapModule {
 /// - `capacity`: Number of incomplete maps kept at a time; beyond it the one that got an
 ///   item longest ago is discarded (default: 1024)
 #[modular_agent(
-    title = "Collect",
+    title = "Legacy Collect",
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_ARRAY],
@@ -408,6 +426,24 @@ struct CollectModule {
 
 #[async_trait]
 impl AsModule for CollectModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "CollectModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let items = MapItems::new(&spec);
         let data = ModuleData::new(ma, id, spec);
@@ -470,7 +506,7 @@ impl AsModule for CollectModule {
 /// # Example
 /// Mapping `[1, 2, 3]` where the second item fails outputs `[1, 3]`.
 #[modular_agent(
-    title = "Collect Ok",
+    title = "Legacy Collect Ok",
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_ARRAY],
@@ -484,6 +520,24 @@ struct CollectOkModule {
 
 #[async_trait]
 impl AsModule for CollectOkModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "CollectOkModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let items = MapItems::new(&spec);
         let data = ModuleData::new(ma, id, spec);
@@ -703,6 +757,24 @@ impl ZipToArrayModule {
 
 #[async_trait]
 impl AsModule for ZipToArrayModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "ZipToArrayModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity) = Self::update_spec(&mut spec)?;
 

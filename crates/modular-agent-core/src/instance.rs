@@ -219,6 +219,10 @@ pub struct InstanceInfo {
 /// What core keeps about a module outside the module's own lock, which
 /// `process()` holds for as long as it runs.
 struct Node {
+    #[cfg(feature = "structured-execution")]
+    def_name: String,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
     patch_id: String,
     node_id: String,
 
@@ -814,6 +818,8 @@ impl ModularAgent {
         };
         self.instances.live.fetch_sub(1, Ordering::Relaxed);
         instance.released.cancel();
+        #[cfg(feature = "structured-execution")]
+        self.finish_executions(patch_id, Some((frame_id, id))).await;
         for module_id in instance.modules.values() {
             if let Err(e) = self.remove_module_internal(module_id).await {
                 log::error!("Failed to remove module {}: {}", module_id, e);
@@ -1001,6 +1007,87 @@ impl ModularAgent {
 
     // Module mirror
 
+    /// Resolve a single wired stream path without taking any module mutex.
+    /// Unconnected filter outputs are allowed; branching, cycles and missing ends are not.
+    #[cfg(feature = "structured-execution")]
+    pub fn resolve_output_subflow(
+        &self,
+        source: &str,
+        port: &str,
+        return_definition: &str,
+        queue_capacity: usize,
+        max_values: usize,
+    ) -> Result<crate::OutputSubflowCall> {
+        let nodes = {
+            let state = self.instances.state.lock();
+            state
+                .nodes
+                .iter()
+                .map(|(id, n)| {
+                    (
+                        id.clone(),
+                        (
+                            n.patch_id.clone(),
+                            n.def_name.clone(),
+                            n.inputs.clone(),
+                            n.outputs.clone(),
+                        ),
+                    )
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let defs = self.get_module_definitions();
+        let (patch, name, _, outputs) = nodes
+            .get(source)
+            .ok_or_else(|| Error::ModuleNotFound(source.into()))?;
+        defs.get(name)
+            .ok_or_else(|| Error::ModuleDefinitionNotFound(name.clone()))?;
+        if !outputs.iter().any(|p| p == port) {
+            return Err(Error::InvalidPin(port.into()));
+        }
+        let mut visited = HashSet::from([source.to_owned()]);
+        let mut next = self.connection_targets(source, Some(port));
+        loop {
+            if next.len() != 1 {
+                return Err(Error::ExecutionContract(
+                    "body needs one connected path ending at Subflow Return".into(),
+                ));
+            }
+            let target = next.pop().unwrap();
+            if !visited.insert(target.target.clone()) {
+                return Err(Error::ExecutionContract("subflow contains a cycle".into()));
+            }
+            let (target_patch, name, inputs, outputs) = nodes
+                .get(&target.target)
+                .ok_or_else(|| Error::ModuleNotFound(target.target.clone()))?;
+            if target_patch != patch {
+                return Err(Error::ExecutionContract("subflow leaves its patch".into()));
+            }
+            defs.get(name)
+                .ok_or_else(|| Error::ModuleDefinitionNotFound(name.clone()))?;
+            if !inputs.contains(&target.target_handle) {
+                return Err(Error::InvalidPin(target.target_handle.clone()));
+            }
+            if name == return_definition {
+                if !self.connection_targets(&target.target, None).is_empty() {
+                    return Err(Error::ExecutionContract("Subflow Return.result is reserved for its caller; connect the caller's result to Display".into()));
+                }
+                return Ok(crate::OutputSubflowCall {
+                    source: crate::SubflowPort::new(source, port),
+                    outputs: vec![crate::SubflowPort::new(target.target, "result")],
+                    queue_capacity,
+                    max_values,
+                });
+            }
+            next = self.connection_targets(&target.target, None);
+            for edge in &next {
+                if !outputs.contains(&edge.source_handle) {
+                    return Err(Error::InvalidPin(edge.source_handle.clone()));
+                }
+            }
+        }
+    }
+
     /// Records a module that has just been added to a patch: one of the
     /// patch's spec, in `frame` or in none, or a copy made for `instance`.
     pub(crate) fn record_module(
@@ -1017,6 +1104,10 @@ impl ModularAgent {
             .is_some_and(|def| def.shared);
         let frame = instance.map(InstanceKey::frame_id).or(frame);
         let node = Node {
+            #[cfg(feature = "structured-execution")]
+            def_name: spec.def_name.clone(),
+            inputs: spec.inputs.clone().unwrap_or_default(),
+            outputs: spec.outputs.clone().unwrap_or_default(),
             patch_id: patch_id.to_string(),
             node_id: spec.node_id.clone(),
             frame: frame.map(str::to_string),
@@ -1075,6 +1166,10 @@ impl ModularAgent {
     /// from every function that edits its spec.
     pub(crate) fn record_module_spec(&self, module_id: &str, spec: &ModuleSpec) {
         let mut state = self.instances.state.lock();
+        if let Some(node) = state.nodes.get_mut(module_id) {
+            node.inputs = spec.inputs.clone().unwrap_or_default();
+            node.outputs = spec.outputs.clone().unwrap_or_default();
+        }
         if let Some(node) = state.nodes.get_mut(module_id)
             && node.spec.is_some()
         {
@@ -1155,6 +1250,77 @@ impl ModularAgent {
     }
 
     // Delivery
+
+    #[cfg(feature = "structured-execution")]
+    pub(crate) fn with_execution_owner<T>(
+        &self,
+        patch_id: &str,
+        ctx: &ModuleContext,
+        register: impl FnOnce(Option<CancellationToken>) -> T,
+    ) -> Result<T> {
+        let Some(key) = ctx.key() else {
+            return Ok(register(None));
+        };
+        if key.patch_id() != patch_id {
+            return Err(Error::ExecutionContract(
+                "execution instance belongs to another patch".into(),
+            ));
+        }
+        let state = self.instances.state.lock();
+        let token = state
+            .patches
+            .get(patch_id)
+            .and_then(|p| p.frames.get(key.frame_id()))
+            .and_then(|f| f.instances.get(key.id()))
+            .map(|i| i.released.clone())
+            .ok_or_else(|| Error::InstanceNotFound(format!("{:?}", key.id())))?;
+        // Register before teardown can remove the instance and snapshot its work.
+        let registered = register(Some(token));
+        drop(state);
+        Ok(registered)
+    }
+
+    #[cfg(feature = "structured-execution")]
+    pub(crate) fn validate_execution_port(
+        &self,
+        scope: &crate::ExecutionScope,
+        module: &str,
+        port: &str,
+        output: bool,
+    ) -> Result<()> {
+        if port.starts_with("config:") {
+            return Err(Error::ExecutionContract(
+                "streams cannot use config ports".into(),
+            ));
+        }
+        let state = self.instances.state.lock();
+        let node = state
+            .nodes
+            .get(module)
+            .ok_or_else(|| Error::ModuleNotFound(module.into()))?;
+        if node.patch_id != scope.inner.patch
+            || (node.instance.is_some()
+                && (node.instance != scope.inner.instance || node.frame != scope.inner.frame))
+        {
+            return Err(Error::ExecutionContract(
+                "module is outside the execution owner".into(),
+            ));
+        }
+        let ports = if output { &node.outputs } else { &node.inputs };
+        if !ports.iter().any(|p| p == port) {
+            return Err(Error::InvalidPin(port.into()));
+        }
+        drop(state);
+        if !self
+            .module_tokens
+            .lock()
+            .get(module)
+            .is_some_and(|(_, token)| !token.is_cancelled())
+        {
+            return Err(Error::StreamDelivery("module is not running".into()));
+        }
+        Ok(())
+    }
 
     /// Decides where `value`, which `source` emits with `ctx`, goes, given
     /// the connections leaving the port.

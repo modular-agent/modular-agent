@@ -207,6 +207,8 @@ impl Patch {
         // Cancel every module's in-flight process() up front so the
         // per-module stops below are not serialized behind long-running work.
         ma.cancel_patch_token(&self.id);
+        #[cfg(feature = "structured-execution")]
+        ma.finish_executions(&self.id, None).await;
         // An instance does not outlive the run it was made in.
         ma.release_instances(&self.id).await;
 

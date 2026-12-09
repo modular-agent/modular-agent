@@ -355,6 +355,9 @@ fn eval_cond(cond: &Cond, value: &Value) -> bool {
 
 /// Routes the input value to `t` or `f` depending on a condition.
 ///
+/// Stream inputs close both outputs explicitly, including a branch with no values.
+/// Wire one branch to Subflow Return to use this node as a finite subflow filter.
+///
 /// The condition is written as `[key] <operator> <literal>`, for example `> 10`,
 /// `== "abc"` or `user.age >= 18`. Supported operators are `==`, `!=`, `=~`, `!~`, `>`,
 /// `>=`, `<` and `<=`; supported literals are numbers, strings, booleans, `null` and

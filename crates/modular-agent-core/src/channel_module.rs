@@ -69,6 +69,8 @@ use modular_agent_macros::modular_agent;
 use crate::channel::ChannelKey;
 use crate::context::ModuleContext;
 use crate::error::Result;
+#[cfg(feature = "structured-execution")]
+use crate::error::Error;
 use crate::modular_agent::ModularAgent;
 use crate::module::{AsModule, Module, ModuleData, ModuleStatus};
 use crate::output::ModuleOutput;
@@ -132,6 +134,20 @@ impl ExternalChannelOutModule {
 
 #[async_trait]
 impl AsModule for ExternalChannelOutModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "ExternalChannelOutModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let channel = Self::channel_of(&spec);
         Ok(Self {
@@ -259,6 +275,20 @@ struct LocalChannelOutModule {
 
 #[async_trait]
 impl AsModule for LocalChannelOutModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "LocalChannelOutModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let name = configured_name(&spec);
         Ok(Self {

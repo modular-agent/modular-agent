@@ -1103,6 +1103,20 @@ impl CustomToolModule {
 
 #[async_trait]
 impl AsModule for CustomToolModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "CustomToolModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let def_name = spec.def_name.clone();
         let configs = spec.configs.clone();
@@ -1416,6 +1430,20 @@ pub struct RunToolCallsModule {
 
 #[async_trait]
 impl AsModule for RunToolCallsModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "RunToolCallsModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -1571,6 +1599,20 @@ pub struct LoopControlModule {
 
 #[async_trait]
 impl AsModule for LoopControlModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "LoopControlModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -1655,6 +1697,20 @@ pub struct CallToolModule {
 
 #[async_trait]
 impl AsModule for CallToolModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "CallToolModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),

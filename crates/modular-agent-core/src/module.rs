@@ -168,6 +168,19 @@ pub trait Module: Send + Sync + 'static {
     /// Called when the module receives a value on an input port.
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()>;
 
+    /// Typed execution input. Legacy modules must explicitly opt in.
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        _ctx: ModuleContext,
+        _port: String,
+        _input: crate::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "module does not support typed streams".into(),
+        ))
+    }
+
     /// Returns the shared tokio runtime, or an error if it could not be created.
     fn runtime(&self) -> Result<&tokio::runtime::Runtime> {
         runtime()
@@ -193,6 +206,9 @@ impl dyn Module {
 /// Used by modules implementing `AsModule` to store common state.
 /// The `#[modular_agent]` macro generates a struct with this as a field.
 pub struct ModuleData {
+    /// Resources belonging to this module's current run. Renewed on restart.
+    #[cfg(feature = "structured-execution")]
+    pub scope: crate::ModuleScope,
     /// The ModularAgent instance.
     pub ma: ModularAgent,
 
@@ -228,6 +244,8 @@ impl ModuleData {
             configs.retain(|key, _| !key.starts_with('_'));
         }
         Self {
+            #[cfg(feature = "structured-execution")]
+            scope: crate::ModuleScope::default(),
             ma,
             id,
             spec,
@@ -236,6 +254,13 @@ impl ModuleData {
             instance_frame: None,
             status: ModuleStatus::Init,
         }
+    }
+}
+
+#[cfg(feature = "structured-execution")]
+impl Drop for ModuleData {
+    fn drop(&mut self) {
+        self.scope.cancel();
     }
 }
 
@@ -345,6 +370,48 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
     /// interruption as [`Error::Cancelled`].
     async fn process(&mut self, _ctx: ModuleContext, _port: String, _value: Value) -> Result<()> {
         Ok(())
+    }
+
+    /// Whether the default stream adapter may call this module's Value handler.
+    /// Stateful or deferred handlers must opt out even when their stream feature is off.
+    fn allows_stream_adapter(&self) -> bool {
+        true
+    }
+
+    /// Processes stream items using `process` and forwards endings to every
+    /// output, including branches that emitted no items. Outputs must complete
+    /// before `process` returns. Override for aggregation or deferred work.
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        mut ctx: ModuleContext,
+        port: String,
+        input: crate::StreamInput,
+    ) -> Result<()> {
+        if !self.allows_stream_adapter() {
+            return Err(Error::ExecutionContract("module requires dedicated stream support".into()));
+        }
+        let data = self.data();
+        let outputs = data.spec.outputs.clone().unwrap_or_default();
+        let adapter = data
+            .ma
+            .stream_adapter(&ctx, &data.id, &port, input.stream_id, &outputs)
+            .await?;
+        match input.notification {
+            crate::StreamNotification::Item(value) => {
+                let callback = crate::managed_stream::StreamCallbackGuard::new(adapter);
+                ctx.stream_output = Some(callback.0.clone());
+                <Self as AsModule>::process(self, ctx, port, value).await
+            }
+            crate::StreamNotification::End(end) => {
+                for (_, stream) in &adapter.outputs {
+                    stream.finish(end.clone()).await?;
+                }
+                crate::managed_stream::adapter_key(&data.id, &port, input.stream_id)
+                    .take(ctx.execution().unwrap())?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -520,6 +587,10 @@ impl<T: AsModule> Module for T {
 
     async fn start(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Start);
+        #[cfg(feature = "structured-execution")]
+        if self.data().scope.is_closed() {
+            self.mut_data().scope = crate::ModuleScope::default();
+        }
 
         // A saved value that cannot be read fails the start like an error
         // from start() itself, which is then not called.
@@ -528,6 +599,8 @@ impl<T: AsModule> Module for T {
             Err(e) => Err(e),
         };
         if let Err(e) = started {
+            #[cfg(feature = "structured-execution")]
+            self.data().scope.close().await;
             // A failed start leaves no running module behind; report it as
             // never started so stop_module skips stop() and configs are
             // written directly.
@@ -543,6 +616,8 @@ impl<T: AsModule> Module for T {
 
     async fn stop(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Stop);
+        #[cfg(feature = "structured-execution")]
+        self.data().scope.close().await;
         let stopped = <T as AsModule>::stop(self).await;
         flush_saved(self);
         stopped?;
@@ -581,6 +656,22 @@ impl<T: AsModule> Module for T {
             return Err(e);
         }
         Ok(())
+    }
+
+    #[cfg(feature = "structured-execution")]
+    async fn process_stream(
+        &mut self,
+        ctx: ModuleContext,
+        port: String,
+        input: crate::StreamInput,
+    ) -> Result<()> {
+        let result = <T as AsModule>::process_stream(self, ctx, port, input).await;
+        flush_saved(self);
+        if let Err(error) = &result {
+            self.ma()
+                .emit_module_error(self.id().to_string(), error.to_string());
+        }
+        result
     }
 
     fn get_global_configs(&self) -> Option<ModuleConfigs> {
