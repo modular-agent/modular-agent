@@ -381,6 +381,12 @@ A value on `tool_out` answers the call whose scoped instance it comes from, and
 otherwise the call registered under its context id. Only `per_call` with a frame
 therefore tells apart two calls that one flow has under way at once.
 
+The arguments are routed like any other value: where the frame has a `key` and the
+arguments hold it, rule 1 sends the call to the persistent instance of that name. With
+`inherit` and `none` that is a way to let the arguments choose the instance; with
+`per_call` the call misses the instance made for it and times out, so such a frame is
+left without a `key`.
+
 ## Usage Example
 
 ```rust

@@ -1001,6 +1001,11 @@ impl AsModule for ListToolsModule {
 ///   two calls to the tool under way at once: their results cannot be told
 ///   apart.
 ///
+///   A frame with a `key` reads it from the arguments as from any other
+///   value: a call whose arguments hold the key runs in the instance of that
+///   name. With `per_call` such a call misses the instance made for it and
+///   times out, so leave the frame's `key` empty there.
+///
 /// # Ports
 ///
 /// * Input `tool_out` - Receives the tool's result from the workflow

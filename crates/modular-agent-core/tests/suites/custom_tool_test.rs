@@ -337,6 +337,55 @@ async fn a_tool_whose_modules_are_in_no_frame_makes_no_instance_for_a_call() {
 }
 
 #[tokio::test]
+async fn a_call_whose_tool_in_leads_into_two_frames_fails() {
+    let name = "custom_tool_test_two_frames";
+    let ma = setup().await;
+    let net = Net::new(&ma);
+    let tool = custom_tool(&net, name, &[]).await;
+    for _ in 0..2 {
+        let counter = net.module(CounterModule::DEF_NAME, &[]).await;
+        net.connect((&tool, TOOL_IN), (&counter, PORT_IN)).await;
+        net.connect((&counter, PORT_COUNT), (&tool, TOOL_OUT)).await;
+        net.frame("", &[&counter]).await;
+    }
+    let tool = start(&net, name).await;
+
+    let result = tool.call(ModuleContext::new(), Value::unit()).await;
+    assert!(matches!(result, Err(Error::AmbiguousFrame(_))));
+    assert_eq!(instance_count(&net), 0);
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn the_arguments_name_the_instance_of_a_frame_with_a_key() {
+    let name = "custom_tool_test_keyed_frame";
+    let ma = setup().await;
+    let net = Net::new(&ma);
+    let tool = custom_tool(&net, name, &[("instance", Value::string("none"))]).await;
+    let counter = net.module(CounterModule::DEF_NAME, &[]).await;
+    net.connect((&tool, TOOL_IN), (&counter, PORT_IN)).await;
+    net.connect((&counter, PORT_COUNT), (&tool, TOOL_OUT)).await;
+    net.frame("thread", &[&counter]).await;
+    let tool = start(&net, name).await;
+
+    for (thread, expected) in [("a", 1), ("a", 2), ("b", 1)] {
+        let args = Value::from_json(serde_json::json!({ "thread": thread })).unwrap();
+        let result = tool.call(ModuleContext::new(), args).await.unwrap();
+        assert_eq!(result, Value::integer(expected), "{thread}");
+    }
+    let instances = ma.get_patch_instances(&net.patch_id).unwrap();
+    assert_eq!(instances.len(), 2);
+    for instance in &instances {
+        assert_eq!(instance.id.lifetime, InstanceLifetime::Persistent);
+    }
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
 async fn an_unknown_instance_setting_fails_the_call() {
     let name = "custom_tool_test_unknown";
     let ma = setup().await;
