@@ -9,7 +9,6 @@ export type PatchInfo = {
 export type ModuleStatus = "init" | "start" | "stop";
 
 export type ModuleDefinitions = Record<string, ModuleDefinition>;
-export type PortMode = "value" | "stream" | "both";
 
 export type ModuleDefinition = {
   kind: string;
@@ -20,7 +19,6 @@ export type ModuleDefinition = {
   category?: string | null;
   inputs?: string[] | null;
   outputs?: string[] | null;
-  port_modes?: { inputs?: Record<string, PortMode>; outputs?: Record<string, PortMode> };
   // Defaults for connections into an input port, by port name.
   input_policies?: Record<string, { policy: EdgePolicy; capacity?: number | null }>;
   configs?: ModuleConfigSpecs | null;

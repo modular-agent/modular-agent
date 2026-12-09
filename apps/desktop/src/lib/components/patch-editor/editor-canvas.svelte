@@ -40,7 +40,7 @@
     matchFirstChord,
     type ResolvedHotkeys,
   } from "$lib/hotkeys";
-  import { getEdgeColor, getModuleDefinitions, resolveColorCss, saveAsPatch } from "$lib/module";
+  import { getEdgeColor, resolveColorCss, saveAsPatch } from "$lib/module";
   import { tabStore } from "$lib/tab-store.svelte";
   import type { CanvasNode, PatchEdge } from "$lib/types";
 
@@ -49,24 +49,8 @@
   import ModuleNode from "./module-node.svelte";
   import NodeContextMenu from "./node-context-menu.svelte";
   import PaneContextMenu from "./pane-context-menu.svelte";
-  import { compatiblePorts, portMode } from "./port-modes";
 
   const editor = useEditor();
-  function validPortConnection(connection: {
-    source: string;
-    target: string;
-    sourceHandle?: string | null;
-    targetHandle?: string | null;
-  }) {
-    const defs = getModuleDefinitions();
-    const source = editor.nodes.find((n) => n.id === connection.source);
-    const target = editor.nodes.find((n) => n.id === connection.target);
-    return compatiblePorts(
-      portMode(source ? defs[source.data.def_name] : null, "output", connection.sourceHandle ?? ""),
-      portMode(target ? defs[target.data.def_name] : null, "input", connection.targetHandle ?? ""),
-    );
-  }
-
   // --- Hotkey resolution ---
 
   const hotkeys: ResolvedHotkeys = $derived(coreSettingsStore.hotkeys);
@@ -566,7 +550,6 @@
     elementsSelectable={!editor.readonly}
     onbeforedelete={refuseBuiltInDelete}
     onbeforeconnect={handleBeforeConnect}
-    isValidConnection={validPortConnection}
     onconnect={handleOnConnect}
     onnodeclick={handleNodeClick}
     onnodedragstart={handleNodeDragStart}

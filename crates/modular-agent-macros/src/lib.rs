@@ -53,9 +53,6 @@ use syn::{
 ///
 /// - `inputs = ["port1", "port2", ...]` - Input port names
 /// - `outputs = ["port1", "port2", ...]` - Output port names
-/// - `input_mode(port = "port1", mode = stream)` / `output_mode(...)` - Port
-///   protocol: `value` (default), `stream`, or `both`. Stream inputs must implement
-///   `process_stream`; the metadata does not add a protocol adapter.
 /// - `input_policy(port = "port1", policy = drop_old, capacity = 1)` - Queue
 ///   settings for connections into an input port, for ports where waiting with
 ///   the default capacity is the wrong default. `policy` is `wait`, `drop_new`
@@ -170,7 +167,6 @@ struct ModuleArgs {
     inputs: Vec<Expr>,
     outputs: Vec<Expr>,
     input_policies: Vec<proc_macro2::TokenStream>,
-    port_modes: Vec<proc_macro2::TokenStream>,
     configs: Vec<ConfigSpec>,
     global_configs: Vec<ConfigSpec>,
     hints: Vec<(Expr, Expr)>,
@@ -264,7 +260,6 @@ fn expand_modular_agent(
         inputs: Vec::new(),
         outputs: Vec::new(),
         input_policies: Vec::new(),
-        port_modes: Vec::new(),
         configs: Vec::new(),
         global_configs: Vec::new(),
         hints: Vec::new(),
@@ -305,9 +300,6 @@ fn expand_modular_agent(
             }
             Meta::List(ml) if ml.path.is_ident("input_policy") => {
                 parsed.input_policies.push(parse_input_policy(ml)?);
-            }
-            Meta::List(ml) if ml.path.is_ident("input_mode") || ml.path.is_ident("output_mode") => {
-                parsed.port_modes.push(parse_port_mode(ml)?);
             }
             Meta::List(ml) if ml.path.is_ident("string_config") => {
                 parsed
@@ -509,7 +501,6 @@ fn expand_modular_agent(
     };
 
     let input_policies = parsed.input_policies;
-    let port_modes = parsed.port_modes;
 
     let config_calls = parsed
         .configs
@@ -1226,7 +1217,6 @@ fn expand_modular_agent(
         #inputs
         #outputs
         #(#input_policies)*
-        #(#port_modes)*
         #(#config_calls)*
         #(#global_config_calls)*
         #(#hint_calls)*
@@ -1439,37 +1429,6 @@ fn parse_common_config(list: MetaList) -> syn::Result<CommonConfig> {
         return Err(syn::Error::new(list.span(), "config missing `name`"));
     }
     Ok(cfg)
-}
-
-fn parse_port_mode(list: MetaList) -> syn::Result<proc_macro2::TokenStream> {
-    let method = list.path.get_ident().unwrap().clone();
-    let span = list.span();
-    let nested = list.parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)?;
-    let mut port = None;
-    let mut mode = None;
-    for meta in nested {
-        match meta {
-            Meta::NameValue(nv) if nv.path.is_ident("port") => port = Some(nv.value),
-            Meta::NameValue(nv) if nv.path.is_ident("mode") => {
-                let variant = match &nv.value {
-                    Expr::Path(p) if p.path.is_ident("value") => "Value",
-                    Expr::Path(p) if p.path.is_ident("stream") => "Stream",
-                    Expr::Path(p) if p.path.is_ident("both") => "Both",
-                    _ => {
-                        return Err(syn::Error::new_spanned(
-                            nv,
-                            "mode must be value, stream or both",
-                        ));
-                    }
-                };
-                mode = Some(syn::Ident::new(variant, span));
-            }
-            other => return Err(syn::Error::new_spanned(other, "expected port and mode")),
-        }
-    }
-    let port = port.ok_or_else(|| syn::Error::new(span, "missing port"))?;
-    let mode = mode.ok_or_else(|| syn::Error::new(span, "missing mode"))?;
-    Ok(quote! { .#method(#port, ::modular_agent_core::PortMode::#mode) })
 }
 
 fn parse_input_policy(list: MetaList) -> syn::Result<proc_macro2::TokenStream> {

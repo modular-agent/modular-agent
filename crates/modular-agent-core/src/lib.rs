@@ -126,7 +126,6 @@ pub use composition::{
 pub use config::{ModuleConfigs, ModuleConfigsMap};
 pub use context::ModuleContext;
 pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
-pub use definition::{PortMode, PortModes};
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};

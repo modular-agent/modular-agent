@@ -4,6 +4,90 @@ use tokio::sync::{Semaphore, oneshot};
 
 const CATEGORY: &str = "Std/Execution";
 
+/// Collects a finite stream into one array when it completes successfully.
+///
+/// An empty stream produces an empty array. Array items remain nested arrays.
+/// Plain values have no completion boundary and are rejected, including arrays.
+/// Failure or cancellation produces no partial result. For old Map workflows,
+/// use Legacy Collect instead.
+/// # Ports
+/// - Input `value`: Items of a finite stream and its completion notification.
+/// - Output `array`: One collected array followed by completion.
+/// # Configuration
+/// - `max_values`: Maximum items per stream (default: 1024). Zero permits only
+///   empty streams. Changes apply to streams that have not started yet.
+#[modular_agent(
+    title = "Collect", category = CATEGORY,
+    inputs = ["value"], outputs = ["array"],
+    integer_config(name = "max_values", default = 1024),
+)]
+struct CollectModule {
+    data: ModuleData,
+    max_values: usize,
+}
+
+impl CollectModule {
+    fn limit(spec: &ModuleSpec) -> Result<usize> {
+        let value = spec
+            .configs
+            .as_ref()
+            .map(|c| c.get_integer_or("max_values", 1024))
+            .unwrap_or(1024);
+        usize::try_from(value)
+            .map_err(|_| Error::InvalidConfig("max_values must be non-negative".into()))
+    }
+}
+
+#[async_trait]
+impl AsModule for CollectModule {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        let max_values = Self::limit(&spec)?;
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+            max_values,
+        })
+    }
+    fn configs_changed(&mut self) -> Result<()> {
+        self.max_values = Self::limit(&self.data.spec)?;
+        Ok(())
+    }
+    async fn process(&mut self, _: ModuleContext, _: String, _: Value) -> Result<()> {
+        Err(Error::ExecutionContract("Collect requires a finite stream with an explicit end; plain values (including arrays) are not streams".into()))
+    }
+    async fn process_stream(
+        &mut self,
+        ctx: ModuleContext,
+        port: String,
+        input: StreamInput,
+    ) -> Result<()> {
+        let scope = ctx
+            .execution()
+            .ok_or_else(|| Error::ExecutionContract("missing execution".into()))?;
+        let key = ExecutionLocal::<StreamCollector>::new(
+            self.id(),
+            format!("collect:{}:{port}", input.stream_id.0),
+        );
+        let mut collector = key
+            .take(scope)?
+            .unwrap_or_else(|| StreamCollector::new(self.max_values));
+        let end = matches!(input.notification, StreamNotification::End(_));
+        collector.push(input)?;
+        if end {
+            let values = collector.finish()?;
+            let output = self
+                .ma()
+                .open_output_stream(ctx, self.id(), "array")
+                .await?;
+            output
+                .send(Value::array(values.into_iter().collect()))
+                .await?;
+            output.finish(StreamOutcome::Succeeded).await
+        } else {
+            key.insert(scope, collector)
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Settings {
     queue: ExecutionQueueOptions,
@@ -340,7 +424,6 @@ impl ExecutionNode {
 /// - `capacity`: Waiting requests; `admission`: wait, reject, or drop_oldest.
 /// - `max_values`: Maximum collected values. Restart to apply configuration edits.
 #[modular_agent(title = "Run", category = CATEGORY, inputs = ["value"], outputs = ["body", "result", "status"],
-    output_mode(port = "body", mode = stream),
     string_config(name = "policy", default = "sequential"),
     integer_config(name = "concurrency", default = 2), integer_config(name = "capacity", default = 32),
     string_config(name = "admission", default = "wait"), integer_config(name = "max_values", default = 1024, detail),
@@ -351,6 +434,19 @@ struct RunModule {
 }
 #[async_trait]
 impl AsModule for RunModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "RunModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -391,7 +487,6 @@ impl AsModule for RunModule {
 /// - `max_items` and `max_values`: Explicit limits. Failures cancel remaining items.
 /// Restart the patch to apply configuration edits.
 #[modular_agent(title = "For Each", category = CATEGORY, inputs = ["array"], outputs = ["body", "result", "status"],
-    output_mode(port = "body", mode = stream),
     integer_config(name = "concurrency", default = 2), string_config(name = "order", default = "input"),
     integer_config(name = "capacity", default = 32), string_config(name = "admission", default = "wait"),
     integer_config(name = "max_items", default = 1024, detail), integer_config(name = "max_values", default = 1024, detail), hint(color = 3))]
@@ -401,6 +496,19 @@ struct ForEachModule {
 }
 #[async_trait]
 impl AsModule for ForEachModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "ForEachModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -434,7 +542,7 @@ impl AsModule for ForEachModule {
 /// - Input `value`: Values and the stream's terminal notification.
 /// - Output `result`: Reserved for the caller; leave it unconnected.
 #[modular_agent(title = "Subflow Return", category = CATEGORY, inputs = ["value"], outputs = ["result"],
-    input_mode(port = "value", mode = stream), output_mode(port = "result", mode = stream), hint(color = 3))]
+    hint(color = 3))]
 struct SubflowReturnModule {
     data: ModuleData,
 }

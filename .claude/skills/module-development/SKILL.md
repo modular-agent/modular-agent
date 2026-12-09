@@ -254,7 +254,22 @@ self.count.set(n);
   `ctx.cancel_token()` at long awaits to stop early. What a module emits to *close* an
   aborted flow (a final message, the result of a pending tool call) must go out with
   `ctx.with_wind_down()`, or it is discarded at the next module.
-- A stream that ends is emitted as `StreamEvent` values (`item` / `done` / `error`).
+- Managed streams carry typed items and terminal notifications, separate from
+  ordinary values. Ports have no Value/Stream mode metadata.
+- For item-wise transformations and filters, implement only `process`. The default
+  `process_stream` calls it for each item; ordinary `output` sends into the matching
+  output stream. Core forwards the end to every output, including empty branches.
+  Output ports are fixed at the first notification, and outputs must finish before
+  `process` returns. Preserve the supplied context when emitting values.
+- Override `process_stream` for aggregation, input joins, deferred output, timers,
+  or execution boundaries. Keep stream state in `ExecutionLocal`, distinguish input
+  stream IDs and ports, and register background work with its execution. If this
+  contract has not been implemented, reject stream input before any side effect.
+- Plain values, including arrays, are not implicitly wrapped in a finite stream.
+  Collect requires an explicit end and emits one array item followed by an end.
+  Legacy Collect / Legacy Collect Ok retain the old Map-frame behavior.
+- `try_output` remains unsupported inside a managed execution; use awaited `output`.
+  `StreamEvent` encoded as a Value is a legacy data representation, not a managed end.
 
 ## Accessing Configs
 

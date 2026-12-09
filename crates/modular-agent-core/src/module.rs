@@ -359,17 +359,36 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
         Ok(())
     }
 
-    /// Handles an item or terminal notification. Forwarding and merging stream
-    /// endings is explicit; no automatic conversion to legacy Value takes place.
+    /// Processes stream items using `process` and forwards endings to every
+    /// output, including branches that emitted no items. Outputs must complete
+    /// before `process` returns. Override for aggregation or deferred work.
     async fn process_stream(
         &mut self,
-        _ctx: ModuleContext,
-        _port: String,
-        _input: crate::StreamInput,
+        mut ctx: ModuleContext,
+        port: String,
+        input: crate::StreamInput,
     ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "module does not support typed streams".into(),
-        ))
+        let data = self.data();
+        let outputs = data.spec.outputs.clone().unwrap_or_default();
+        let adapter = data
+            .ma
+            .stream_adapter(&ctx, &data.id, &port, input.stream_id, &outputs)
+            .await?;
+        match input.notification {
+            crate::StreamNotification::Item(value) => {
+                let callback = crate::managed_stream::StreamCallbackGuard::new(adapter);
+                ctx.stream_output = Some(callback.0.clone());
+                <Self as AsModule>::process(self, ctx, port, value).await
+            }
+            crate::StreamNotification::End(end) => {
+                for (_, stream) in &adapter.outputs {
+                    stream.finish(end.clone()).await?;
+                }
+                crate::managed_stream::adapter_key(&data.id, &port, input.stream_id)
+                    .take(ctx.execution().unwrap())?;
+                Ok(())
+            }
+        }
     }
 }
 

@@ -46,8 +46,6 @@ const THROTTLE_INTERVAL_DEFAULT: &str = "1s";
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_VALUE],
-    input_mode(port = PORT_VALUE, mode = both),
-    output_mode(port = PORT_VALUE, mode = both),
     integer_config(name = CONFIG_DELAY, default = DELAY_MS_DEFAULT, title = "delay (ms)"),
     string_config(name = CONFIG_DELAY_PATH, default = "", description = "Optional input field containing a nonnegative delay in milliseconds", detail),
     integer_config(name = CONFIG_CAPACITY, default = CAPACITY_DEFAULT),
@@ -132,7 +130,7 @@ impl AsModule for DelayModule {
     ) -> Result<()> {
         use modular_agent_core::{ExecutionLocal, StreamInput, StreamNotification};
         let scope = ctx.execution().unwrap().clone();
-        let key = ExecutionLocal::<tokio::sync::mpsc::Sender<StreamInput>>::new(
+        let key = ExecutionLocal::<tokio::sync::mpsc::Sender<(ModuleContext, StreamInput)>>::new(
             self.id(),
             format!("delay:{}", input.stream_id.0),
         );
@@ -159,11 +157,11 @@ impl AsModule for DelayModule {
                     workers: self.stream_workers.clone(),
                     stream: input.stream_id,
                 };
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamInput>(1);
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<(ModuleContext, StreamInput)>(1);
                 let (ma, id) = (self.ma().clone(), self.id().to_owned());
                 scope.spawn_task(async move {
                     let _guard = guard;
-                    while let Some(input) = rx.recv().await {
+                    while let Some((ctx, input)) = rx.recv().await {
                         let end = matches!(&input.notification, StreamNotification::End(_));
                         let item = if let StreamNotification::Item(value) = &input.notification {
                             tokio::time::sleep(item_delay(value, &path, delay)?).await;
@@ -193,7 +191,7 @@ impl AsModule for DelayModule {
         };
         let end = matches!(&input.notification, StreamNotification::End(_));
         sender
-            .send(input)
+            .send((ctx, input))
             .await
             .map_err(|_| Error::ExecutionClosed)?;
         if end {
@@ -304,6 +302,19 @@ impl IntervalTimerModule {
 
 #[async_trait]
 impl AsModule for IntervalTimerModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "IntervalTimerModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let interval = spec
             .configs
@@ -507,6 +518,19 @@ impl ScheduleTimerModule {
 
 #[async_trait]
 impl AsModule for ScheduleTimerModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "ScheduleTimerModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let schedule_str = spec
             .configs
@@ -638,6 +662,19 @@ impl ThrottleTimeModule {
 
 #[async_trait]
 impl AsModule for ThrottleTimeModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "ThrottleTimeModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let interval = spec
             .configs

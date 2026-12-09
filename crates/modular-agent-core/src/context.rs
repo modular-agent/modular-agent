@@ -19,6 +19,8 @@ use crate::value::Value;
 /// Instances are cheap to clone and return new copies instead of mutating in place.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModuleContext {
+    #[serde(skip)]
+    pub(crate) stream_output: Option<Arc<crate::managed_stream::StreamCallback>>,
     /// Explicit execution ownership; never restored from serialized contexts.
     #[serde(skip)]
     execution: Option<Arc<crate::ExecutionScope>>,
@@ -74,6 +76,7 @@ impl ModuleContext {
 
     pub(crate) fn with_execution(&self, scope: crate::ExecutionScope) -> Self {
         Self {
+            stream_output: None,
             cancel: Some(Arc::new(scope.cancel_token().clone())),
             execution: Some(Arc::new(scope)),
             wind_down: false,
@@ -82,6 +85,7 @@ impl ModuleContext {
     }
 
     pub(crate) fn clear_execution(&mut self) {
+        self.stream_output = None;
         self.execution = None;
         self.cancel = None;
         self.wind_down = false;
@@ -90,6 +94,7 @@ impl ModuleContext {
     /// Creates a new context with a unique identifier and no state.
     pub fn new() -> Self {
         Self {
+            stream_output: None,
             execution: None,
             id: new_id(),
             vars: None,
@@ -128,6 +133,7 @@ impl ModuleContext {
             wind_down: self.wind_down,
             key: self.key.clone(),
             execution: self.execution.clone(),
+            stream_output: self.stream_output.clone(),
         }
     }
 
@@ -153,6 +159,7 @@ impl ModuleContext {
             wind_down: self.wind_down,
             key: self.key.clone(),
             execution: self.execution.clone(),
+            stream_output: self.stream_output.clone(),
         }
     }
 
@@ -281,6 +288,7 @@ impl ModuleContext {
             wind_down: self.wind_down,
             key: self.key.clone(),
             execution: self.execution.clone(),
+            stream_output: self.stream_output.clone(),
         }
     }
 
@@ -384,6 +392,7 @@ impl ModuleContext {
                     wind_down: self.wind_down,
                     key: self.key.clone(),
                     execution: self.execution.clone(),
+                    stream_output: self.stream_output.clone(),
                 },
             );
         }

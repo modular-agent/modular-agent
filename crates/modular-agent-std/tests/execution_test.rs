@@ -1,7 +1,275 @@
+#![recursion_limit = "256"]
 extern crate modular_agent_std;
 
 use modular_agent_core::{test_utils::*, *};
 use std::time::Duration;
+
+#[tokio::test]
+async fn delay_preserves_context_for_each_stream_item() {
+    let ma = setup_modular_agent().await;
+    let patch = ma.new_patch().unwrap();
+    let delay = node(
+        &ma,
+        &patch,
+        "modular_agent_std::time::DelayModule",
+        &[("delay", Value::integer(0))],
+    )
+    .await;
+    let probe = node(
+        &ma,
+        &patch,
+        "modular_agent_core::test_utils::TestProbeModule",
+        &[],
+    )
+    .await;
+    wire(&ma, &patch, &delay, "value", &probe, "value").await;
+    ma.start_patch(&patch).await.unwrap();
+    let receiver = probe_receiver(&ma, &probe).await.unwrap();
+    let agent = ma.clone();
+    let handle = ma
+        .start_execution(&patch, ModuleContext::new(), move |scope| async move {
+            let module = agent.get_module(&delay).unwrap();
+            for n in 0..2 {
+                let ctx = scope.context().with_var("item".into(), Value::integer(n));
+                module
+                    .lock()
+                    .await
+                    .process_stream(
+                        ctx,
+                        "value".into(),
+                        StreamInput {
+                            stream_id: StreamId(1),
+                            notification: StreamNotification::Item(Value::integer(n)),
+                        },
+                    )
+                    .await?;
+            }
+            module
+                .lock()
+                .await
+                .process_stream(
+                    scope.context(),
+                    "value".into(),
+                    StreamInput {
+                        stream_id: StreamId(1),
+                        notification: StreamNotification::End(StreamOutcome::Succeeded),
+                    },
+                )
+                .await?;
+            for n in 0..2 {
+                let (ctx, value) = recv_probe_with_timeout(&receiver, Duration::from_secs(5))
+                    .await
+                    .expect("delayed item");
+                assert_eq!(value, Value::integer(n));
+                assert_eq!(ctx.get_var("item"), Some(&value));
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), handle.wait())
+            .await
+            .unwrap(),
+        ExecutionOutcome::Succeeded
+    ));
+    ma.quit();
+}
+
+#[tokio::test]
+async fn collect_requires_a_stream_and_preserves_array_items() {
+    let ma = setup_modular_agent().await;
+    let patch = ma.new_patch().unwrap();
+    let id = node(
+        &ma,
+        &patch,
+        "modular_agent_std::execution::CollectModule",
+        &[],
+    )
+    .await;
+    ma.start_patch(&patch).await.unwrap();
+    for value in [
+        Value::integer(1),
+        Value::array(im::vector![Value::integer(1)]),
+    ] {
+        let result = ma
+            .get_module(&id)
+            .unwrap()
+            .lock()
+            .await
+            .process(ModuleContext::new(), "value".into(), value)
+            .await;
+        assert!(matches!(result, Err(Error::ExecutionContract(_))));
+    }
+    let handle = ma
+        .start_execution(&patch, ModuleContext::new(), move |scope| async move {
+            let mut output = scope.subscribe_output(&id, "array", EdgePolicy::Wait, 8)?;
+            for values in [
+                vec![],
+                vec![Value::integer(1), Value::integer(2)],
+                vec![Value::array(im::vector![
+                    Value::integer(3),
+                    Value::integer(4)
+                ])],
+            ] {
+                let input = scope.input_stream(&id, "value", EdgePolicy::Wait, 8)?;
+                for value in &values {
+                    input.send(value.clone()).await?;
+                }
+                input.finish(StreamOutcome::Succeeded).await?;
+                let StreamNotification::Item(actual) = output.recv().await?.notification else {
+                    panic!("missing collected array")
+                };
+                assert_eq!(actual, Value::array(values.into_iter().collect()));
+                assert!(matches!(
+                    output.recv().await?.notification,
+                    StreamNotification::End(StreamOutcome::Succeeded)
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), handle.wait())
+            .await
+            .unwrap(),
+        ExecutionOutcome::Succeeded
+    ));
+    ma.quit();
+}
+
+#[tokio::test]
+async fn collect_limits_and_failed_streams_do_not_publish_results() {
+    for (limit, count, failed) in [(0, 0, false), (0, 1, false), (1, 2, false), (2, 1, true)] {
+        let ma = setup_modular_agent().await;
+        let patch = ma.new_patch().unwrap();
+        let id = node(
+            &ma,
+            &patch,
+            "modular_agent_std::execution::CollectModule",
+            &[("max_values", Value::integer(limit))],
+        )
+        .await;
+        ma.start_patch(&patch).await.unwrap();
+        let handle = ma.start_execution(&patch, ModuleContext::new(), move |scope| async move {
+            let mut output = scope.subscribe_output(&id, "array", EdgePolicy::Wait, 8)?;
+            let input = scope.input_stream(&id, "value", EdgePolicy::Wait, 8)?;
+            for i in 0..count { input.send(Value::integer(i)).await?; }
+            input.finish(if failed { StreamOutcome::Failed(Error::InvalidValue("test".into())) } else { StreamOutcome::Succeeded }).await?;
+            if count == 0 {
+                assert!(matches!(output.recv().await?.notification, StreamNotification::Item(v) if v == Value::array_default()));
+                assert!(matches!(output.recv().await?.notification, StreamNotification::End(StreamOutcome::Succeeded)));
+            } else {
+                assert!(output.recv().await.is_err(), "must not emit partial arrays");
+            }
+            Ok(())
+        }).await.unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+            .await
+            .unwrap();
+        assert_eq!(matches!(outcome, ExecutionOutcome::Succeeded), count == 0);
+        ma.quit();
+    }
+}
+
+#[tokio::test]
+async fn special_operators_reject_streams_and_legacy_names_remain_registered() {
+    let ma = setup_modular_agent().await;
+    let patch = ma.new_patch().unwrap();
+    let id = node(
+        &ma,
+        &patch,
+        "modular_agent_std::array::ZipToArrayModule",
+        &[],
+    )
+    .await;
+    ma.start_patch(&patch).await.unwrap();
+    let handle = ma
+        .start_execution(&patch, ModuleContext::new(), move |scope| async move {
+            let input = scope.input_stream(&id, "0", EdgePolicy::Wait, 2)?;
+            input.send(Value::integer(1)).await?;
+            input.finish(StreamOutcome::Succeeded).await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), handle.wait())
+            .await
+            .unwrap(),
+        ExecutionOutcome::Failed(_)
+    ));
+    assert_eq!(
+        ma.get_module_definition("modular_agent_std::array::CollectModule")
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Legacy Collect")
+    );
+    assert_eq!(
+        ma.get_module_definition("modular_agent_std::array::CollectOkModule")
+            .unwrap()
+            .title
+            .as_deref(),
+        Some("Legacy Collect Ok")
+    );
+    ma.quit();
+}
+
+#[tokio::test]
+async fn collect_separates_streams_and_freezes_each_limit() {
+    let ma = setup_modular_agent().await;
+    let patch = ma.new_patch().unwrap();
+    let id = node(
+        &ma,
+        &patch,
+        "modular_agent_std::execution::CollectModule",
+        &[("max_values", Value::integer(2))],
+    )
+    .await;
+    ma.start_patch(&patch).await.unwrap();
+    let agent = ma.clone();
+    let handle = ma.start_execution(&patch, ModuleContext::new(), move |scope| async move {
+        let mut output = scope.subscribe_output(&id, "array", EdgePolicy::Wait, 8)?;
+        let module = agent.get_module(&id).unwrap();
+        let mut module = module.lock().await;
+        let deliver = |stream_id, notification| StreamInput { stream_id: StreamId(stream_id), notification };
+        module.process_stream(scope.context(), "value".into(), deliver(10, StreamNotification::Item(Value::integer(1)))).await?;
+        module.set_config("max_values".into(), Value::integer(0))?;
+        // The already-started stream still accepts its second item.
+        module.process_stream(scope.context(), "value".into(), deliver(10, StreamNotification::Item(Value::integer(2)))).await?;
+        // A different, empty stream uses the new zero limit.
+        module.process_stream(scope.context(), "value".into(), deliver(11, StreamNotification::End(StreamOutcome::Succeeded))).await?;
+        module.process_stream(scope.context(), "value".into(), deliver(10, StreamNotification::End(StreamOutcome::Succeeded))).await?;
+        drop(module);
+        let empty = output.recv().await?;
+        assert!(matches!(empty.notification, StreamNotification::Item(v) if v == Value::array_default()));
+        let empty_end = output.recv().await?;
+        assert_eq!(empty_end.stream_id, empty.stream_id);
+        assert!(matches!(empty_end.notification, StreamNotification::End(StreamOutcome::Succeeded)));
+        let full = output.recv().await?;
+        assert_ne!(empty.stream_id, full.stream_id);
+        assert!(matches!(full.notification, StreamNotification::Item(v) if v == Value::array(im::vector![Value::integer(1), Value::integer(2)])));
+        assert!(matches!(output.recv().await?.notification, StreamNotification::End(StreamOutcome::Succeeded)));
+        Ok(())
+    }).await.unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(5), handle.wait())
+            .await
+            .unwrap(),
+        ExecutionOutcome::Succeeded
+    ));
+    // Negative limits are rejected when constructing the module, before input.
+    let mut spec = ma
+        .new_module_spec("modular_agent_std::execution::CollectModule")
+        .unwrap();
+    spec.configs
+        .as_mut()
+        .unwrap()
+        .set("max_values".into(), Value::integer(-1));
+    assert!(ma.add_module(patch, spec).await.is_err());
+    ma.quit();
+}
 
 async fn node(ma: &ModularAgent, patch: &str, name: &str, configs: &[(&str, Value)]) -> String {
     let mut spec = ma.get_module_definition(name).unwrap().to_spec();
@@ -230,7 +498,7 @@ async fn sample_patches_roundtrip_and_resolve_new_runtime_ids() {
 }
 
 #[tokio::test]
-async fn port_metadata_and_invalid_graphs_are_rejected() {
+async fn ports_are_unified_but_invalid_graphs_are_rejected() {
     let ma = setup_modular_agent().await;
     let patch = ma.new_patch().unwrap();
     let run = node(&ma, &patch, "modular_agent_std::execution::RunModule", &[]).await;
@@ -247,13 +515,13 @@ async fn port_metadata_and_invalid_graphs_are_rejected() {
             ConnectionSpec {
                 source: run.clone(),
                 source_handle: "body".into(),
-                target: display,
+                target: display.clone(),
                 target_handle: "value".into(),
                 ..Default::default()
             }
         )
         .await
-        .is_err()
+        .is_ok()
     );
     assert!(
         ma.resolve_output_subflow(
@@ -265,6 +533,18 @@ async fn port_metadata_and_invalid_graphs_are_rejected() {
         )
         .is_err()
     );
+    ma.remove_connection(
+        &patch,
+        &ConnectionSpec {
+            source: run.clone(),
+            source_handle: "body".into(),
+            target: display,
+            target_handle: "value".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let delay = node(&ma, &patch, "modular_agent_std::time::DelayModule", &[]).await;
     wire(&ma, &patch, &run, "body", &delay, "value").await;
     wire(&ma, &patch, &delay, "value", &delay, "value").await;
@@ -281,11 +561,11 @@ async fn port_metadata_and_invalid_graphs_are_rejected() {
     let definition = ma
         .get_module_definition("modular_agent_std::execution::RunModule")
         .unwrap();
-    assert_eq!(definition.port_modes.output("body"), PortMode::Stream);
-    assert_eq!(definition.port_modes.output("result"), PortMode::Value);
-    let restored: ModuleDefinition =
-        serde_json::from_value(serde_json::to_value(definition).unwrap()).unwrap();
-    assert_eq!(restored.port_modes.output("body"), PortMode::Stream);
+    let mut json = serde_json::to_value(&definition).unwrap();
+    assert!(json.get("port_modes").is_none());
+    json["port_modes"] = serde_json::json!({"outputs": {"body": "stream"}});
+    let restored: ModuleDefinition = serde_json::from_value(json).unwrap();
+    assert_eq!(restored.outputs, definition.outputs);
     ma.quit();
 }
 

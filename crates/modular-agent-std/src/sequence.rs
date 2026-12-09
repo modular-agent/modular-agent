@@ -500,6 +500,19 @@ impl SyncModule {
 
 #[async_trait]
 impl AsModule for SyncModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "SyncModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (settings, output_ports) = Self::update_spec(&mut spec)?;
         let state = Arc::new(Mutex::new(SyncState::new(&settings)));

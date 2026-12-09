@@ -1369,33 +1369,6 @@ impl ModularAgent {
             }
         }
 
-        {
-            let defs = self.defs.lock();
-            let mode = |id: &str, port: &str, output: bool| {
-                patch
-                    .modules
-                    .iter()
-                    .find(|m| m.id == id)
-                    .and_then(|m| defs.get(&m.def_name))
-                    .map(|d| {
-                        if output {
-                            d.port_modes.output(port)
-                        } else {
-                            d.port_modes.input(port)
-                        }
-                    })
-                    .unwrap_or_default()
-            };
-            if !mode(&connection.source, &connection.source_handle, true).compatible(mode(
-                &connection.target,
-                &connection.target_handle,
-                false,
-            )) {
-                return Err(Error::ExecutionContract(
-                    "incompatible Value/Stream connection".into(),
-                ));
-            }
-        }
         let (policy, capacity) = self.edge_settings(&connection, patch);
 
         let mut connections = self.connections.lock();
@@ -2420,6 +2393,26 @@ impl ModularAgent {
     ) -> Result<()> {
         if let Some(scope) = ctx.execution() {
             scope.check()?;
+            if let Some(callback) = ctx.stream_output.clone() {
+                if !callback.active.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(Error::ExecutionContract("stream output outlived process; implement process_stream for deferred work".into()));
+                }
+                let adapter = &callback.adapter;
+                if adapter.module != module_id
+                    || adapter.execution != scope.id()
+                    || !Arc::ptr_eq(&self.executions, &scope.ma.executions)
+                {
+                    return Err(Error::ExecutionContract(
+                        "foreign stream output capability".into(),
+                    ));
+                }
+                let (_, stream) = adapter
+                    .outputs
+                    .iter()
+                    .find(|(name, _)| name == &port)
+                    .ok_or_else(|| Error::InvalidPin(port.clone()))?;
+                return stream.send_context(ctx, value).await;
+            }
             return Err(Error::ExecutionContract(
                 "use open_output_stream for execution output".into(),
             ));

@@ -3,7 +3,7 @@ use std::{collections::VecDeque, vec};
 
 use im::{HashMap, Vector};
 use modular_agent_core::{
-    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal, ModularAgent, Module, ModuleContext,
+    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal, ModularAgent, ModuleContext,
     ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait, modular_agent, parse_index,
 };
 
@@ -35,8 +35,6 @@ const CONFIG_CAPACITY: &str = "capacity";
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_VALUE],
-    input_mode(port = PORT_VALUE, mode = both),
-    output_mode(port = PORT_VALUE, mode = both),
     string_config(name = CONFIG_KEY)
 )]
 struct GetValueModule {
@@ -77,20 +75,6 @@ impl GetValueModule {
 
 #[async_trait]
 impl AsModule for GetValueModule {
-    async fn process_stream(
-        &mut self,
-        ctx: ModuleContext,
-        _: String,
-        input: modular_agent_core::StreamInput,
-    ) -> Result<()> {
-        let value = match &input.notification {
-            modular_agent_core::StreamNotification::Item(value) if !self.target_keys.is_empty() => {
-                Some(Self::extract(value.clone(), &self.target_keys))
-            }
-            _ => None,
-        };
-        crate::streams::forward(self.ma(), self.id(), ctx, input, vec![(PORT_VALUE, value)]).await
-    }
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let target_keys = Self::update_spec(&mut spec)?;
         Ok(Self {
@@ -419,6 +403,19 @@ impl ZipToObjectModule {
 
 #[async_trait]
 impl AsModule for ZipToObjectModule {
+    // This operator has a separate lifetime/buffering contract. Reject before
+    // changing state until its managed-stream semantics are implemented.
+    async fn process_stream(
+        &mut self,
+        _: ModuleContext,
+        _: String,
+        _: modular_agent_core::StreamInput,
+    ) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "ZipToObjectModule does not yet support managed streams".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity, keys) = Self::update_spec(&mut spec)?;
         let ttl = (ttl_sec > 0).then(|| Duration::from_secs(ttl_sec));

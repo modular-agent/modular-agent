@@ -1020,20 +1020,27 @@ impl ModularAgent {
             state
                 .nodes
                 .iter()
-                .map(|(id, n)| (id.clone(), (n.patch_id.clone(), n.def_name.clone())))
+                .map(|(id, n)| {
+                    (
+                        id.clone(),
+                        (
+                            n.patch_id.clone(),
+                            n.def_name.clone(),
+                            n.inputs.clone(),
+                            n.outputs.clone(),
+                        ),
+                    )
+                })
                 .collect::<HashMap<_, _>>()
         };
         let defs = self.get_module_definitions();
-        let (patch, name) = nodes
+        let (patch, name, _, outputs) = nodes
             .get(source)
             .ok_or_else(|| Error::ModuleNotFound(source.into()))?;
-        let def = defs
-            .get(name)
+        defs.get(name)
             .ok_or_else(|| Error::ModuleDefinitionNotFound(name.clone()))?;
-        if !def.port_modes.output(port).supports_stream() {
-            return Err(Error::ExecutionContract(
-                "body must be a stream output".into(),
-            ));
+        if !outputs.iter().any(|p| p == port) {
+            return Err(Error::InvalidPin(port.into()));
         }
         let mut visited = HashSet::from([source.to_owned()]);
         let mut next = self.connection_targets(source, Some(port));
@@ -1047,24 +1054,16 @@ impl ModularAgent {
             if !visited.insert(target.target.clone()) {
                 return Err(Error::ExecutionContract("subflow contains a cycle".into()));
             }
-            let (target_patch, name) = nodes
+            let (target_patch, name, inputs, outputs) = nodes
                 .get(&target.target)
                 .ok_or_else(|| Error::ModuleNotFound(target.target.clone()))?;
             if target_patch != patch {
                 return Err(Error::ExecutionContract("subflow leaves its patch".into()));
             }
-            let def = defs
-                .get(name)
+            defs.get(name)
                 .ok_or_else(|| Error::ModuleDefinitionNotFound(name.clone()))?;
-            if !def
-                .port_modes
-                .input(&target.target_handle)
-                .supports_stream()
-            {
-                return Err(Error::ExecutionContract(format!(
-                    "{}:{} does not accept streams",
-                    name, target.target_handle
-                )));
+            if !inputs.contains(&target.target_handle) {
+                return Err(Error::InvalidPin(target.target_handle.clone()));
             }
             if name == return_definition {
                 if !self.connection_targets(&target.target, None).is_empty() {
@@ -1079,11 +1078,8 @@ impl ModularAgent {
             }
             next = self.connection_targets(&target.target, None);
             for edge in &next {
-                if !def.port_modes.output(&edge.source_handle).supports_stream() {
-                    return Err(Error::ExecutionContract(format!(
-                        "{}:{} does not emit streams",
-                        name, edge.source_handle
-                    )));
+                if !outputs.contains(&edge.source_handle) {
+                    return Err(Error::InvalidPin(edge.source_handle.clone()));
                 }
             }
         }

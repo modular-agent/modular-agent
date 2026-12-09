@@ -39,12 +39,14 @@ input returns `[]`, since completion is explicit even when there are no values.
 
 ## Wiring and limits
 
-- `S` marks Stream ports; `V/S` marks ports supporting both Value and Stream.
-  Unmarked ports carry legacy Values. Value-only and Stream-only ports cannot connect.
+- Ports use the same appearance and connection rules for values and streams.
+  Stream items and completion remain distinct inside the engine.
 - Run/For Each `body` must have one path ending in Subflow Return. Leave Return's
   `result` unconnected; connect the caller's `result` to Display instead.
-- This first stage supports Delay, Get Value, and If on the body path. Branching,
-  cycles, missing Return, and unsupported Value-only modules are rejected.
+- Item-wise transforms and filters work on the body path through core's default
+  stream handling; Delay preserves ordering and completion explicitly. Branching,
+  cycles, and missing Return are rejected. Operators whose stream lifetime is not
+  implemented (such as legacy joins) reject stream input at runtime.
 - Run snapshots policy/queue settings at start. For Each also snapshots concurrency,
   ordering, and limits. Restart after editing them or changing the body wiring.
 - Delay snapshots its settings when each stream starts. `delay_path` must select a

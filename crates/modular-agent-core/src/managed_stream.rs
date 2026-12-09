@@ -85,6 +85,128 @@ pub(crate) struct ManagedStream {
 #[derive(Clone)]
 pub struct StreamHandle(pub(crate) Arc<ManagedStream>);
 
+/// Output capability for one default stream callback. It is never serialized or
+/// carried across a delivery boundary. Streams are retained by execution locals.
+pub(crate) struct StreamAdapter {
+    pub module: String,
+    pub execution: ExecutionId,
+    pub outputs: Vec<(String, StreamHandle)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct StreamCallback {
+    pub adapter: Arc<StreamAdapter>,
+    pub active: AtomicBool,
+}
+
+pub(crate) struct StreamCallbackGuard(pub Arc<StreamCallback>);
+impl StreamCallbackGuard {
+    pub fn new(adapter: Arc<StreamAdapter>) -> Self {
+        Self(Arc::new(StreamCallback {
+            adapter,
+            active: AtomicBool::new(true),
+        }))
+    }
+}
+impl Drop for StreamCallbackGuard {
+    fn drop(&mut self) {
+        self.0.active.store(false, Ordering::Release);
+    }
+}
+
+impl std::fmt::Debug for StreamAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamAdapter")
+            .field("module", &self.module)
+            .field("execution", &self.execution)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn adapter_key(
+    module: &str,
+    port: &str,
+    stream: StreamId,
+) -> crate::ExecutionLocal<Arc<StreamAdapter>> {
+    crate::ExecutionLocal::new(module, format!("core:forward:{}:{port}", stream.0))
+}
+
+impl ModularAgent {
+    pub(crate) async fn stream_adapter(
+        &self,
+        ctx: &ModuleContext,
+        module: &str,
+        port: &str,
+        stream: StreamId,
+        outputs: &[String],
+    ) -> Result<Arc<StreamAdapter>> {
+        let scope = ctx
+            .execution()
+            .ok_or_else(|| Error::ExecutionContract("missing execution".into()))?;
+        if !Arc::ptr_eq(&self.executions, &scope.ma.executions) {
+            return Err(Error::ExecutionContract("foreign execution".into()));
+        }
+        let key = adapter_key(module, port, stream);
+        if let Some(adapter) = key.with(scope, |slot| slot.cloned())? {
+            return Ok(adapter);
+        }
+        let mut handles = Vec::new();
+        for output in outputs {
+            handles.push((
+                output.clone(),
+                self.open_output_stream(ctx.clone(), module, output).await?,
+            ));
+        }
+        let adapter = Arc::new(StreamAdapter {
+            module: module.into(),
+            execution: scope.id(),
+            outputs: handles,
+        });
+        key.insert(scope, adapter.clone())?;
+        Ok(adapter)
+    }
+
+    /// Forwards transformed items and endings, including empty branches. The
+    /// output set is fixed on the first notification of each input stream.
+    pub async fn forward_stream(
+        &self,
+        module: &str,
+        input_port: &str,
+        ctx: ModuleContext,
+        input: StreamInput,
+        outputs: Vec<(&str, Option<Value>)>,
+    ) -> Result<()> {
+        let ports = outputs
+            .iter()
+            .map(|(port, _)| (*port).to_owned())
+            .collect::<Vec<_>>();
+        let adapter = self
+            .stream_adapter(&ctx, module, input_port, input.stream_id, &ports)
+            .await?;
+        match input.notification {
+            StreamNotification::Item(_) => {
+                for (port, value) in outputs {
+                    let stream = adapter
+                        .outputs
+                        .iter()
+                        .find(|(name, _)| name == port)
+                        .ok_or_else(|| Error::InvalidPin(port.into()))?;
+                    if let Some(value) = value {
+                        stream.1.send_context(ctx.clone(), value).await?;
+                    }
+                }
+            }
+            StreamNotification::End(end) => {
+                for (_, stream) in &adapter.outputs {
+                    stream.finish(end.clone()).await?;
+                }
+                adapter_key(module, input_port, input.stream_id).take(ctx.execution().unwrap())?;
+            }
+        }
+        Ok(())
+    }
+}
+
 // Dropping an in-progress send must not leave a partially delivered fan-out
 // looking successful. The owner, rather than a detached retry task, resolves it.
 struct Sending {
@@ -116,6 +238,10 @@ impl StreamHandle {
         self.0.id
     }
     pub async fn send(&self, value: Value) -> Result<()> {
+        self.send_context(self.0.context.clone(), value).await
+    }
+    pub(crate) async fn send_context(&self, mut ctx: ModuleContext, value: Value) -> Result<()> {
+        ctx.stream_output = None;
         let _serial = tokio::select! {
             biased;
             _ = self.0.scope.cancel_token().cancelled() => return Err(Error::ExecutionClosed),
@@ -126,7 +252,15 @@ impl StreamHandle {
             return Err(Error::StreamClosed);
         }
         let mut sending = Sending::new(&self.0.scope)?;
-        let result = self.0.deliver(StreamNotification::Item(value)).await;
+        // Routing is frozen at stream creation. Preserve the instance stamp
+        // applied there while retaining each item's variables and map frames.
+        if let Some(key) = self.0.context.key() {
+            ctx = ctx.with_key(key.clone());
+        }
+        let result = self
+            .0
+            .deliver_context(ctx, StreamNotification::Item(value))
+            .await;
         sending.armed = false;
         result
     }
@@ -180,6 +314,16 @@ impl ManagedStream {
     }
 
     async fn deliver(self: &Arc<Self>, notification: StreamNotification) -> Result<()> {
+        self.deliver_context(self.context.clone(), notification)
+            .await
+    }
+
+    async fn deliver_context(
+        self: &Arc<Self>,
+        mut ctx: ModuleContext,
+        notification: StreamNotification,
+    ) -> Result<()> {
+        ctx.stream_output = None;
         let mut waiting = Vec::new();
         for edge in &self.edges {
             let delivery = Delivery::Stream(StreamDelivery {
@@ -190,7 +334,7 @@ impl ManagedStream {
                 stream: self.clone(),
                 _work: self.scope.inner.work()?,
             });
-            match edge.try_push_delivery(self.context.clone(), delivery) {
+            match edge.try_push_delivery(ctx.clone(), delivery) {
                 Ok(Pushed::Closed) => return self.disconnected(),
                 Ok(pushed) => {
                     if matches!(pushed, Pushed::DroppedNew | Pushed::DroppedOld) {

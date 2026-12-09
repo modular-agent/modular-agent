@@ -26,35 +26,10 @@ impl AsModule for Transform {
             data: ModuleData::new(ma, id, spec),
         })
     }
-    async fn process_stream(
-        &mut self,
-        ctx: ModuleContext,
-        _: String,
-        input: StreamInput,
-    ) -> Result<()> {
-        let scope = ctx.execution().unwrap().clone();
-        let key =
-            ExecutionLocal::<StreamHandle>::new(self.id(), format!("output-{}", input.stream_id.0));
-        let existing = key.with(&scope, |value| value.cloned())?;
-        let stream = match existing {
-            Some(stream) => stream,
-            None => {
-                let stream = self.ma().open_output_stream(ctx, self.id(), "out").await?;
-                key.insert(&scope, stream.clone())?;
-                stream
-            }
-        };
-        match input.notification {
-            StreamNotification::Item(value) => {
-                let n = value.as_i64().unwrap();
-                if n >= 0 {
-                    stream.send(Value::integer(n * 2)).await?;
-                }
-            }
-            StreamNotification::End(outcome) => {
-                stream.finish(outcome).await?;
-                key.take(&scope)?;
-            }
+    async fn process(&mut self, ctx: ModuleContext, _: String, value: Value) -> Result<()> {
+        let n = value.as_i64().unwrap();
+        if n >= 0 {
+            self.output(ctx, "out", Value::integer(n * 2)).await?;
         }
         Ok(())
     }
@@ -67,8 +42,185 @@ impl AsModule for Transform {
 struct Legacy {
     data: ModuleData,
 }
+
+/// Writes item-specific context and emits twice on one branch.
+#[modular_agent(title = "Context Producer", category = "Test", inputs = ["left", "right"], outputs = ["out", "empty"])]
+struct ContextProducer {
+    data: ModuleData,
+    retained: Option<ModuleContext>,
+}
+#[async_trait]
+impl AsModule for ContextProducer {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+            retained: None,
+        })
+    }
+    async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
+        let ctx = ctx
+            .with_var("origin".into(), Value::string(port))
+            .with_var("item".into(), value.clone())
+            .push_map_frame(value.as_i64().unwrap() as usize, 10)?;
+        self.retained = Some(ctx.clone());
+        self.output(ctx.clone(), "out", value.clone()).await?;
+        self.output(ctx, "out", value).await
+    }
+}
+
+/// Checks each delivery retains its own context, then emits normally again.
+#[modular_agent(title = "Context Consumer", category = "Test", inputs = ["in"], outputs = ["out"])]
+struct ContextConsumer {
+    data: ModuleData,
+}
+#[async_trait]
+impl AsModule for ContextConsumer {
+    fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+        Ok(Self {
+            data: ModuleData::new(ma, id, spec),
+        })
+    }
+    async fn process(&mut self, ctx: ModuleContext, _: String, value: Value) -> Result<()> {
+        assert_eq!(ctx.get_var("item"), Some(&value));
+        assert_eq!(
+            ctx.current_map_frame()?,
+            Some((value.as_i64().unwrap() as usize, 10))
+        );
+        assert!(ctx.get_var("origin").is_some());
+        self.output(ctx, "out", value).await
+    }
+}
+
+#[tokio::test]
+async fn default_stream_callbacks_preserve_context_and_isolate_inputs_and_empty_branches() {
+    let (ma, patch) = setup().await;
+    let first = add(&ma, &patch, ContextProducer::DEF_NAME).await;
+    let last = add(&ma, &patch, ContextConsumer::DEF_NAME).await;
+    ma.add_connection(
+        &patch,
+        ConnectionSpec {
+            source: first.clone(),
+            source_handle: "out".into(),
+            target: last.clone(),
+            target_handle: "in".into(),
+            capacity: Some(16),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    ma.start_patch(&patch).await.unwrap();
+    let handle = ma
+        .start_execution(&patch, ModuleContext::new(), move |scope| async move {
+            let mut output = scope.subscribe_output(&last, "out", EdgePolicy::Wait, 16)?;
+            let mut empty = scope.subscribe_output(&first, "empty", EdgePolicy::Wait, 16)?;
+            let left = scope.input_stream(&first, "left", EdgePolicy::Wait, 8)?;
+            let right = scope.input_stream(&first, "right", EdgePolicy::Wait, 8)?;
+            left.send(Value::integer(1)).await?;
+            right.send(Value::integer(2)).await?;
+            left.send(Value::integer(3)).await?;
+            left.finish(StreamOutcome::Succeeded).await?;
+            right.send(Value::integer(4)).await?;
+            right.finish(StreamOutcome::Succeeded).await?;
+            let mut streams = std::collections::HashMap::<StreamId, Vec<i64>>::new();
+            let mut ends = std::collections::HashSet::new();
+            while ends.len() < 2 {
+                let input = output.recv().await?;
+                assert!(!ends.contains(&input.stream_id), "output after end");
+                match input.notification {
+                    StreamNotification::Item(value) => streams
+                        .entry(input.stream_id)
+                        .or_default()
+                        .push(value.as_i64().unwrap()),
+                    StreamNotification::End(StreamOutcome::Succeeded) => {
+                        ends.insert(input.stream_id);
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            let mut values = streams.into_values().collect::<Vec<_>>();
+            values.sort();
+            assert_eq!(values, vec![vec![1, 1, 3, 3], vec![2, 2, 4, 4]]);
+            let a = empty.recv().await?;
+            let b = empty.recv().await?;
+            assert_ne!(a.stream_id, b.stream_id);
+            assert!(matches!(
+                a.notification,
+                StreamNotification::End(StreamOutcome::Succeeded)
+            ));
+            assert!(matches!(
+                b.notification,
+                StreamNotification::End(StreamOutcome::Succeeded)
+            ));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome(&handle).await,
+        ExecutionOutcome::Succeeded
+    ));
+    stop(&ma).await;
+}
+
+#[tokio::test]
+async fn retained_callback_context_cannot_emit_after_process_returns() {
+    let (ma, patch) = setup().await;
+    let id = add(&ma, &patch, ContextProducer::DEF_NAME).await;
+    ma.start_patch(&patch).await.unwrap();
+    let agent = ma.clone();
+    let handle = ma
+        .start_execution(&patch, ModuleContext::new(), move |scope| async move {
+            let mut output = scope.subscribe_output(&id, "out", EdgePolicy::Wait, 8)?;
+            let input = scope.input_stream(&id, "left", EdgePolicy::Wait, 8)?;
+            input.send(Value::integer(1)).await?;
+            output.recv().await?;
+            output.recv().await?;
+            // Taking the module lock waits for process (and its callback guard) to
+            // finish, while the input stream and its execution remain open.
+            let ctx = agent
+                .get_module(&id)
+                .unwrap()
+                .lock()
+                .await
+                .as_any()
+                .downcast_ref::<ContextProducer>()
+                .unwrap()
+                .retained
+                .clone()
+                .unwrap();
+            let result = agent
+                .send_module_out(id.clone(), ctx.clone(), "out".into(), Value::integer(99))
+                .await;
+            assert!(matches!(result, Err(Error::ExecutionContract(_))));
+            let serialized = serde_json::to_value(&ctx).unwrap();
+            assert!(serialized.get("stream_output").is_none());
+            assert!(serialized.get("execution").is_none());
+            let fresh = scope.with_context(ctx)?.output_context();
+            assert!(fresh.execution().is_none());
+            input.finish(StreamOutcome::Succeeded).await?;
+            assert!(matches!(
+                output.recv().await?.notification,
+                StreamNotification::End(StreamOutcome::Succeeded)
+            ));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome(&handle).await,
+        ExecutionOutcome::Succeeded
+    ));
+    stop(&ma).await;
+}
 #[async_trait]
 impl AsModule for Legacy {
+    async fn process_stream(&mut self, _: ModuleContext, _: String, _: StreamInput) -> Result<()> {
+        Err(Error::ExecutionContract(
+            "explicitly unsupported stream consumer".into(),
+        ))
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
