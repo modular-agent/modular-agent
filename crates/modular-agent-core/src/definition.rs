@@ -624,6 +624,7 @@ impl ModuleDefinition {
             }),
             config_specs: self.configs.clone(),
             disabled: false,
+            frame: None,
             extensions: FnvIndexMap::default(),
         }
     }

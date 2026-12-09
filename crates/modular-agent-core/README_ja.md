@@ -336,14 +336,18 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 
 > Slack チャンネルを listen して、メッセージを Chat モジュールに送り、返答をチャンネルに投稿するフローを作って
 
-サーバーは 17 のツールを公開します:
+サーバーは 24 のツールを公開します:
 
 - **定義参照** — `list_module_definitions`、`get_module_definition`
 - **パッチ CRUD** — `list_patches`、`create_patch`、`get_patch_spec`、`save_patch`
 - **モジュール / 接続編集** — `add_module`、`update_module_spec`、`set_module_configs`、`remove_module`、`add_connection`、`remove_connection`
+- **枠** — `add_frame`、`update_frame`、`remove_frame`、`set_module_frame`
+- **インスタンスと保存した値** — `get_patch_sides`、`get_patch_instances`、`clear_saved`
 - **実行・検証** — `start_patch`、`stop_patch`、`write_channel`、`get_module_errors`、`get_external_outputs`
 
 `add_connection` には、`policy`（`wait` / `drop_new` / `drop_old`: 接続のキューが満杯のときに届いた値の扱い）と `capacity`（キューが保持する値の数）を任意で渡せます。「最新だけ」は `drop_old` と容量 1 です。既存の接続で変えるときは、削除して追加し直します。
+
+枠は、インスタンスごとに複製するモジュールを宣言します。`add_module` の `frame` か `set_module_frame` で枠に入れたモジュールが対象です。いまのところ枠はパッチに保存されるだけで、実行中のパッチは枠を読みません。
 
 典型的なセッション: `list_module_definitions` でカタログを取得し、`create_patch` → `add_module` ×4（Slack Listener / Slack To Message / Chat / Slack Post）→ `add_connection` ×3 → `save_patch`。さらに `start_patch` で実行し、`write_channel` でテスト値を投入して `get_external_outputs` / `get_module_errors` をポーリングすれば、フローをエンドツーエンドで動作確認できます。両ポーリングツールは `latest_seq`（そのレスポンスで返した最後のレコードの seq）を返し、次の呼び出しで `since_seq` として渡すと新しいレコードだけを受け取れます。`dropped > 0` はイベントコレクタが broadcast ストリームに追いつけず、一部のイベントをキャプチャできなかったことを示します。なお、キャプチャバッファ自体は種別ごとに最新 200 レコードのみ保持するため、ポーリングが間に合わなかったレコードは `dropped` に反映されずに押し出されることがあります。構造変更は `ModularAgentEvent::PatchStructureChanged` を emit するため、ホスト（modular-agent-desktop など）は UI をライブ更新できます。
 

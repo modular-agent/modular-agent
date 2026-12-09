@@ -74,6 +74,10 @@ impl Patch {
         &self.spec
     }
 
+    pub(crate) fn spec_mut(&mut self) -> &mut PatchSpec {
+        &mut self.spec
+    }
+
     /// Returns the node ids of the modules in this patch.
     pub(crate) fn node_ids(&self) -> HashSet<String> {
         self.spec
@@ -85,7 +89,7 @@ impl Patch {
 
     /// Updates the patch specification from a JSON value.
     ///
-    /// Note: The "modules" and "connections" fields are ignored;
+    /// Note: The "modules", "connections" and "frames" fields are ignored;
     /// only extension fields are updated.
     pub fn update_spec(&mut self, value: &JsonValue) -> Result<()> {
         let update_map = value
@@ -98,6 +102,9 @@ impl Patch {
                     // just ignore
                 }
                 "connections" => {
+                    // just ignore
+                }
+                "frames" => {
                     // just ignore
                 }
                 _ => {

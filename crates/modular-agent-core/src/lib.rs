@@ -143,6 +143,6 @@ pub use saved::{
 };
 #[cfg(feature = "llm")]
 pub use session::{SessionEntry, build_context, build_context_with_ids, build_history};
-pub use spec::{ConnectionSpec, ModuleSpec, PatchSpec, PatchSpecs};
+pub use spec::{ConnectionSpec, FrameSpec, ModuleSpec, PatchSpec, PatchSpecs};
 pub use stream::StreamEvent;
 pub use value::{Value, ValueMap, parse_index};

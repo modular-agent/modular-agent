@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ops::Not;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,11 @@ pub struct PatchSpec {
 
     /// List of connections between modules.
     pub connections: Vec<ConnectionSpec>,
+
+    /// The frames of this patch. A patch without frames has no `frames` key
+    /// in its file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<FrameSpec>,
 
     /// Extension fields for custom data.
     ///
@@ -105,6 +111,142 @@ impl PatchSpec {
             serde_json::from_str(json_str).map_err(|e| Error::SerializationError(e.to_string()))?;
         Ok(patch)
     }
+
+    /// Checks the frames and which of them the modules are in. `is_shared`
+    /// says whether a module type is one that cannot be in a frame.
+    pub(crate) fn check_frames(&self, is_shared: impl Fn(&str) -> bool) -> Result<()> {
+        check_frame_tree(&self.frames)?;
+        for module in &self.modules {
+            check_membership(
+                &self.frames,
+                module.frame.as_deref(),
+                &module.def_name,
+                &is_shared,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// A region of a patch: the modules in it are the ones copied for each
+/// instance of the frame.
+///
+/// For now a frame is only declared: it is stored and edited, and a running
+/// patch does not read it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct FrameSpec {
+    /// Identifier of this frame within its patch, the same across loads.
+    /// [`ModuleSpec::frame`] and [`parent`](Self::parent) refer to it.
+    pub id: String,
+
+    /// The frame this one is in. `None` for a frame directly in the patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+
+    /// Dot-separated path to the key in a value entering the frame, which
+    /// names the instance the value goes to. Empty when values carry no key.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+
+    /// Extension fields for custom data: where the frame is drawn and what
+    /// it is called. Which modules are in the frame does not follow from
+    /// these.
+    #[serde(flatten)]
+    pub extensions: FnvIndexMap<String, JsonValue>,
+}
+
+impl FrameSpec {
+    /// Updates this frame spec from a JSON value.
+    ///
+    /// `parent` and `key` are replaced. `id` cannot be changed and is
+    /// ignored. Unknown fields are stored in the extensions map, and a null
+    /// value removes one.
+    pub fn update(&mut self, value: &JsonValue) -> Result<()> {
+        let update_map = value
+            .as_object()
+            .ok_or_else(|| Error::SerializationError("Expected JSON object".to_string()))?;
+
+        for (k, v) in update_map {
+            match k.as_str() {
+                // Modules and other frames refer to it. Named here so it does
+                // not fall through to the extensions, where it would be
+                // serialized as a second key of the same name.
+                "id" => {}
+                "parent" => {
+                    self.parent = serde_json::from_value(v.clone())
+                        .map_err(|e| Error::SerializationError(format!("parent: {e}")))?;
+                }
+                "key" => {
+                    self.key = serde_json::from_value(v.clone())
+                        .map_err(|e| Error::SerializationError(format!("key: {e}")))?;
+                }
+                _ => {
+                    if v.is_null() {
+                        self.extensions.shift_remove(k);
+                    } else {
+                        self.extensions.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks that `frames` are the frames a patch can have: no id twice, every
+/// parent one of them, and no frame inside itself.
+pub(crate) fn check_frame_tree(frames: &[FrameSpec]) -> Result<()> {
+    let mut parents: HashMap<&str, Option<&str>> = HashMap::new();
+    for frame in frames {
+        if parents.insert(&frame.id, frame.parent.as_deref()).is_some() {
+            return Err(Error::FrameAlreadyExists(frame.id.clone()));
+        }
+    }
+    for frame in frames {
+        if let Some(parent) = &frame.parent
+            && !parents.contains_key(parent.as_str())
+        {
+            return Err(Error::FrameNotFound(parent.clone()));
+        }
+    }
+    for frame in frames {
+        let mut ancestor = frame.parent.as_deref();
+        // Bounded by the number of frames: the parents of a frame can lead
+        // into a cycle the frame itself is not part of.
+        for _ in 0..frames.len() {
+            let Some(id) = ancestor else { break };
+            if id == frame.id {
+                return Err(Error::FrameCycle(frame.id.clone()));
+            }
+            ancestor = parents.get(id).copied().flatten();
+        }
+    }
+    // A frame inside a frame needs an instance per pair of keys, which
+    // nothing makes yet.
+    if let Some(frame) = frames.iter().find(|frame| frame.parent.is_some()) {
+        return Err(Error::NestedFrame(frame.id.clone()));
+    }
+    Ok(())
+}
+
+/// Checks that a module of type `def_name` can be in `frame`, one of
+/// `frames`. `None` is no frame, which every module can be in.
+pub(crate) fn check_membership(
+    frames: &[FrameSpec],
+    frame: Option<&str>,
+    def_name: &str,
+    is_shared: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let Some(frame) = frame else {
+        return Ok(());
+    };
+    if !frames.iter().any(|f| f.id == frame) {
+        return Err(Error::FrameNotFound(frame.to_string()));
+    }
+    if is_shared(def_name) {
+        return Err(Error::SharedModuleInFrame(def_name.to_string()));
+    }
+    Ok(())
 }
 
 /// The runtime specification of a module instance.
@@ -152,6 +294,17 @@ pub struct ModuleSpec {
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     pub disabled: bool,
 
+    /// Id of the frame this module is directly in. `None` for a module in
+    /// no frame.
+    ///
+    /// The patch keeps this, not the module, which is built from its spec
+    /// without it. [`get_patch_spec`](crate::ModularAgent::get_patch_spec)
+    /// and [`get_module_spec`](crate::ModularAgent::get_module_spec) return
+    /// it, and [`set_module_frame`](crate::ModularAgent::set_module_frame)
+    /// changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+
     /// Extension fields for custom data.
     #[serde(flatten)]
     pub extensions: FnvIndexMap<String, serde_json::Value>,
@@ -163,8 +316,9 @@ impl ModuleSpec {
     /// Known fields (inputs, outputs, configs, disabled) are parsed
     /// and applied. `configs` is merged key by key into the current values;
     /// the other fields are replaced. `id`, `node_id` and `def_name` cannot
-    /// be changed and are ignored. Unknown fields are stored in the
-    /// extensions map.
+    /// be changed and are ignored, and so is `frame`, which
+    /// [`set_module_frame`](crate::ModularAgent::set_module_frame) changes.
+    /// Unknown fields are stored in the extensions map.
     pub fn update(&mut self, value: &JsonValue) -> Result<()> {
         let update_map = value
             .as_object()
@@ -180,6 +334,10 @@ impl ModuleSpec {
                     // it. Named here so they do not fall through to the
                     // extensions, where each would be serialized as a second
                     // key of the same name.
+                }
+                "frame" => {
+                    // Changing it has to be checked against the frames of
+                    // the patch, which a module spec does not know.
                 }
                 "inputs" => {
                     if let Some(inputs_array) = v.as_array() {

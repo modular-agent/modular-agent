@@ -87,7 +87,7 @@ use crate::error::{Error, Result};
 use crate::modular_agent::{ModularAgent, ModularAgentEvent};
 use crate::patch::validate_patch_name;
 use crate::saved::SavedInstance;
-use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
+use crate::spec::{ConnectionSpec, FrameSpec, ModuleSpec, PatchSpec};
 use crate::value::Value;
 
 const SERVER_INSTRUCTIONS: &str = r#"Modular Agent flow editor.
@@ -752,6 +752,9 @@ struct AddModuleParams {
     /// definition's hints (grid-unit multipliers; usually leave unset).
     /// Definitions with a free_size hint do not follow the 240 grid.
     height: Option<f64>,
+    /// Id of the frame to put the module in (see add_frame). Omit for a
+    /// module in no frame.
+    frame: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -761,8 +764,64 @@ struct UpdateModuleSpecParams {
     /// Partial spec patch. Recognized keys: "configs" (object, merged into
     /// current configs), "disabled" (bool), and layout/extension fields such
     /// as "x", "y", "width", "height", "title". A null extension value
-    /// removes that field. "id", "node_id" and "def_name" cannot be changed.
+    /// removes that field. "id", "node_id" and "def_name" cannot be changed,
+    /// and "frame" is changed with set_module_frame.
     patch: serde_json::Map<String, JsonValue>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AddFrameParams {
+    /// Patch id to add the frame to.
+    patch_id: String,
+    /// Id of the frame this one is in. A frame inside a frame is not
+    /// supported yet, so a parent is rejected.
+    parent: Option<String>,
+    /// Dot-separated path to the key in a value entering the frame (e.g.
+    /// "thread"), which names the instance the value goes to. Omit when the
+    /// values carry no key.
+    key: Option<String>,
+    /// Frame x position in pixels, in the coordinates the modules use.
+    x: Option<f64>,
+    /// Frame y position in pixels, in the coordinates the modules use.
+    y: Option<f64>,
+    /// Frame width in pixels.
+    width: Option<f64>,
+    /// Frame height in pixels.
+    height: Option<f64>,
+    /// Name shown on the frame.
+    title: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct UpdateFrameParams {
+    /// Patch id containing the frame.
+    patch_id: String,
+    /// Frame id (as shown under "frames" in get_patch_spec).
+    frame_id: String,
+    /// Partial spec patch. Recognized keys: "key" (string), "parent" (frame
+    /// id or null), and layout/extension fields such as "x", "y", "width",
+    /// "height", "title". A null extension value removes that field. "id"
+    /// cannot be changed.
+    patch: serde_json::Map<String, JsonValue>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RemoveFrameParams {
+    /// Patch id containing the frame.
+    patch_id: String,
+    /// Frame id to remove.
+    frame_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SetModuleFrameParams {
+    /// Patch id containing the module.
+    patch_id: String,
+    /// Module id (as shown in get_patch_spec).
+    module_id: String,
+    /// Id of the frame to put the module in. Omit or pass null to take the
+    /// module out of its frame.
+    frame: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1125,6 +1184,7 @@ impl McpServer {
                 spec.extensions.insert(key.into(), serde_json::json!(value));
             }
         }
+        spec.frame = p.frame;
 
         let patch_id = p.patch_id.clone();
         let module_id = match self.ma.add_module(p.patch_id, spec).await {
@@ -1205,6 +1265,9 @@ impl McpServer {
         let patch = p.patch;
         if patch.contains_key("id") || patch.contains_key("def_name") {
             return err_text("\"id\" and \"def_name\" cannot be changed");
+        }
+        if patch.contains_key("frame") {
+            return err_text("\"frame\" is changed with set_module_frame");
         }
 
         let Some(current) = self.ma.get_module_spec(&p.module_id).await else {
@@ -1374,6 +1437,90 @@ impl McpServer {
         };
         match self.ma.remove_connection(&p.patch_id, &connection).await {
             Ok(()) => ok_text("Connection removed"),
+            Err(e) => err_text(e.to_string()),
+        }
+    }
+
+    /// Add a frame to a patch. Returns the created frame spec including its
+    /// assigned id (needed for add_module and set_module_frame). A frame
+    /// declares which modules are copied for each instance: the ones put in
+    /// it. For now it is only stored with the patch, and a running patch
+    /// does not read it.
+    #[tool]
+    async fn add_frame(
+        &self,
+        Parameters(p): Parameters<AddFrameParams>,
+    ) -> Result<Json<JsonObject>, CallToolResult> {
+        let mut frame = FrameSpec {
+            parent: p.parent,
+            key: p.key.unwrap_or_default(),
+            ..Default::default()
+        };
+        for (key, value) in [
+            ("x", p.x),
+            ("y", p.y),
+            ("width", p.width),
+            ("height", p.height),
+        ] {
+            if let Some(value) = value {
+                frame
+                    .extensions
+                    .insert(key.into(), serde_json::json!(value));
+            }
+        }
+        if let Some(title) = p.title {
+            frame.extensions.insert("title".into(), title.into());
+        }
+
+        match self.ma.add_frame(&p.patch_id, frame.clone()).await {
+            Ok(id) => ok_json(&FrameSpec { id, ..frame }),
+            Err(e) => Err(err(e.to_string())),
+        }
+    }
+
+    /// Update a frame's spec: its key, or layout / extension fields (x, y,
+    /// width, height, title, ...).
+    #[tool]
+    async fn update_frame(
+        &self,
+        Parameters(p): Parameters<UpdateFrameParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match self
+            .ma
+            .update_frame_spec(&p.patch_id, &p.frame_id, &JsonValue::Object(p.patch))
+            .await
+        {
+            Ok(()) => ok_text("Frame updated"),
+            Err(e) => err_text(e.to_string()),
+        }
+    }
+
+    /// Remove a frame from a patch. The modules in it stay in the patch, in
+    /// no frame.
+    #[tool]
+    async fn remove_frame(
+        &self,
+        Parameters(p): Parameters<RemoveFrameParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match self.ma.remove_frame(&p.patch_id, &p.frame_id).await {
+            Ok(()) => ok_text("Frame removed"),
+            Err(e) => err_text(e.to_string()),
+        }
+    }
+
+    /// Put a module into a frame, or take it out of its frame. A module of a
+    /// shared type (its definition has "shared": true) cannot be in a frame.
+    #[tool]
+    async fn set_module_frame(
+        &self,
+        Parameters(p): Parameters<SetModuleFrameParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match self
+            .ma
+            .set_module_frame(&p.patch_id, &p.module_id, p.frame)
+            .await
+        {
+            Ok(()) => ok_text("Module frame updated"),
             Err(e) => err_text(e.to_string()),
         }
     }
@@ -2041,6 +2188,7 @@ mod tests {
                         y: None,
                         width: None,
                         height: None,
+                        frame: None,
                     }))
                     .await,
             )
@@ -2423,6 +2571,207 @@ mod tests {
             }
         }
 
+        const SHARED_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
+
+        async fn add_frame(server: &McpServer, args: JsonValue) -> CallToolResult {
+            let params = serde_json::from_value(args).expect("frame args");
+            complete(server.add_frame(Parameters(params)).await)
+        }
+
+        async fn add_module_in_frame(
+            server: &McpServer,
+            patch_id: &str,
+            def_name: &str,
+            frame: &str,
+        ) -> CallToolResult {
+            complete(
+                server
+                    .add_module(Parameters(AddModuleParams {
+                        patch_id: patch_id.to_string(),
+                        def_name: def_name.to_string(),
+                        configs: None,
+                        x: None,
+                        y: None,
+                        width: None,
+                        height: None,
+                        frame: Some(frame.to_string()),
+                    }))
+                    .await,
+            )
+        }
+
+        async fn set_module_frame(
+            server: &McpServer,
+            patch_id: &str,
+            module_id: &str,
+            frame: Option<&str>,
+        ) -> CallToolResult {
+            server
+                .set_module_frame(Parameters(SetModuleFrameParams {
+                    patch_id: patch_id.to_string(),
+                    module_id: module_id.to_string(),
+                    frame: frame.map(str::to_string),
+                }))
+                .await
+                .unwrap()
+        }
+
+        async fn update_frame(
+            server: &McpServer,
+            patch_id: &str,
+            frame_id: &str,
+            patch: JsonValue,
+        ) -> CallToolResult {
+            server
+                .update_frame(Parameters(UpdateFrameParams {
+                    patch_id: patch_id.to_string(),
+                    frame_id: frame_id.to_string(),
+                    patch: json_map(patch),
+                }))
+                .await
+                .unwrap()
+        }
+
+        #[tokio::test]
+        async fn frame_tools_edit_the_frames_of_a_patch() {
+            let (_, server, patch_id) = setup().await;
+
+            let result = add_frame(
+                &server,
+                serde_json::json!({ "patch_id": patch_id, "key": "thread", "x": 240, "title": "Chat" }),
+            )
+            .await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+            let frame = result_json(&result);
+            assert_eq!(frame["key"], "thread");
+            assert_eq!(frame["x"], 240.0);
+            assert_eq!(frame["title"], "Chat");
+            let frame_id = frame["id"].as_str().unwrap().to_string();
+
+            let result =
+                add_module_in_frame(&server, &patch_id, McpNumberedModule::DEF_NAME, &frame_id)
+                    .await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+            let module = result_json(&result);
+            assert_eq!(module["frame"], frame_id.as_str());
+            let module_id = module["id"].as_str().unwrap().to_string();
+
+            let result = set_module_frame(&server, &patch_id, &module_id, None).await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+            let spec = patch_spec_json(&server, &patch_id).await;
+            assert!(spec["modules"][0].get("frame").is_none());
+
+            let result = set_module_frame(&server, &patch_id, &module_id, Some(&frame_id)).await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+            let result = update_frame(
+                &server,
+                &patch_id,
+                &frame_id,
+                serde_json::json!({ "key": "user", "title": null }),
+            )
+            .await;
+            assert!(!is_error(&result), "{}", result_text(&result));
+            let spec = patch_spec_json(&server, &patch_id).await;
+            assert_eq!(spec["modules"][0]["frame"], frame_id.as_str());
+            assert_eq!(spec["frames"][0]["key"], "user");
+            assert!(spec["frames"][0].get("title").is_none());
+
+            let result = server
+                .remove_frame(Parameters(RemoveFrameParams {
+                    patch_id: patch_id.clone(),
+                    frame_id,
+                }))
+                .await
+                .unwrap();
+            assert!(!is_error(&result), "{}", result_text(&result));
+            let spec = patch_spec_json(&server, &patch_id).await;
+            assert!(spec.get("frames").is_none());
+            assert!(spec["modules"][0].get("frame").is_none());
+        }
+
+        #[tokio::test]
+        async fn frame_tools_reject_what_a_patch_cannot_have() {
+            let (_, server, patch_id) = setup().await;
+            let rejected = |result: &CallToolResult, text: &str| {
+                assert!(is_error(result), "{}", result_text(result));
+                assert!(
+                    result_text(result).contains(text),
+                    "{}",
+                    result_text(result)
+                );
+            };
+            let frame =
+                result_json(&add_frame(&server, serde_json::json!({ "patch_id": patch_id })).await);
+            let frame_id = frame["id"].as_str().unwrap();
+
+            // A parent that does not exist, and one that does.
+            let result = add_frame(
+                &server,
+                serde_json::json!({ "patch_id": patch_id, "parent": "missing" }),
+            )
+            .await;
+            rejected(&result, "Frame missing not found");
+            let result = add_frame(
+                &server,
+                serde_json::json!({ "patch_id": patch_id, "parent": frame_id }),
+            )
+            .await;
+            rejected(&result, "not supported");
+
+            // A frame inside itself.
+            let result = update_frame(
+                &server,
+                &patch_id,
+                frame_id,
+                serde_json::json!({ "parent": frame_id }),
+            )
+            .await;
+            rejected(&result, "inside itself");
+
+            // A module in a frame the patch does not have.
+            let result =
+                add_module_in_frame(&server, &patch_id, McpNumberedModule::DEF_NAME, "missing")
+                    .await;
+            rejected(&result, "Frame missing not found");
+
+            // A module of a shared type in a frame, added there or moved there.
+            let result = add_module_in_frame(&server, &patch_id, SHARED_DEF, frame_id).await;
+            rejected(&result, "cannot be in a frame");
+            assert_eq!(
+                patch_spec_json(&server, &patch_id).await["modules"],
+                serde_json::json!([])
+            );
+            let shared = AddModuleParams {
+                patch_id: patch_id.clone(),
+                def_name: SHARED_DEF.to_string(),
+                configs: None,
+                x: None,
+                y: None,
+                width: None,
+                height: None,
+                frame: None,
+            };
+            let added = result_json(&complete(server.add_module(Parameters(shared)).await));
+            let shared_id = added["id"].as_str().unwrap();
+            let result = set_module_frame(&server, &patch_id, shared_id, Some(frame_id)).await;
+            rejected(&result, "cannot be in a frame");
+
+            // The frame of a module is not a field update_module_spec changes.
+            let result = server
+                .update_module_spec(Parameters(UpdateModuleSpecParams {
+                    module_id: shared_id.to_string(),
+                    patch: json_map(serde_json::json!({ "frame": frame_id })),
+                }))
+                .await
+                .unwrap();
+            rejected(&result, "set_module_frame");
+
+            let spec = patch_spec_json(&server, &patch_id).await;
+            assert_eq!(spec["frames"].as_array().unwrap().len(), 1);
+            assert!(spec["frames"][0].get("parent").is_none());
+            assert!(spec["modules"][0].get("frame").is_none());
+        }
+
         #[test]
         fn list_tools_carries_output_schema_for_converted_tools() {
             let tools = McpServer::tool_router().list_all();
@@ -2440,6 +2789,7 @@ mod tests {
                 "get_patch_sides",
                 "get_patch_instances",
                 "add_module",
+                "add_frame",
                 "get_module_errors",
                 "get_external_outputs",
             ] {
