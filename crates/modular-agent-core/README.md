@@ -165,6 +165,21 @@ Every external trigger creates a `ModuleContext` that travels with the values it
 
 ### Explicit Executions and Typed Streams
 
+This section and the composition APIs below require the **`structured-execution`**
+Cargo feature, which is disabled by default. Enable it on `modular-agent-core` for
+Rust APIs, or on `modular-agent-std` for the execution and event nodes as well:
+
+```toml
+modular-agent-std = { version = "0.36", features = ["structured-execution"] }
+```
+
+Without the feature, execution APIs, stream delivery state, and the new nodes are
+not compiled. Legacy Value delivery, `StreamEvent`, and `FlowLocal` remain available.
+`test-utils` does not enable the feature. Cargo features are additive: another
+dependency can enable core's feature even when the standard library's is off.
+That combination is supported; stateful legacy nodes reject streams when their
+dedicated stream implementation is unavailable.
+
 The Rust API can opt into finite, structured execution without changing existing
 patch JSON or legacy modules. `ModularAgent::start_execution(patch, context, body)`
 starts a body with an `ExecutionScope` and returns an `ExecutionHandle`. Each call
@@ -190,8 +205,12 @@ running patch and optionally an existing instance named by the context.
 For a graph boundary, register `scope.subscribe_output(module, port, policy,
 capacity)` before feeding `scope.input_stream(module, port, policy, capacity)`.
 Module arguments are exact runtime ids, including copied ids for an instance.
-Modules opt in by implementing `AsModule::process_stream(ctx, port, StreamInput)`;
-the default returns an unsupported-contract error. A module opens its output with
+The default `AsModule::process_stream(ctx, port, StreamInput)` calls `process`
+for each item and forwards endings, including empty branches. It supports
+synchronous transforms and filters whose outputs finish before `process` returns.
+Stateful or deferred handlers override `allows_stream_adapter()` to return false
+(this hook is always available) and provide their own feature-gated `process_stream`.
+Direct implementations of `Module` reject streams by default. A module opens its output with
 `ma.open_output_stream(ctx, module_id, port).await`, sends values with `send`, and
 closes it with `finish(StreamOutcome)`. Track separate output handles per incoming
 `StreamId` when inputs can interleave. Forwarding or merging endings is explicit.
@@ -213,8 +232,12 @@ Patch stop, instance release, and shutdown cancel and join their executions.
 
 Legacy `StreamEvent` values, `FlowLocal`, and ordinary `process` remain unchanged.
 Typed execution contexts cannot be sent through legacy value output or channels;
-config ports are also unsupported. JSON boundaries, visual execution-policy nodes,
-and migration of existing modules are separate follow-ups.
+config ports are also unsupported. The standard library provides Run (four
+execution policies), For Each, Subflow Return, Collect, and event operators when
+its feature is enabled. Run/For Each currently require one wired body path ending
+at Subflow Return; branching, cycles, and nested Run/For Each are unsupported.
+See the [walkthrough and migration limits](../../examples/execution/README.md).
+General boundary serialization and migration of remaining modules are follow-ups.
 
 ### Finite Calls and Composition
 

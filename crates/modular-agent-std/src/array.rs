@@ -341,6 +341,11 @@ struct MapModule {
 impl AsModule for MapModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -423,6 +428,11 @@ struct CollectModule {
 impl AsModule for CollectModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -512,6 +522,11 @@ struct CollectOkModule {
 impl AsModule for CollectOkModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -744,6 +759,11 @@ impl ZipToArrayModule {
 impl AsModule for ZipToArrayModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,

@@ -68,7 +68,9 @@ use modular_agent_macros::modular_agent;
 
 use crate::channel::ChannelKey;
 use crate::context::ModuleContext;
-use crate::error::{Error, Result};
+use crate::error::Result;
+#[cfg(feature = "structured-execution")]
+use crate::error::Error;
 use crate::modular_agent::ModularAgent;
 use crate::module::{AsModule, Module, ModuleData, ModuleStatus};
 use crate::output::ModuleOutput;
@@ -134,6 +136,7 @@ impl ExternalChannelOutModule {
 impl AsModule for ExternalChannelOutModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -274,6 +277,7 @@ struct LocalChannelOutModule {
 impl AsModule for LocalChannelOutModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,

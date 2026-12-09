@@ -40,27 +40,35 @@
 //! - `mcp` - Model Context Protocol integration (enabled by default)
 //! - `mcp-server` - Built-in MCP server exposing flow-editing tools over streamable HTTP
 //! - `test-utils` - Testing utilities including TestProbeModule
+//! - `structured-execution` - Structured child calls, managed streams and scoped state (opt-in)
 
 mod channel;
 mod channel_module;
+#[cfg(feature = "structured-execution")]
 mod composition;
 mod config;
 mod context;
 mod definition;
 mod edge;
+mod delivery;
 mod env;
 mod error;
+#[cfg(feature = "structured-execution")]
 mod execution;
+#[cfg(feature = "structured-execution")]
 mod execution_local;
+#[cfg(feature = "structured-execution")]
 mod execution_queue;
 mod flow_local;
 mod id;
 mod instance;
 mod instance_module;
+#[cfg(feature = "structured-execution")]
 mod managed_stream;
 mod message;
 mod modular_agent;
 mod module;
+#[cfg(feature = "structured-execution")]
 mod module_scope;
 mod output;
 mod patch;
@@ -120,18 +128,24 @@ pub extern crate self as modular_agent_core;
 pub use modular_agent_macros::modular_agent;
 
 pub use channel::{ChannelKey, ChannelScope};
+#[cfg(feature = "structured-execution")]
 pub use composition::{
     BranchResult, CallBody, CallHandle, CallResult, FailurePolicy, GroupOptions, GroupResult,
     OutputSubflowCall, ResultOrder, StreamCollector, SubflowCall, SubflowPort, call_body,
 };
 pub use config::{ModuleConfigs, ModuleConfigsMap};
-pub use context::{InputOrigin, ModuleContext};
+pub use context::ModuleContext;
+#[cfg(feature = "structured-execution")]
+pub use context::InputOrigin;
 pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
+#[cfg(feature = "structured-execution")]
 pub use execution::{ExecutionHandle, ExecutionId, ExecutionOutcome, ExecutionScope};
+#[cfg(feature = "structured-execution")]
 pub use execution_local::ExecutionLocal;
+#[cfg(feature = "structured-execution")]
 pub use execution_queue::{
     AdmissionPolicy, ExecutionPolicy, ExecutionQueue, ExecutionQueueOptions, RequestHandle,
     RequestResult,
@@ -143,6 +157,7 @@ pub use llm::{
     ContentBlock, Message, MessageContent, MessageEvent, ToolCall, ToolCallFunction, Usage,
     estimate_context_tokens, estimate_message_tokens,
 };
+#[cfg(feature = "structured-execution")]
 pub use managed_stream::{
     StreamHandle, StreamId, StreamInput, StreamNotification, StreamOutcome, StreamReceiver,
 };
@@ -150,6 +165,7 @@ pub use modular_agent::{EventEnvelope, ModularAgent, ModularAgentEvent, QueueDep
 pub use module::{
     AsModule, HasModuleData, Module, ModuleData, ModuleLogLevel, ModuleStatus, new_module_boxed,
 };
+#[cfg(feature = "structured-execution")]
 pub use module_scope::ModuleScope;
 pub use output::ModuleOutput;
 pub use patch::{Patch, PatchInfo, validate_patch_name};

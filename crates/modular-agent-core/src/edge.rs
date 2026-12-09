@@ -4,9 +4,13 @@
 //! from `output()`, and the target module's loop pops from all of its incoming
 //! queues in turn through an [`Inlet`].
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+#[cfg(feature = "structured-execution")]
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
+#[cfg(feature = "structured-execution")]
+use std::sync::Weak;
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -15,7 +19,9 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::context::ModuleContext;
-use crate::managed_stream::{Delivery, ManagedStream, StreamId};
+use crate::delivery::Delivery;
+#[cfg(feature = "structured-execution")]
+use crate::managed_stream::{ManagedStream, StreamId};
 use crate::value::Value;
 
 /// Queue capacity of a connection that does not set one.
@@ -58,6 +64,7 @@ pub(crate) enum Pushed {
 struct EdgeState {
     items: VecDeque<(ModuleContext, Delivery)>,
     data_len: usize,
+    #[cfg(feature = "structured-execution")]
     streams: HashMap<StreamId, Weak<ManagedStream>>,
     open: bool,
 }
@@ -88,6 +95,7 @@ impl EdgeQueue {
             state: Mutex::new(EdgeState {
                 items: VecDeque::new(),
                 data_len: 0,
+                #[cfg(feature = "structured-execution")]
                 streams: HashMap::new(),
                 open: false,
             }),
@@ -134,9 +142,7 @@ impl EdgeQueue {
     ) -> std::result::Result<Pushed, (ModuleContext, Value)> {
         self.try_push_delivery(ctx, Delivery::Value(value))
             .map_err(|(ctx, delivery)| {
-                let Delivery::Value(value) = delivery else {
-                    unreachable!()
-                };
+                let value = delivery.into_value();
                 (ctx, value)
             })
     }
@@ -147,7 +153,7 @@ impl EdgeQueue {
         value: Delivery,
     ) -> std::result::Result<Pushed, (ModuleContext, Delivery)> {
         let mut state = self.state.lock();
-        if !state.open || (matches!(value, Delivery::Stream(_)) && ctx.is_cancelled()) {
+        if !state.open || value.is_cancelled(&ctx) {
             return Ok(Pushed::Closed);
         }
         let mut evicted = None;
@@ -234,6 +240,7 @@ impl EdgeQueue {
         let mut state = self.state.lock();
         let item = state.items.pop_front()?;
         if item.1.terminal() {
+            #[cfg(feature = "structured-execution")]
             if let Some(id) = item.1.stream_id() {
                 state.streams.remove(&id);
             }
@@ -252,24 +259,31 @@ impl EdgeQueue {
     /// Discards what is queued and makes waiting producers give up. Returns
     /// the number of values discarded.
     fn close(&self) -> usize {
-        let (items, streams) = {
+        #[cfg(feature = "structured-execution")]
+        let streams;
+        let items = {
             let mut state = self.state.lock();
             state.open = false;
             state.data_len = 0;
-            (
-                std::mem::take(&mut state.items),
-                std::mem::take(&mut state.streams),
-            )
+            #[cfg(feature = "structured-execution")]
+            {
+                streams = std::mem::take(&mut state.streams);
+            }
+            std::mem::take(&mut state.items)
         };
-        let dropped = items.len();
-        for stream in streams.values().filter_map(Weak::upgrade) {
-            stream.destination_closed();
+        #[cfg(feature = "structured-execution")]
+        {
+            for stream in streams.values().filter_map(Weak::upgrade) {
+                stream.destination_closed();
+            }
         }
+        let dropped = items.len();
         drop(items);
         self.space.notify_waiters();
         dropped
     }
 
+    #[cfg(feature = "structured-execution")]
     pub(crate) fn watch_stream(&self, stream: &Arc<ManagedStream>) -> bool {
         let mut state = self.state.lock();
         if !state.open {
@@ -279,10 +293,12 @@ impl EdgeQueue {
         true
     }
 
+    #[cfg(feature = "structured-execution")]
     pub(crate) fn unwatch_stream(&self, id: StreamId) {
         self.state.lock().streams.remove(&id);
     }
 
+    #[cfg(feature = "structured-execution")]
     pub(crate) fn discard_stream(&self, id: StreamId) {
         let discarded = {
             let mut state = self.state.lock();
@@ -403,9 +419,7 @@ impl Inlet {
     #[cfg(test)]
     pub(crate) fn pop(&self, owner: u64) -> Option<(String, ModuleContext, Value)> {
         self.pop_delivery(owner).map(|(port, ctx, delivery)| {
-            let Delivery::Value(value) = delivery else {
-                panic!("typed stream in legacy test")
-            };
+            let value = delivery.into_value();
             (port, ctx, value)
         })
     }

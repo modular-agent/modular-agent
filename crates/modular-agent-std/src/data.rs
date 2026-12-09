@@ -405,6 +405,11 @@ impl ZipToObjectModule {
 impl AsModule for ZipToObjectModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,

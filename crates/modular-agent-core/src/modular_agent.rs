@@ -123,7 +123,9 @@ impl ConnectionTarget {
 /// ```
 #[derive(Clone)]
 pub struct ModularAgent {
+    #[cfg(feature = "structured-execution")]
     pub(crate) executions: Arc<crate::execution::Executions>,
+    #[cfg(feature = "structured-execution")]
     pub(crate) stream_outputs: Arc<crate::managed_stream::StreamOutputs>,
     // module id -> module
     pub(crate) modules: Arc<Mutex<FnvIndexMap<String, SharedModule>>>,
@@ -246,7 +248,9 @@ impl ModularAgent {
             module_tokens: Default::default(),
             module_statuses: Default::default(),
             context_tokens: Default::default(),
+            #[cfg(feature = "structured-execution")]
             executions: Default::default(),
+            #[cfg(feature = "structured-execution")]
             stream_outputs: Default::default(),
             instances: Default::default(),
             saved_store: Arc::new(RwLock::new(Arc::new(InMemorySavedStore::new()))),
@@ -2045,7 +2049,8 @@ impl ModularAgent {
                         continue;
                     }
                     ma.emit_module_input(module_id_clone.clone(), port.clone());
-                    if let crate::managed_stream::Delivery::Stream(delivery) = delivery {
+                    #[cfg(feature = "structured-execution")]
+                    if let crate::delivery::Delivery::Stream(delivery) = delivery {
                         let scope = delivery.stream.scope.for_delivery(ctx.clone());
                         let ctx = ctx.with_execution(scope.clone());
                         tracing::debug!(target: TARGET, execution = scope.id().0,
@@ -2065,9 +2070,7 @@ impl ModularAgent {
                         drop(delivery);
                         continue;
                     }
-                    let crate::managed_stream::Delivery::Value(value) = delivery else {
-                        unreachable!()
-                    };
+                    let value = delivery.into_value();
                     let flow = ctx.id();
                     let span = process_span(&at, &module_id_clone, &def_name, flow, &port);
                     let fut = async {
@@ -2391,6 +2394,7 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
+        #[cfg(feature = "structured-execution")]
         if let Some(scope) = ctx.execution() {
             scope.check()?;
             if let Some(callback) = ctx.stream_output.clone() {
@@ -2432,6 +2436,7 @@ impl ModularAgent {
         port: String,
         value: Value,
     ) -> Result<()> {
+        #[cfg(feature = "structured-execution")]
         if let Some(scope) = ctx.execution() {
             scope.check()?;
             return Err(Error::ExecutionContract(

@@ -361,7 +361,7 @@ mod tests {
                     name: "modular-agent-std".into(),
                     description: "Standard modules".into(),
                     in_tree: true,
-                    available_features: vec!["image".into(), "yaml".into()],
+                    available_features: vec!["image".into(), "yaml".into(), "structured-execution".into()],
                     default_features: vec!["image".into(), "yaml".into()],
                     conflicts: vec![],
                     default_for: vec!["desktop".into(), "cli".into()],
@@ -466,6 +466,21 @@ mod tests {
         ));
         // The CLI does not link the Tauri plugin.
         assert!(!out.contains("tauri-plugin-modular-agent"));
+    }
+
+    #[test]
+    fn structured_execution_is_explicit_for_both_apps() {
+        for app in [AppKind::Cli, AppKind::Desktop] {
+            let config = BuildConfig {
+                modules: vec![entry(
+                    "modular-agent-std",
+                    Some(ModuleSource::Workspace),
+                    Some(vec!["image".into(), "yaml".into(), "structured-execution".into()]),
+                )],
+            };
+            let out = manifest_after("structured-execution", app, &config);
+            assert!(out.contains("features = [\"image\", \"yaml\", \"structured-execution\"]"));
+        }
     }
 
     #[test]

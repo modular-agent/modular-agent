@@ -130,6 +130,7 @@ impl ModularAgent {
     /// # }
     /// ```
     pub async fn write_channel(&self, channel: &ChannelKey, ctx: ModuleContext, value: Value) {
+        #[cfg(feature = "structured-execution")]
         if let Some(scope) = ctx.execution() {
             scope.fail(crate::Error::ExecutionContract(
                 "typed executions cannot write legacy channels".into(),

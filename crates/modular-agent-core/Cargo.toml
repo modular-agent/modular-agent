@@ -19,7 +19,7 @@ base64 = { version = "0.23", optional = true }
 chrono = { version = "0.4", optional = true, default-features = false, features = ["clock"] }
 fnv = "1"
 # Structured calls and tool execution use bounded sets of concurrent futures.
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 # Random node ids for patch files. Same version uuid resolves to, so the
 # default build gains no crate.
 getrandom = "0.4"
@@ -65,8 +65,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 
 [features]
 default = ["file", "image", "llm", "mcp"]
-# Compatibility alias: composition now needs this dependency in every build.
-futures-util = []
+structured-execution = ["futures-util"]
+# Preserve the existing dependency feature for LLM consumers.
+futures-util = ["dep:futures-util"]
 file = []
 image = ["photon-rs", "base64"]
 # tokio/fs + tokio/io-util: used only by the session module (JSONL persistence).
@@ -125,3 +126,11 @@ required-features = ["mcp"]
 name = "cli"
 path = "examples/cli.rs"
 required-features = ["file"]
+
+[[test]]
+name = "execution_test"
+required-features = ["structured-execution"]
+
+[[test]]
+name = "composition_test"
+required-features = ["structured-execution"]

@@ -1,4 +1,5 @@
 //! Typed streams on the engine's queues, separate from the legacy Value encoding.
+use crate::delivery::{Delivery, StreamDelivery};
 use crate::edge::{EdgeQueue, Inlet, Pushed};
 use crate::execution::WorkGuard;
 use crate::instance::Route;
@@ -39,28 +40,6 @@ pub enum StreamNotification {
 pub struct StreamInput {
     pub stream_id: StreamId,
     pub notification: StreamNotification,
-}
-
-pub(crate) struct StreamDelivery {
-    pub input: StreamInput,
-    pub stream: Arc<ManagedStream>,
-    pub _work: WorkGuard,
-}
-
-pub(crate) enum Delivery {
-    Value(Value),
-    Stream(StreamDelivery),
-}
-impl Delivery {
-    pub(crate) fn terminal(&self) -> bool {
-        matches!(self, Self::Stream(s) if matches!(s.input.notification, StreamNotification::End(_)))
-    }
-    pub(crate) fn stream_id(&self) -> Option<StreamId> {
-        match self {
-            Self::Stream(s) => Some(s.input.stream_id),
-            _ => None,
-        }
-    }
 }
 
 type OutputKey = (ExecutionId, String, String);

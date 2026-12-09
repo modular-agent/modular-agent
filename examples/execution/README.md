@@ -1,5 +1,9 @@
 # Execution nodes: Desktop walkthrough
 
+These examples require the opt-in `modular-agent-std/structured-execution` Cargo
+feature. Enable it through ma-config or the commands below. It also enables the
+core execution APIs; no new execution/event nodes are registered in a default build.
+
 Open this directory as a Desktop workspace. The patches do not start automatically.
 Open a patch in the editor, use Fit View (bottom left) to see the entire graph,
 and turn on Run patch (top right). Click inside an Object Input node's JSON field
@@ -33,7 +37,7 @@ and repeats the sequence after a restart. It exercises the Input and Map nodes,
 real connections, and output channels, rather than invoking event operators directly:
 
 ```sh
-cargo test -p modular-agent-core -p modular-agent-macros -p modular-agent-std --features modular-agent-core/test-utils,modular-agent-core/workspace,modular-agent-std/test-utils --tests events_values_patch_file -- --nocapture
+cargo test -p modular-agent-core -p modular-agent-macros -p modular-agent-std --features modular-agent-core/test-utils,modular-agent-core/workspace,modular-agent-std/test-utils,modular-agent-std/structured-execution --tests events_values_patch_file -- --nocapture
 ```
 
 This patch checks plain Value delivery. Managed-stream completion and cancellation
@@ -97,7 +101,7 @@ input returns `[]`, since completion is explicit even when there are no values.
 For local development, from `apps/desktop` run:
 
 ```sh
-npm run tauri dev -- -- --workspace ../../examples/execution
+npm run tauri dev -- --features modular-agent-std/structured-execution -- --workspace ../../examples/execution
 ```
 
 The workspace path is relative to the launched executable's working directory;
@@ -107,5 +111,5 @@ The same wiring, ordering, cancellation, filtering, queue admission, and reload
 contracts are exercised headlessly with:
 
 ```sh
-cargo test -p modular-agent-std --features test-utils --test execution_test
+cargo test -p modular-agent-std --features test-utils,structured-execution --test execution_test
 ```

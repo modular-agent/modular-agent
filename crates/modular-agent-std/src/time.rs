@@ -54,6 +54,7 @@ const THROTTLE_INTERVAL_DEFAULT: &str = "1s";
 struct DelayModule {
     data: ModuleData,
     num_waiting_data: Arc<Mutex<i64>>,
+    #[cfg(feature = "structured-execution")]
     stream_workers: Arc<
         Mutex<
             std::collections::HashMap<
@@ -78,6 +79,7 @@ fn item_delay(value: &Value, path: &str, fixed: i64) -> Result<Duration> {
     Ok(Duration::from_millis(ms as u64))
 }
 
+#[cfg(feature = "structured-execution")]
 struct DelayWorker {
     workers: Arc<
         Mutex<
@@ -89,6 +91,7 @@ struct DelayWorker {
     >,
     stream: modular_agent_core::StreamId,
 }
+#[cfg(feature = "structured-execution")]
 impl Drop for DelayWorker {
     fn drop(&mut self) {
         self.workers.lock().unwrap().remove(&self.stream);
@@ -101,10 +104,12 @@ impl AsModule for DelayModule {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
             num_waiting_data: Arc::new(Mutex::new(0)),
+            #[cfg(feature = "structured-execution")]
             stream_workers: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
     }
 
+    #[cfg(feature = "structured-execution")]
     async fn stop(&mut self) -> Result<()> {
         let handles = self
             .stream_workers
@@ -122,6 +127,11 @@ impl AsModule for DelayModule {
         Ok(())
     }
 
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         ctx: ModuleContext,
@@ -304,6 +314,11 @@ impl IntervalTimerModule {
 impl AsModule for IntervalTimerModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -520,6 +535,11 @@ impl ScheduleTimerModule {
 impl AsModule for ScheduleTimerModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -664,6 +684,11 @@ impl ThrottleTimeModule {
 impl AsModule for ThrottleTimeModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    fn allows_stream_adapter(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,

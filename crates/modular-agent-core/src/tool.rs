@@ -1105,6 +1105,7 @@ impl CustomToolModule {
 impl AsModule for CustomToolModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -1431,6 +1432,7 @@ pub struct RunToolCallsModule {
 impl AsModule for RunToolCallsModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -1599,6 +1601,7 @@ pub struct LoopControlModule {
 impl AsModule for LoopControlModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,
@@ -1696,6 +1699,7 @@ pub struct CallToolModule {
 impl AsModule for CallToolModule {
     // This operator has a separate lifetime/buffering contract. Reject before
     // changing state until its managed-stream semantics are implemented.
+    #[cfg(feature = "structured-execution")]
     async fn process_stream(
         &mut self,
         _: ModuleContext,

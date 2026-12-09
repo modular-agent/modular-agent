@@ -219,6 +219,7 @@ pub struct InstanceInfo {
 /// What core keeps about a module outside the module's own lock, which
 /// `process()` holds for as long as it runs.
 struct Node {
+    #[cfg(feature = "structured-execution")]
     def_name: String,
     inputs: Vec<String>,
     outputs: Vec<String>,
@@ -817,6 +818,7 @@ impl ModularAgent {
         };
         self.instances.live.fetch_sub(1, Ordering::Relaxed);
         instance.released.cancel();
+        #[cfg(feature = "structured-execution")]
         self.finish_executions(patch_id, Some(id)).await;
         for module_id in instance.modules.values() {
             if let Err(e) = self.remove_module_internal(module_id).await {
@@ -1007,6 +1009,7 @@ impl ModularAgent {
 
     /// Resolve a single wired stream path without taking any module mutex.
     /// Unconnected filter outputs are allowed; branching, cycles and missing ends are not.
+    #[cfg(feature = "structured-execution")]
     pub fn resolve_output_subflow(
         &self,
         source: &str,
@@ -1101,6 +1104,7 @@ impl ModularAgent {
             .is_some_and(|def| def.shared);
         let frame = instance.map(InstanceKey::frame_id).or(frame);
         let node = Node {
+            #[cfg(feature = "structured-execution")]
             def_name: spec.def_name.clone(),
             inputs: spec.inputs.clone().unwrap_or_default(),
             outputs: spec.outputs.clone().unwrap_or_default(),
@@ -1247,6 +1251,7 @@ impl ModularAgent {
 
     // Delivery
 
+    #[cfg(feature = "structured-execution")]
     pub(crate) fn with_execution_owner<T>(
         &self,
         patch_id: &str,
@@ -1274,6 +1279,7 @@ impl ModularAgent {
         Ok(registered)
     }
 
+    #[cfg(feature = "structured-execution")]
     pub(crate) fn validate_execution_port(
         &self,
         scope: &crate::ExecutionScope,
