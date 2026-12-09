@@ -8,7 +8,7 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{format_ident, quote};
 use syn::{
-    Expr, ItemStruct, Meta, MetaList, Type, ext::IdentExt, parse_macro_input, parse_quote,
+    Expr, Item, Meta, MetaList, Type, ext::IdentExt, parse_macro_input, parse_quote,
     punctuated::Punctuated, spanned::Spanned, token::Comma,
 };
 
@@ -22,6 +22,11 @@ use syn::{
 /// # Requirements
 ///
 /// The struct must have a `data: ModuleData` field.
+/// Alternatively, annotate a concrete type alias of a local generic module:
+/// `type DebounceModule = EventModule<Debounce>;`. The aliased type supplies its
+/// own `HasModuleData` and `AsModule` implementations; the macro only generates
+/// metadata helpers and registration. Annotate at most one alias per concrete
+/// type, since aliases share their target's inherent methods.
 ///
 /// # Attributes
 ///
@@ -150,9 +155,9 @@ use syn::{
 #[proc_macro_attribute]
 pub fn modular_agent(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr with Punctuated<Meta, Comma>::parse_terminated);
-    let item_struct = parse_macro_input!(item as ItemStruct);
+    let item = parse_macro_input!(item as Item);
 
-    match expand_modular_agent(args, item_struct) {
+    match expand_modular_agent(args, item) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.into_compile_error().into(),
     }
@@ -214,16 +219,36 @@ enum ConfigSpec {
 
 fn expand_modular_agent(
     args: Punctuated<Meta, Comma>,
-    item: ItemStruct,
+    item: Item,
 ) -> syn::Result<proc_macro2::TokenStream> {
-    let has_data_field = item.fields.iter().any(|f| match (&f.ident, &f.ty) {
-        (Some(ident), Type::Path(tp)) if ident == "data" => tp
-            .path
-            .segments
-            .last()
-            .map(|seg| seg.ident == "ModuleData")
-            .unwrap_or(false),
-        _ => false,
+    let (ident, generics, attrs, fields) = match &item {
+        Item::Struct(item) => (&item.ident, &item.generics, &item.attrs, Some(&item.fields)),
+        Item::Type(item) => {
+            if !item.generics.params.is_empty() {
+                return Err(syn::Error::new_spanned(
+                    &item.generics,
+                    "#[modular_agent] requires a concrete type alias for registration",
+                ));
+            }
+            (&item.ident, &item.generics, &item.attrs, None)
+        }
+        _ => {
+            return Err(syn::Error::new_spanned(
+                &item,
+                "#[modular_agent] expects a struct or a concrete type alias",
+            ));
+        }
+    };
+    let has_data_field = fields.is_none_or(|fields| {
+        fields.iter().any(|f| match (&f.ident, &f.ty) {
+            (Some(ident), Type::Path(tp)) if ident == "data" => tp
+                .path
+                .segments
+                .last()
+                .map(|seg| seg.ident == "ModuleData")
+                .unwrap_or(false),
+            _ => false,
+        })
     });
 
     if !has_data_field {
@@ -399,20 +424,18 @@ fn expand_modular_agent(
 
     // Fall back to doc comments when no explicit `description` is provided.
     if parsed.description.is_none()
-        && let Some(doc) = extract_doc_comment(&item.attrs)
+        && let Some(doc) = extract_doc_comment(attrs)
     {
         let lit = syn::LitStr::new(&doc, Span::call_site());
         parsed.description = Some(parse_quote! { #lit });
     }
 
-    let ident = &item.ident;
-    let generics = item.generics.clone();
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     // Fields of type `Saved<..>` or `SavedJournal<..>`, found the way
     // `data: ModuleData` is: by the last segment of the type's path.
-    let saved_fields: Vec<_> = item
-        .fields
-        .iter()
+    let saved_fields: Vec<_> = fields
+        .into_iter()
+        .flat_map(|fields| fields.iter())
         .filter_map(|f| match (&f.ident, &f.ty) {
             (Some(ident), Type::Path(tp))
                 if tp
@@ -440,17 +463,21 @@ fn expand_modular_agent(
             }
         }
     };
-    let data_impl = quote! {
-        impl #impl_generics ::modular_agent_core::HasModuleData for #ident #ty_generics #where_clause {
-            fn data(&self) -> &::modular_agent_core::ModuleData {
-                &self.data
-            }
+    let data_impl = if fields.is_none() {
+        quote! {}
+    } else {
+        quote! {
+            impl #impl_generics ::modular_agent_core::HasModuleData for #ident #ty_generics #where_clause {
+                fn data(&self) -> &::modular_agent_core::ModuleData {
+                    &self.data
+                }
 
-            fn mut_data(&mut self) -> &mut ::modular_agent_core::ModuleData {
-                &mut self.data
-            }
+                fn mut_data(&mut self) -> &mut ::modular_agent_core::ModuleData {
+                    &mut self.data
+                }
 
-            #saved_fields_impl
+                #saved_fields_impl
+            }
         }
     };
 
@@ -1533,6 +1560,39 @@ fn extract_doc_comment(attrs: &[syn::Attribute]) -> Option<String> {
         .trim()
         .to_string();
     if text.is_empty() { None } else { Some(text) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_rejects_generic_aliases_and_invalid_items() {
+        for (item, message) in [
+            (
+                parse_quote!(
+                    type Generic<T> = Adapter<T>;
+                ),
+                "concrete type alias",
+            ),
+            (
+                parse_quote!(
+                    struct MissingData {}
+                ),
+                "data: ModuleData",
+            ),
+            (
+                parse_quote!(
+                    fn not_a_module() {}
+                ),
+                "struct or a concrete type alias",
+            ),
+        ] {
+            let args = parse_quote!(title = "Test", category = "Tests");
+            let error = expand_modular_agent(args, item).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
 }
 
 fn custom_config_call(method: &str, cfg: CustomConfig) -> syn::Result<proc_macro2::TokenStream> {
