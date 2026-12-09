@@ -307,6 +307,18 @@
           "markdownDescription": "Denies the add_connection command without any pre-configured scope."
         },
         {
+          "description": "Enables the add_frame command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-add-frame",
+          "markdownDescription": "Enables the add_frame command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the add_frame command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-add-frame",
+          "markdownDescription": "Denies the add_frame command without any pre-configured scope."
+        },
+        {
           "description": "Enables the add_module command without any pre-configured scope.",
           "type": "string",
           "const": "allow-add-module",
@@ -535,6 +547,18 @@
           "markdownDescription": "Denies the remove_connection command without any pre-configured scope."
         },
         {
+          "description": "Enables the remove_frame command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-remove-frame",
+          "markdownDescription": "Enables the remove_frame command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_frame command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-remove-frame",
+          "markdownDescription": "Denies the remove_frame command without any pre-configured scope."
+        },
+        {
           "description": "Enables the remove_module command without any pre-configured scope.",
           "type": "string",
           "const": "allow-remove-module",
@@ -607,6 +631,18 @@
           "markdownDescription": "Denies the set_module_configs command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_module_frame command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-module-frame",
+          "markdownDescription": "Enables the set_module_frame command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_module_frame command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-module-frame",
+          "markdownDescription": "Denies the set_module_frame command without any pre-configured scope."
+        },
+        {
           "description": "Enables the start_module command without any pre-configured scope.",
           "type": "string",
           "const": "allow-start-module",
@@ -655,6 +691,18 @@
           "markdownDescription": "Denies the stop_patch command without any pre-configured scope."
         },
         {
+          "description": "Enables the update_frame_spec command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-frame-spec",
+          "markdownDescription": "Enables the update_frame_spec command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_frame_spec command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-frame-spec",
+          "markdownDescription": "Denies the update_frame_spec command without any pre-configured scope."
+        },
+        {
           "description": "Enables the update_module_spec command without any pre-configured scope.",
           "type": "string",
           "const": "allow-update-module-spec",
@@ -691,10 +739,10 @@
           "markdownDescription": "Denies the write_channel command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-new-patch`\n- `allow-add-patch`\n- `allow-add-patch-with-name`\n- `allow-remove-patch`\n- `allow-start-patch`\n- `allow-stop-patch`\n- `allow-open-patch-from-file`\n- `allow-save-patch`\n- `allow-get-patch-spec`\n- `allow-update-patch-spec`\n- `allow-get-patch-info`\n- `allow-get-patch-infos`\n- `allow-get-patch-instances`\n- `allow-get-instance-spec`\n- `allow-get-module-definition`\n- `allow-get-module-definitions`\n- `allow-get-module-spec`\n- `allow-update-module-spec`\n- `allow-new-module-spec`\n- `allow-add-module`\n- `allow-remove-module`\n- `allow-add-connection`\n- `allow-remove-connection`\n- `allow-add-modules-and-connections`\n- `allow-start-module`\n- `allow-stop-module`\n- `allow-get-module-statuses`\n- `allow-set-module-configs`\n- `allow-get-global-configs`\n- `allow-get-global-configs-map`\n- `allow-set-global-configs`\n- `allow-set-global-configs-map`\n- `allow-write-channel`",
+          "description": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-new-patch`\n- `allow-add-patch`\n- `allow-add-patch-with-name`\n- `allow-remove-patch`\n- `allow-start-patch`\n- `allow-stop-patch`\n- `allow-open-patch-from-file`\n- `allow-save-patch`\n- `allow-get-patch-spec`\n- `allow-update-patch-spec`\n- `allow-get-patch-info`\n- `allow-get-patch-infos`\n- `allow-get-patch-instances`\n- `allow-get-instance-spec`\n- `allow-add-frame`\n- `allow-update-frame-spec`\n- `allow-remove-frame`\n- `allow-set-module-frame`\n- `allow-get-module-definition`\n- `allow-get-module-definitions`\n- `allow-get-module-spec`\n- `allow-update-module-spec`\n- `allow-new-module-spec`\n- `allow-add-module`\n- `allow-remove-module`\n- `allow-add-connection`\n- `allow-remove-connection`\n- `allow-add-modules-and-connections`\n- `allow-start-module`\n- `allow-stop-module`\n- `allow-get-module-statuses`\n- `allow-set-module-configs`\n- `allow-get-global-configs`\n- `allow-get-global-configs-map`\n- `allow-set-global-configs`\n- `allow-set-global-configs-map`\n- `allow-write-channel`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-new-patch`\n- `allow-add-patch`\n- `allow-add-patch-with-name`\n- `allow-remove-patch`\n- `allow-start-patch`\n- `allow-stop-patch`\n- `allow-open-patch-from-file`\n- `allow-save-patch`\n- `allow-get-patch-spec`\n- `allow-update-patch-spec`\n- `allow-get-patch-info`\n- `allow-get-patch-infos`\n- `allow-get-patch-instances`\n- `allow-get-instance-spec`\n- `allow-get-module-definition`\n- `allow-get-module-definitions`\n- `allow-get-module-spec`\n- `allow-update-module-spec`\n- `allow-new-module-spec`\n- `allow-add-module`\n- `allow-remove-module`\n- `allow-add-connection`\n- `allow-remove-connection`\n- `allow-add-modules-and-connections`\n- `allow-start-module`\n- `allow-stop-module`\n- `allow-get-module-statuses`\n- `allow-set-module-configs`\n- `allow-get-global-configs`\n- `allow-get-global-configs-map`\n- `allow-set-global-configs`\n- `allow-set-global-configs-map`\n- `allow-write-channel`"
+          "markdownDescription": "Default permissions for the plugin\n#### This default permission set includes:\n\n- `allow-new-patch`\n- `allow-add-patch`\n- `allow-add-patch-with-name`\n- `allow-remove-patch`\n- `allow-start-patch`\n- `allow-stop-patch`\n- `allow-open-patch-from-file`\n- `allow-save-patch`\n- `allow-get-patch-spec`\n- `allow-update-patch-spec`\n- `allow-get-patch-info`\n- `allow-get-patch-infos`\n- `allow-get-patch-instances`\n- `allow-get-instance-spec`\n- `allow-add-frame`\n- `allow-update-frame-spec`\n- `allow-remove-frame`\n- `allow-set-module-frame`\n- `allow-get-module-definition`\n- `allow-get-module-definitions`\n- `allow-get-module-spec`\n- `allow-update-module-spec`\n- `allow-new-module-spec`\n- `allow-add-module`\n- `allow-remove-module`\n- `allow-add-connection`\n- `allow-remove-connection`\n- `allow-add-modules-and-connections`\n- `allow-start-module`\n- `allow-stop-module`\n- `allow-get-module-statuses`\n- `allow-set-module-configs`\n- `allow-get-global-configs`\n- `allow-get-global-configs-map`\n- `allow-set-global-configs`\n- `allow-set-global-configs-map`\n- `allow-write-channel`"
         }
       ]
     }

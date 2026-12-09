@@ -198,6 +198,36 @@ export async function getInstanceSpec(
   });
 }
 
+// frames
+
+/** Adds a frame to a patch and returns its id; a frame without an id gets a new one. */
+export async function addFrame(patchId: string, frame: FrameSpec): Promise<string> {
+  return await invoke<string>("plugin:modular-agent|add_frame", { patchId, frame });
+}
+
+/** Updates a frame's `key` and extensions; a null value removes an extension. */
+export async function updateFrameSpec(
+  patchId: string,
+  frameId: string,
+  value: Partial<FrameSpec>,
+): Promise<void> {
+  await invoke<void>("plugin:modular-agent|update_frame_spec", { patchId, frameId, value });
+}
+
+/** Removes a frame. The modules in it stay in the patch, in no frame. */
+export async function removeFrame(patchId: string, frameId: string): Promise<void> {
+  await invoke<void>("plugin:modular-agent|remove_frame", { patchId, frameId });
+}
+
+/** Puts a module into a frame, or with null into none. */
+export async function setModuleFrame(
+  patchId: string,
+  moduleId: string,
+  frame: string | null,
+): Promise<void> {
+  await invoke<void>("plugin:modular-agent|set_module_frame", { patchId, moduleId, frame });
+}
+
 // module
 
 export async function getModuleDefinition(defName: string): Promise<ModuleDefinition | null> {

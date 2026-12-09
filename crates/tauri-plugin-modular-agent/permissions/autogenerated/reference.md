@@ -18,6 +18,10 @@ Default permissions for the plugin
 - `allow-get-patch-infos`
 - `allow-get-patch-instances`
 - `allow-get-instance-spec`
+- `allow-add-frame`
+- `allow-update-frame-spec`
+- `allow-remove-frame`
+- `allow-set-module-frame`
 - `allow-get-module-definition`
 - `allow-get-module-definitions`
 - `allow-get-module-spec`
@@ -69,6 +73,32 @@ Enables the add_connection command without any pre-configured scope.
 <td>
 
 Denies the add_connection command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:allow-add-frame`
+
+</td>
+<td>
+
+Enables the add_frame command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:deny-add-frame`
+
+</td>
+<td>
+
+Denies the add_frame command without any pre-configured scope.
 
 </td>
 </tr>
@@ -570,6 +600,32 @@ Denies the remove_connection command without any pre-configured scope.
 <tr>
 <td>
 
+`modular-agent:allow-remove-frame`
+
+</td>
+<td>
+
+Enables the remove_frame command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:deny-remove-frame`
+
+</td>
+<td>
+
+Denies the remove_frame command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `modular-agent:allow-remove-module`
 
 </td>
@@ -726,6 +782,32 @@ Denies the set_module_configs command without any pre-configured scope.
 <tr>
 <td>
 
+`modular-agent:allow-set-module-frame`
+
+</td>
+<td>
+
+Enables the set_module_frame command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:deny-set-module-frame`
+
+</td>
+<td>
+
+Denies the set_module_frame command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `modular-agent:allow-start-module`
 
 </td>
@@ -823,6 +905,32 @@ Enables the stop_patch command without any pre-configured scope.
 <td>
 
 Denies the stop_patch command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:allow-update-frame-spec`
+
+</td>
+<td>
+
+Enables the update_frame_spec command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:deny-update-frame-spec`
+
+</td>
+<td>
+
+Denies the update_frame_spec command without any pre-configured scope.
 
 </td>
 </tr>

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-update-frame-spec"
+description = "Enables the update_frame_spec command without any pre-configured scope."
+commands.allow = ["update_frame_spec"]
+
+[[permission]]
+identifier = "deny-update-frame-spec"
+description = "Denies the update_frame_spec command without any pre-configured scope."
+commands.deny = ["update_frame_spec"]
