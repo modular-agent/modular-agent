@@ -13,7 +13,6 @@ permissions = [
     "allow-update-patch-spec",
     "allow-get-patch-info",
     "allow-get-patch-infos",
-    "allow-get-patch-sides",
     "allow-get-patch-instances",
     "allow-get-instance-spec",
     "allow-get-module-definition",

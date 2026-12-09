@@ -971,15 +971,14 @@ impl AsModule for ListToolsModule {
 /// When called, it forwards the arguments to the `tool_in` output port
 /// and waits for a response on the `tool_out` input port.
 ///
-/// The modules connected between `tool_in` and `tool_out` are copied for each
-/// instance of the patch, and by default every call runs in an instance of
-/// its own: calls made at the same time share no state. The instance is
-/// released once the call has its result (or has timed out or been
-/// cancelled) and nothing is under way in it any more.
+/// Put the modules between `tool_in` and `tool_out` into a frame: they are
+/// then copied for each instance of the frame, and by default every call runs
+/// in an instance of its own, so calls made at the same time share no state.
+/// The instance is released once the call has its result (or has timed out
+/// or been cancelled) and nothing is under way in it any more. Without a
+/// frame the modules exist once, and every call runs in them.
 ///
-/// These modules connect to the rest of the patch only through Exit Instance
-/// and Enter Instance. A connection from one of them straight to a module
-/// the instances share (External Out, say) delivers nothing.
+/// The Custom Tool itself stays outside the frame.
 ///
 /// # Configuration
 ///
@@ -989,16 +988,18 @@ impl AsModule for ListToolsModule {
 /// * `timeout_secs` - Seconds to wait for the workflow's result before timing
 ///   out (default: 300). `0` waits indefinitely. On timeout the caller receives
 ///   a tool result with `is_error: true` so the LLM can recover.
-/// * `instance` - The instance of the patch a call runs in (default:
+/// * `instance` - The instance of the frame a call runs in (default:
 ///   `per_call`):
 ///   * `per_call` - An instance made for the call
 ///   * `inherit` - One instance for each instance the callers run in, kept
 ///     until the patch stops: the calls of one conversation share state. A
-///     caller that runs in no instance gets the patch as the editor shows it
-///   * `none` - The patch as the editor shows it, for every call
+///     caller that runs in no instance gets the modules as the editor shows
+///     them
+///   * `none` - The modules as the editor shows them, for every call
 ///
-///   With `inherit` and `none`, one flow must not have two calls to the tool
-///   under way at once: their results cannot be told apart.
+///   With `inherit` and `none`, and without a frame, one flow must not have
+///   two calls to the tool under way at once: their results cannot be told
+///   apart.
 ///
 /// # Ports
 ///
@@ -1008,8 +1009,8 @@ impl AsModule for ListToolsModule {
     title="Custom Tool",
     category=CATEGORY,
     shared,
-    instance_inputs=[PORT_TOOL_OUT],
-    instance_outputs=[PORT_TOOL_IN],
+    inputs=[PORT_TOOL_OUT],
+    outputs=[PORT_TOOL_IN],
     string_config(name=CONFIG_TOOL_NAME),
     text_config(name=CONFIG_TOOL_DESCRIPTION),
     object_config(name=CONFIG_TOOL_PARAMETERS),
@@ -1024,7 +1025,7 @@ pub struct CustomToolModule {
     pending: PendingCalls,
 }
 
-/// The instance of its patch a Custom Tool runs a call in.
+/// The instance of the frame beyond `tool_in` a Custom Tool runs a call in.
 #[derive(Clone, Copy)]
 enum CallInstance {
     PerCall,
@@ -1061,25 +1062,35 @@ type PendingCalls = Arc<Mutex<HashMap<CallKey, oneshot::Sender<Value>>>>;
 
 impl CustomToolModule {
     /// Returns `ctx` naming the instance a call runs in when none is made
-    /// for it.
-    fn call_context(&self, instance: CallInstance, ctx: ModuleContext) -> ModuleContext {
+    /// for it. `frame` is the frame beyond `tool_in`.
+    fn call_context(
+        &self,
+        instance: CallInstance,
+        frame: Option<&str>,
+        ctx: ModuleContext,
+    ) -> ModuleContext {
         let own = |key: &crate::InstanceKey| key.patch_id() == self.patch_id();
-        match (instance, ctx.key()) {
+        match (instance, frame, ctx.key()) {
             // The key of another patch names nothing in this one, so it is
             // carried over as a value. Patch ids hold neither separator, which
             // keeps a scoped instance apart from a persistent one whose value
             // happens to be its id.
-            (CallInstance::Inherit, Some(key)) if !own(key) => {
+            (CallInstance::Inherit, Some(frame), Some(key)) if !own(key) => {
                 let separator = match key.id().lifetime {
                     InstanceLifetime::Persistent => '/',
                     InstanceLifetime::Scoped => '#',
                 };
                 let value = format!("{}{separator}{}", key.patch_id(), key.id().value);
-                self.keyed(&ctx, value)
+                self.keyed(&ctx, frame, value)
             }
             // A caller in an instance of this patch would take the call
-            // there with it.
-            (CallInstance::None, Some(key)) if own(key) => ctx.without_key(),
+            // there with it. Without a frame no instance is made for a
+            // call, which then runs as with `none`.
+            (CallInstance::None, _, Some(key)) | (CallInstance::PerCall, None, Some(key))
+                if own(key) =>
+            {
+                ctx.without_key()
+            }
             _ => ctx,
         }
     }
@@ -1246,7 +1257,7 @@ impl CustomTool {
         }
 
         let cancel = ctx.cancel_token().cloned();
-        let (ctx, instance, timeout_secs, pending, ma, module_id, patch_id) = {
+        let (ctx, instance, frame, timeout_secs, pending, ma, module_id, patch_id) = {
             let guard = self.module.lock().await;
             let Some(custom_tool_module) = guard.as_module::<CustomToolModule>() else {
                 return Err(Error::Other("Module is not CustomToolModule".to_string()));
@@ -1260,9 +1271,13 @@ impl CustomTool {
                 Ok(c) => CallInstance::parse(&c.get_string_or(CONFIG_INSTANCE, INSTANCE_PER_CALL))?,
                 Err(_) => CallInstance::PerCall,
             };
+            let frame = custom_tool_module
+                .ma()
+                .target_frame(custom_tool_module.id(), PORT_TOOL_IN)?;
             (
-                custom_tool_module.call_context(instance, ctx),
+                custom_tool_module.call_context(instance, frame.as_deref(), ctx),
                 instance,
+                frame,
                 timeout_secs,
                 custom_tool_module.pending.clone(),
                 custom_tool_module.ma().clone(),
@@ -1299,9 +1314,11 @@ impl CustomTool {
             // Held for as long as the result is awaited, and let go of with
             // this future: on the result, on a timeout and on a cancellation.
             // The instance outlives it while values are still under way.
-            let scoped = match instance {
-                CallInstance::PerCall => Some(ma.create_scoped_instance(&patch_id).await?),
-                CallInstance::Inherit | CallInstance::None => None,
+            let scoped = match (instance, &frame) {
+                (CallInstance::PerCall, Some(frame)) => {
+                    Some(ma.create_scoped_instance(&patch_id, frame).await?)
+                }
+                _ => None,
             };
             let (ctx, key) = match &scoped {
                 Some(scoped) => {

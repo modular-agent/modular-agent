@@ -24,11 +24,12 @@ pub enum ChannelScope {
     Global,
     /// One channel per name in the patch with this id.
     Patch(String),
-    /// One channel per name in one instance of a patch: what a Local In /
-    /// Out copied for the instance uses, so instances do not hear each
-    /// other.
+    /// One channel per name in one instance of a frame of a patch: what a
+    /// Local In / Out copied for the instance uses, so instances do not
+    /// hear each other.
     Instance {
         patch_id: String,
+        frame_id: String,
         instance: InstanceId,
     },
 }
@@ -57,15 +58,18 @@ impl ChannelKey {
         }
     }
 
-    /// The channel `name` of one instance of the patch `patch_id`.
+    /// The channel `name` of one instance of the frame `frame_id` of the
+    /// patch `patch_id`.
     pub fn instance(
         patch_id: impl Into<String>,
+        frame_id: impl Into<String>,
         instance: InstanceId,
         name: impl Into<String>,
     ) -> Self {
         Self {
             scope: ChannelScope::Instance {
                 patch_id: patch_id.into(),
+                frame_id: frame_id.into(),
                 instance,
             },
             name: name.into(),
@@ -78,10 +82,14 @@ impl fmt::Display for ChannelKey {
         match &self.scope {
             ChannelScope::Global => write!(f, "{}", self.name),
             ChannelScope::Patch(patch_id) => write!(f, "{} (patch {})", self.name, patch_id),
-            ChannelScope::Instance { patch_id, instance } => write!(
+            ChannelScope::Instance {
+                patch_id,
+                frame_id,
+                instance,
+            } => write!(
                 f,
-                "{} (patch {}, instance {})",
-                self.name, patch_id, instance.value
+                "{} (patch {}, frame {}, instance {})",
+                self.name, patch_id, frame_id, instance.value
             ),
         }
     }
@@ -235,13 +243,18 @@ impl ModularAgent {
         });
     }
 
-    /// Forgets the channels of one instance of a patch, values included.
-    pub(crate) fn remove_instance_channels(&self, patch_id: &str, instance: &InstanceId) {
+    /// Forgets the channels of one instance of a frame, values included.
+    pub(crate) fn remove_instance_channels(
+        &self,
+        patch_id: &str,
+        frame_id: &str,
+        instance: &InstanceId,
+    ) {
         self.channels.lock().retain(|key, _| {
             !matches!(
                 &key.scope,
-                ChannelScope::Instance { patch_id: id, instance: other }
-                    if id == patch_id && other == instance
+                ChannelScope::Instance { patch_id: id, frame_id: frame, instance: other }
+                    if id == patch_id && frame == frame_id && other == instance
             )
         });
     }

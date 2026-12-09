@@ -9,8 +9,6 @@ const EXTERNAL_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChann
 const EXTERNAL_OUT_DEF: &str = "modular_agent_core::channel_module::ExternalChannelOutModule";
 const LOCAL_IN_DEF: &str = "modular_agent_core::channel_module::LocalChannelInModule";
 const LOCAL_OUT_DEF: &str = "modular_agent_core::channel_module::LocalChannelOutModule";
-const ENTER_INSTANCE_DEF: &str = "modular_agent_core::instance_module::EnterInstanceModule";
-const EXIT_INSTANCE_DEF: &str = "modular_agent_core::instance_module::ExitInstanceModule";
 
 fn counter(id: &str) -> ModuleSpec {
     ModuleSpec {
@@ -231,22 +229,6 @@ async fn types_that_cannot_be_copied_are_shared() {
     assert!(!def(LOCAL_IN_DEF).shared);
     assert!(!def(LOCAL_OUT_DEF).shared);
     assert!(!def(COUNTER_DEF).shared);
-
-    // The modules instances begin and end at are shared, with one port on
-    // the instance side.
-    let enter = def(ENTER_INSTANCE_DEF);
-    assert!(enter.shared);
-    assert!(enter.instance_inputs.is_empty());
-    assert_eq!(enter.instance_outputs, ["value"]);
-    let exit = def(EXIT_INSTANCE_DEF);
-    assert!(exit.shared);
-    assert_eq!(exit.instance_inputs, ["value"]);
-    assert!(exit.instance_outputs.is_empty());
-    // The instance-side port is a port like the other.
-    for def in [&enter, &exit] {
-        assert_eq!(def.inputs.as_deref().unwrap(), ["value"]);
-        assert_eq!(def.outputs.as_deref().unwrap(), ["value"]);
-    }
 
     ma.quit();
 }

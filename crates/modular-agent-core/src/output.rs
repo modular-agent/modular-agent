@@ -32,6 +32,12 @@ pub trait ModuleOutput {
     ///
     /// Call it from a module's own tasks (timers, listeners) too, so they are
     /// paced by their consumers instead of dropping values.
+    ///
+    /// Fails when a connection leads into a frame that reads a key and the
+    /// value names no instance of it
+    /// ([`Error::FrameKeyMissing`](crate::Error::FrameKeyMissing)); the
+    /// other connections have delivered the value by then. Returned from
+    /// `process()`, the error goes out on the module's `err` port.
     fn output<S: Into<String>>(
         &self,
         ctx: ModuleContext,

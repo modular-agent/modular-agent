@@ -129,10 +129,8 @@ impl PatchSpec {
 }
 
 /// A region of a patch: the modules in it are the ones copied for each
-/// instance of the frame.
-///
-/// For now a frame is only declared: it is stored and edited, and a running
-/// patch does not read it.
+/// instance of the frame. A value that enters the frame on a connection
+/// from outside it runs in the instance its [`key`](Self::key) names.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct FrameSpec {
     /// Identifier of this frame within its patch, the same across loads.

@@ -24,12 +24,9 @@ export type ModuleDefinition = {
   configs?: ModuleConfigSpecs | null;
   global_configs?: ModuleGlobalConfigs | null;
   hints?: Record<string, any>;
-  // A node of the type exists once in its patch, with its ports on the
-  // shared side. Absent: the node takes the side of what it is connected to.
+  // A node of the type exists once in its patch and cannot be put into a
+  // frame.
   shared?: boolean;
-  // Ports of a shared type that are on the instance side.
-  instance_inputs?: string[];
-  instance_outputs?: string[];
 };
 
 export type ModuleConfigSpecs = Record<string, ModuleConfigSpec>;
@@ -113,20 +110,13 @@ export type InstanceId = {
 };
 
 export type InstanceInfo = {
+  // Id of the frame the instance is of.
+  frame: string;
   id: InstanceId;
   // The patch's structure has changed since the instance was made.
   stale: boolean;
   // Node id -> id of the module that stands for the node in this instance.
   modules: Record<string, string>;
-};
-
-export type PatchSides = {
-  // Ids of the modules that are copied for each instance. Every other
-  // module of the patch is shared.
-  per_instance: string[];
-  // Connections that join a per-instance module to a shared-side port.
-  // They deliver nothing.
-  invalid_connections: ConnectionSpec[];
 };
 
 // patch
@@ -187,22 +177,23 @@ export async function getPatchInfos(): Promise<PatchInfo[]> {
 
 // instances
 
-export async function getPatchSides(patchId: string): Promise<PatchSides> {
-  return await invoke<PatchSides>("plugin:modular-agent|get_patch_sides", { patchId });
-}
-
-/** The instances of a patch, the primary one excepted, oldest first. */
+/** The instances of a patch's frames, frame by frame, oldest first. */
 export async function getPatchInstances(patchId: string): Promise<InstanceInfo[]> {
   return await invoke<InstanceInfo[]>("plugin:modular-agent|get_patch_instances", { patchId });
 }
 
 /**
- * What an instance runs, as a patch spec: its copies, under their own module
- * ids, and the shared modules the patch has now.
+ * What an instance of a frame runs, as a patch spec: its copies, under their
+ * own module ids, and the modules the patch has outside the frame now.
  */
-export async function getInstanceSpec(patchId: string, instance: InstanceId): Promise<PatchSpec> {
+export async function getInstanceSpec(
+  patchId: string,
+  frameId: string,
+  instance: InstanceId,
+): Promise<PatchSpec> {
   return await invoke<PatchSpec>("plugin:modular-agent|get_instance_spec", {
     patchId,
+    frameId,
     instance,
   });
 }

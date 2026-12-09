@@ -1,11 +1,11 @@
 <script lang="ts">
-  import type { InstanceId } from "tauri-plugin-modular-agent-api";
+  import type { InstanceInfo } from "tauri-plugin-modular-agent-api";
 
   import { Badge } from "$lib/components/ui/badge/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
 
   import { useEditor } from "./context.svelte";
-  import { instanceKey } from "./instances";
+  import { instanceKey, type InstanceRef } from "./instances";
 
   const editor = useEditor();
 
@@ -17,15 +17,20 @@
     editor.selectedInstance ? instanceKey(editor.selectedInstance) : PRIMARY,
   );
 
+  // The frames that have an instance, in the order core lists them. A frame
+  // has no name, so it is told from the others by its place here.
+  const frames = $derived([...new Set(editor.instances.map((i: InstanceInfo) => i.frame))]);
+
   // A scoped instance is named by a generated id, which says nothing beyond
   // telling one from another.
-  function label(id: InstanceId): string {
-    return id.lifetime === "scoped" ? `call ${id.value.slice(0, 8)}` : id.value;
+  function label({ frame, id }: InstanceRef): string {
+    const name = id.lifetime === "scoped" ? `call ${id.value.slice(0, 8)}` : id.value;
+    return frames.length > 1 ? `${name} (frame ${frames.indexOf(frame) + 1})` : name;
   }
 
   function select(key: string) {
-    const instance = editor.instances.find((i) => instanceKey(i.id) === key);
-    void editor.selectInstance(instance?.id ?? null);
+    const instance = editor.instances.find((i) => instanceKey(i) === key);
+    void editor.selectInstance(instance ?? null);
   }
 </script>
 
@@ -39,9 +44,9 @@
       </Select.Trigger>
       <Select.Content class="max-h-80">
         <Select.Item value={PRIMARY}>Primary</Select.Item>
-        {#each editor.instances as instance (instanceKey(instance.id))}
-          <Select.Item value={instanceKey(instance.id)}>
-            <span class="truncate">{label(instance.id)}</span>
+        {#each editor.instances as instance (instanceKey(instance))}
+          <Select.Item value={instanceKey(instance)}>
+            <span class="truncate">{label(instance)}</span>
             {#if instance.stale}
               <span class="text-muted-foreground text-xs" title={STALE_HINT}>outdated</span>
             {/if}

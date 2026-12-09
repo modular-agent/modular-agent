@@ -90,9 +90,11 @@ fn configured_name(spec: &ModuleSpec) -> Option<String> {
 /// The channel `name` a Local In / Out uses: its patch's, or its instance's
 /// own when the module is a copy made for an instance.
 fn local_channel(module: &impl Module, name: &str) -> ChannelKey {
-    match module.instance() {
-        Some(instance) => ChannelKey::instance(module.patch_id(), instance.clone(), name),
-        None => ChannelKey::patch(module.patch_id(), name),
+    match (module.instance_frame(), module.instance()) {
+        (Some(frame_id), Some(instance)) => {
+            ChannelKey::instance(module.patch_id(), frame_id, instance.clone(), name)
+        }
+        _ => ChannelKey::patch(module.patch_id(), name),
     }
 }
 

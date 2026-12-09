@@ -952,32 +952,12 @@ struct CreatePatchResponse {
 }
 
 #[derive(Serialize, JsonSchema)]
-struct GetPatchSidesResponse {
-    /// Ids of the modules that are copied for each instance of the patch.
-    /// Every other module is shared: it exists once and serves all
-    /// instances.
-    per_instance: Vec<String>,
-    /// Connections that join a per-instance module to a shared one without
-    /// passing through Enter Instance or Exit Instance. Values sent on them
-    /// are discarded.
-    invalid_connections: Vec<ConnectionEnds>,
-}
-
-#[derive(Serialize, JsonSchema)]
-struct ConnectionEnds {
-    source: String,
-    source_handle: String,
-    target: String,
-    target_handle: String,
-}
-
-#[derive(Serialize, JsonSchema)]
 struct GetPatchInstancesResponse {
-    /// Instances besides the primary one, oldest first. Each entry carries
-    /// id (lifetime: "persistent" or "scoped", and value: the key), stale
-    /// (modules or connections changed since, so an instance made now would
-    /// differ) and modules (node id -> id of the instance's copy of that
-    /// module).
+    /// Instances of the patch's frames, frame by frame, oldest first. Each
+    /// entry carries frame (id of the frame), id (lifetime: "persistent" or
+    /// "scoped", and value: the key), stale (the patch changed since, so an
+    /// instance made now would differ) and modules (node id -> id of the
+    /// instance's copy of that module).
     instances: Vec<JsonValue>,
 }
 
@@ -1085,39 +1065,9 @@ impl McpServer {
         }
     }
 
-    /// Get which modules of a patch are copied for each instance, and which
-    /// connections are invalid. Modules between an Enter Instance and an
-    /// Exit Instance, or between the tool_in and tool_out of a Custom Tool,
-    /// are per-instance; a connection that joins one of them to a shared
-    /// module directly delivers nothing. Call it after editing connections
-    /// around those modules: invalid_connections should be empty.
-    #[tool]
-    async fn get_patch_sides(
-        &self,
-        Parameters(p): Parameters<PatchIdParams>,
-    ) -> Result<Json<GetPatchSidesResponse>, CallToolResult> {
-        let sides = self
-            .ma
-            .get_patch_sides(&p.patch_id)
-            .map_err(|e| err(e.to_string()))?;
-        Ok(Json(GetPatchSidesResponse {
-            per_instance: sides.per_instance,
-            invalid_connections: sides
-                .invalid_connections
-                .into_iter()
-                .map(|connection| ConnectionEnds {
-                    source: connection.source,
-                    source_handle: connection.source_handle,
-                    target: connection.target,
-                    target_handle: connection.target_handle,
-                })
-                .collect(),
-        }))
-    }
-
-    /// List the instances a running patch has besides its primary one. A
-    /// patch gets one per key that reaches an Enter Instance, and one per
-    /// call of a Custom Tool for as long as the call runs.
+    /// List the instances the frames of a running patch have. A frame gets
+    /// one per key that enters it, and one per call of a Custom Tool whose
+    /// tool_in leads into it, for as long as the call runs.
     #[tool]
     async fn get_patch_instances(
         &self,
@@ -1442,10 +1392,11 @@ impl McpServer {
     }
 
     /// Add a frame to a patch. Returns the created frame spec including its
-    /// assigned id (needed for add_module and set_module_frame). A frame
-    /// declares which modules are copied for each instance: the ones put in
-    /// it. For now it is only stored with the patch, and a running patch
-    /// does not read it.
+    /// assigned id (needed for add_module and set_module_frame). The
+    /// modules put in a frame are copied for each instance of it, and a
+    /// value entering the frame goes to the instance its key names. Leave
+    /// modules that start flows from outside events (listeners, External
+    /// In) and the Custom Tool itself outside.
     #[tool]
     async fn add_frame(
         &self,
@@ -2786,7 +2737,6 @@ mod tests {
                 "list_patches",
                 "create_patch",
                 "get_patch_spec",
-                "get_patch_sides",
                 "get_patch_instances",
                 "add_module",
                 "add_frame",

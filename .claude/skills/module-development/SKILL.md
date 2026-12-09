@@ -98,10 +98,10 @@ Policy only — not implemented yet. Do not restructure descriptions in anticipa
 
 ## Sharing
 
-A patch can run as several instances. The modules between an Enter Instance and an
-Exit Instance are copied for each instance; the modules outside them exist once. Which
-side a node is on follows from its connections, so most module types say nothing. A
-type that must exist once says so:
+A patch can have frames, and a frame can run as several instances. The modules in a
+frame are copied for each of its instances; the modules in no frame exist once. Whether
+a node is copied is up to where the patch author puts it, so most module types say
+nothing. A type that must exist once says so:
 
 ```rust
 #[modular_agent(
@@ -113,24 +113,21 @@ type that must exist once says so:
 
 The flag is about where a flow goes, not about saving resources:
 
-- `shared` — a node exists once in its patch and its ports are on the shared side. For
-  a type that starts flows from outside events (a file watcher, a microphone, a
-  listener): a copy per instance would handle every event once per instance. Also for a
-  type whose node is itself a process-wide endpoint, so that a copy has no meaning: one
-  that registers under a process-wide name (Custom Tool, External In / Out). A patch
-  author sends its values into the instances through an Enter Instance, unless the
-  type has ports on the instance side itself.
-- `instance_inputs = [...]` / `instance_outputs = [...]` — ports of a `shared` type that
-  are on the instance side: what is connected to them is copied for each instance.
-  Only for a type that is itself a way into or out of the instances (Enter Instance,
-  Exit Instance, Custom Tool). A value sent
-  from such an output with `self.keyed(&ctx, key)` goes to the instance `key` names.
-  They are ports without being listed in `inputs` / `outputs` as well, and come after
-  the ports listed there; list one in both only to place it among them.
-- Neither, for a type that only holds something expensive or exclusive: a connection, a
+- `shared` — a node exists once in its patch and cannot be put into a frame. For a type
+  that starts flows from outside events (a file watcher, a microphone, a listener): a
+  copy per instance would handle every event once per instance. Also for a type whose
+  node is itself a process-wide endpoint, so that a copy has no meaning: one that
+  registers under a process-wide name (Custom Tool, External In / Out). A patch author
+  connects it to the modules in a frame; the frame's `key` says which instance each of
+  its values goes to.
+- Not for a type that only holds something expensive or exclusive: a connection, a
   client, a device, a model. Keep that in core's resources, keyed by its configuration
   (see "DB connection caching") and let the nodes be copied; every node, in any patch,
   then uses the one resource.
+
+A value that enters a frame without the key the frame asks for is not delivered there,
+and the `output()` that sent it returns an error. Return it from `process()`: it then
+leaves on the module's `err` port.
 
 ## UI Hints
 

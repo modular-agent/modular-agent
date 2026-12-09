@@ -116,6 +116,17 @@ pub enum Error {
     #[error("A module of type \"{0}\" cannot be in a frame")]
     SharedModuleInFrame(String),
 
+    /// A value sent into a frame names no instance of it: the frame reads a
+    /// key at `path`, the value has none there, and its flow is in no
+    /// instance of the frame.
+    #[error("Frame {frame}: the value has no key at `{path}`")]
+    FrameKeyMissing { frame: String, path: String },
+
+    /// The connections leaving a port lead into more than one frame, where
+    /// one instance is to be named for all of them.
+    #[error("The connections from {0} lead into more than one frame")]
+    AmbiguousFrame(String),
+
     /// The patch is not running, so no instance of it can be made.
     #[error("Patch {0} is not running")]
     PatchNotRunning(String),

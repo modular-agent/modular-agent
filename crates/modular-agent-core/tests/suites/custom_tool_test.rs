@@ -11,13 +11,11 @@ use crate::common::modules::{
 use crate::common::net::{Net, instance_count, until};
 
 const CUSTOM_TOOL_DEF: &str = "modular_agent_core::tool::CustomToolModule";
-const ENTER_DEF: &str = "modular_agent_core::instance_module::EnterInstanceModule";
-const EXIT_DEF: &str = "modular_agent_core::instance_module::ExitInstanceModule";
 
 const TOOL_IN: &str = "tool_in";
 const TOOL_OUT: &str = "tool_out";
 
-/// The port Enter Instance, Exit Instance and the probe take values on.
+/// The port the probe takes values on.
 const VALUE: &str = "value";
 
 type ToolHandle = Arc<Box<dyn Tool + Send + Sync>>;
@@ -36,13 +34,15 @@ async fn custom_tool(net: &Net, name: &str, configs: &[(&str, Value)]) -> String
     net.module(CUSTOM_TOOL_DEF, &all).await
 }
 
-/// A Custom Tool whose calls a counter answers: the result of a call is the
-/// number of calls the counter of its instance has seen.
-async fn counting_tool(net: &Net, name: &str, configs: &[(&str, Value)]) {
+/// A Custom Tool whose calls a counter in a frame answers: the result of a
+/// call is the number of calls the counter of its instance has seen. Returns
+/// the frame.
+async fn counting_tool(net: &Net, name: &str, configs: &[(&str, Value)]) -> String {
     let tool = custom_tool(net, name, configs).await;
     let counter = net.module(CounterModule::DEF_NAME, &[]).await;
     net.connect((&tool, TOOL_IN), (&counter, PORT_IN)).await;
     net.connect((&counter, PORT_COUNT), (&tool, TOOL_OUT)).await;
+    net.frame("", &[&counter]).await
 }
 
 async fn start(net: &Net, name: &str) -> ToolHandle {
@@ -71,6 +71,7 @@ async fn calls_at_the_same_time_run_in_instances_of_their_own() {
     net.connect((&tool, TOOL_IN), (&slow, PORT_IN)).await;
     net.connect((&slow, PORT_OUT), (&counter, PORT_IN)).await;
     net.connect((&counter, PORT_COUNT), (&tool, TOOL_OUT)).await;
+    net.frame("", &[&slow, &counter]).await;
     let tool = start(&net, name).await;
 
     let calls: Vec<_> = (0..2)
@@ -107,6 +108,7 @@ async fn calls_from_one_flow_each_get_their_own_result() {
         .await;
     net.connect((&tool, TOOL_IN), (&echo, PORT_IN)).await;
     net.connect((&echo, PORT_OUT), (&tool, TOOL_OUT)).await;
+    net.frame("", &[&echo]).await;
     let tool = start(&net, name).await;
 
     // The way one flow reaches two Call Tool modules.
@@ -135,13 +137,12 @@ async fn a_branch_still_running_when_the_result_arrives_runs_to_its_end() {
             &[(CONFIG_DELAY_MS, Value::integer(300))],
         )
         .await;
-    let exit = net.module(EXIT_DEF, &[]).await;
     let probe = net.probe().await;
     net.connect((&tool, TOOL_IN), (&answer, PORT_IN)).await;
     net.connect((&answer, PORT_OUT), (&tool, TOOL_OUT)).await;
     net.connect((&tool, TOOL_IN), (&branch, PORT_IN)).await;
-    net.connect((&branch, PORT_OUT), (&exit, VALUE)).await;
-    net.connect((&exit, VALUE), (&probe, VALUE)).await;
+    net.connect((&branch, PORT_OUT), (&probe, VALUE)).await;
+    net.frame("", &[&answer, &branch]).await;
     let tool = start(&net, name).await;
     let probe = net.probe_receiver(&probe).await;
 
@@ -169,6 +170,7 @@ async fn a_result_that_takes_over_a_minute_answers_the_call_by_default() {
         .await;
     net.connect((&tool, TOOL_IN), (&slow, PORT_IN)).await;
     net.connect((&slow, PORT_OUT), (&tool, TOOL_OUT)).await;
+    net.frame("", &[&slow]).await;
     let tool = start(&net, name).await;
 
     let call =
@@ -190,6 +192,7 @@ async fn unanswered_tool(net: &Net, name: &str, timeout_secs: i64) -> ToolHandle
     let tool = custom_tool(net, name, &[("timeout_secs", Value::integer(timeout_secs))]).await;
     let sink = net.module(SlowForwardModule::DEF_NAME, &[]).await;
     net.connect((&tool, TOOL_IN), (&sink, PORT_IN)).await;
+    net.frame("", &[&sink]).await;
     start(net, name).await
 }
 
@@ -232,22 +235,19 @@ async fn inherit_runs_the_calls_of_one_caller_instance_in_one_instance() {
     let name = "custom_tool_test_inherit";
     let ma = setup().await;
     let net = Net::new(&ma);
-    counting_tool(&net, name, &[("instance", Value::string("inherit"))]).await;
+    let frame = counting_tool(&net, name, &[("instance", Value::string("inherit"))]).await;
     let tool = start(&net, name).await;
 
     // The patch that calls: its flows come out of an instance for each key.
     let caller = Net::new(&ma);
     let source = caller.source().await;
-    let enter = caller
-        .module(ENTER_DEF, &[("key", Value::string("key"))])
-        .await;
     let forward = caller.module(SlowForwardModule::DEF_NAME, &[]).await;
-    let exit = caller.module(EXIT_DEF, &[]).await;
     let probe = caller.probe().await;
-    caller.connect((&source, PORT_OUT), (&enter, VALUE)).await;
-    caller.connect((&enter, VALUE), (&forward, PORT_IN)).await;
-    caller.connect((&forward, PORT_OUT), (&exit, VALUE)).await;
-    caller.connect((&exit, VALUE), (&probe, VALUE)).await;
+    caller
+        .connect((&source, PORT_OUT), (&forward, PORT_IN))
+        .await;
+    caller.connect((&forward, PORT_OUT), (&probe, VALUE)).await;
+    caller.frame("key", &[&forward]).await;
     caller.start().await;
     let probe = caller.probe_receiver(&probe).await;
 
@@ -268,8 +268,11 @@ async fn inherit_runs_the_calls_of_one_caller_instance_in_one_instance() {
     assert_eq!(call(&tool, ModuleContext::new()).await, Value::integer(1));
     assert_eq!(instance_count(&net), 2);
 
-    // A caller in an instance of the tool's own patch stays in it.
-    let scoped = ma.create_scoped_instance(&net.patch_id).await.unwrap();
+    // A caller in an instance of the tool's own frame stays in it.
+    let scoped = ma
+        .create_scoped_instance(&net.patch_id, &frame)
+        .await
+        .unwrap();
     for expected in 1..=2 {
         let ctx = scoped.enter(&ModuleContext::new());
         assert_eq!(call(&tool, ctx).await, Value::integer(expected));
@@ -282,11 +285,11 @@ async fn inherit_runs_the_calls_of_one_caller_instance_in_one_instance() {
 }
 
 #[tokio::test]
-async fn without_a_key_every_call_runs_in_the_primary_instance() {
+async fn with_none_every_call_runs_in_the_modules_of_the_spec() {
     let name = "custom_tool_test_none";
     let ma = setup().await;
     let net = Net::new(&ma);
-    counting_tool(&net, name, &[("instance", Value::string("none"))]).await;
+    let frame = counting_tool(&net, name, &[("instance", Value::string("none"))]).await;
     let tool = start(&net, name).await;
 
     for expected in 1..=2 {
@@ -297,10 +300,37 @@ async fn without_a_key_every_call_runs_in_the_primary_instance() {
     }
     assert_eq!(instance_count(&net), 0);
 
-    // Not even a caller in an instance of the tool's own patch moves it.
-    let scoped = ma.create_scoped_instance(&net.patch_id).await.unwrap();
+    // Not even a caller in an instance of the tool's own frame moves it.
+    let scoped = ma
+        .create_scoped_instance(&net.patch_id, &frame)
+        .await
+        .unwrap();
     let ctx = scoped.enter(&ModuleContext::new());
     assert_eq!(call(&tool, ctx).await, Value::integer(3));
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn a_tool_whose_modules_are_in_no_frame_makes_no_instance_for_a_call() {
+    let name = "custom_tool_test_no_frame";
+    let ma = setup().await;
+    let net = Net::new(&ma);
+    let tool = custom_tool(&net, name, &[]).await;
+    let counter = net.module(CounterModule::DEF_NAME, &[]).await;
+    net.connect((&tool, TOOL_IN), (&counter, PORT_IN)).await;
+    net.connect((&counter, PORT_COUNT), (&tool, TOOL_OUT)).await;
+    let tool = start(&net, name).await;
+
+    // One counter takes every call, as with `none`.
+    for expected in 1..=2 {
+        assert_eq!(
+            call(&tool, ModuleContext::new()).await,
+            Value::integer(expected)
+        );
+    }
+    assert_eq!(instance_count(&net), 0);
 
     net.stop().await;
     ma.quit();

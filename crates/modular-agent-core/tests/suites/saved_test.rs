@@ -14,8 +14,6 @@ use crate::common::modules::{
 };
 use crate::common::net::Net;
 
-const ENTER_DEF: &str = "modular_agent_core::instance_module::EnterInstanceModule";
-const EXIT_DEF: &str = "modular_agent_core::instance_module::ExitInstanceModule";
 const SAVED_INSTANCES_DEF: &str = "modular_agent_core::instance_module::SavedInstancesModule";
 
 const PATCH: &str = "Folder/Counters";
@@ -36,13 +34,15 @@ async fn setup_with_dir(dir: &Path) -> ModularAgent {
 /// node ids:
 ///
 /// ```text
-/// source -> Enter Instance (key) -> counter -> Exit Instance -> probe
+/// source -> [counter] -> probe
 /// plain_source -> plain_counter -> plain_probe
 /// ```
 ///
-/// `counter` is copied for each instance; `plain_counter` is not.
+/// `counter` is in a frame that reads its key at `key`, and is copied for
+/// each instance; `plain_counter` is in no frame.
 struct Fixture {
     json: String,
+    frame: String,
     source: String,
     probe: String,
     counter: String,
@@ -56,16 +56,11 @@ async fn fixture() -> Fixture {
     let net = Net::new(&ma);
 
     let source = net.source().await;
-    let enter = net
-        .module(ENTER_DEF, &[("key", Value::string("key"))])
-        .await;
     let counter = net.module(SavedCounterModule::DEF_NAME, &[]).await;
-    let exit = net.module(EXIT_DEF, &[]).await;
     let probe = net.probe().await;
-    net.connect((&source, PORT_OUT), (&enter, "value")).await;
-    net.connect((&enter, "value"), (&counter, PORT_IN)).await;
-    net.connect((&counter, PORT_COUNT), (&exit, "value")).await;
-    net.connect((&exit, "value"), (&probe, "value")).await;
+    net.connect((&source, PORT_OUT), (&counter, PORT_IN)).await;
+    net.connect((&counter, PORT_COUNT), (&probe, "value")).await;
+    let frame = net.frame("key", &[&counter]).await;
 
     let plain_source = net.source().await;
     let plain_counter = net.module(SavedCounterModule::DEF_NAME, &[]).await;
@@ -82,6 +77,7 @@ async fn fixture() -> Fixture {
     };
     let fixture = Fixture {
         json: spec.to_json().unwrap(),
+        frame,
         source: node_id(&source),
         probe: node_id(&probe),
         counter: node_id(&counter),
@@ -96,6 +92,7 @@ async fn fixture() -> Fixture {
 /// The fixture's patch, loaded and running.
 struct Counters {
     net: Net,
+    frame: String,
     source: String,
     probe: ProbeReceiver,
     plain_source: String,
@@ -123,6 +120,7 @@ impl Fixture {
         };
         net.start().await;
         Counters {
+            frame: self.frame.clone(),
             source: module_id(&self.source),
             probe: net.probe_receiver(&module_id(&self.probe)).await,
             plain_source: module_id(&self.plain_source),
@@ -150,7 +148,7 @@ impl Counters {
         count.as_i64().unwrap()
     }
 
-    /// Sends one value to the counter of the primary instance.
+    /// Sends one value to the counter that is in no frame.
     async fn plain_count(&self) -> i64 {
         self.net.emit(&self.plain_source, Value::integer(0)).await;
         let (_, count) = self.plain_probe.recv().await.unwrap();
@@ -215,7 +213,7 @@ async fn a_scoped_instance_and_an_unnamed_patch_save_nothing() {
     let counters = fixture.run(&ma, Some(PATCH)).await;
     for _ in 0..2 {
         let scoped = ma
-            .create_scoped_instance(&counters.net.patch_id)
+            .create_scoped_instance(&counters.net.patch_id, &counters.frame)
             .await
             .unwrap();
         let ctx = scoped.enter(&ModuleContext::new());
@@ -263,7 +261,7 @@ async fn saved_instances_lists_keys(ma: ModularAgent) {
 
     assert_eq!(counters.count("b").await, 1);
     assert_eq!(counters.count("a").await, 1);
-    // The primary instance has a value and no key.
+    // The counter in no frame has a value and no key.
     assert_eq!(counters.plain_count().await, 1);
     assert_eq!(keys().await, serde_json::json!(["a", "b"]));
 

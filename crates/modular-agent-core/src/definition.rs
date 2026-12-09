@@ -71,30 +71,17 @@ pub struct ModuleDefinition {
     #[serde(default, skip_serializing_if = "FnvIndexMap::is_empty")]
     pub hints: FnvIndexMap<String, JsonValue>,
 
-    /// Whether a node of this type exists once in its patch, however many
-    /// instances the patch runs as, with its ports on the shared side.
+    /// Whether a node of this type cannot be in a frame: it exists once in
+    /// its patch, however many instances the frames of the patch have.
     ///
-    /// A node of any other type has no side of its own: it is copied for
-    /// each instance when it is connected to an instance-side port, directly
-    /// or through other such nodes, and exists once otherwise.
+    /// A node of any other type is copied for each instance of the frame it
+    /// is in, and exists once outside the frames.
     ///
     /// For types that start flows from outside events, which a copy per
     /// instance would handle once per instance, and for types whose node is
     /// itself a process-wide endpoint.
     #[serde(default, skip_serializing_if = "<&bool>::not")]
     pub shared: bool,
-
-    /// Input ports of a shared type that are on the instance side: what is
-    /// connected to them is copied for each instance. Each is in `inputs`
-    /// as well.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub instance_inputs: Vec<String>,
-
-    /// Output ports of a shared type that are on the instance side. A value
-    /// leaving one goes to the instance the key in its context names. Each
-    /// is in `outputs` as well.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub instance_outputs: Vec<String>,
 
     /// Factory function to create new module instances.
     #[serde(skip)]
@@ -152,19 +139,6 @@ pub struct ModuleConfigSpec {
 pub type ModuleNewBoxedFn =
     fn(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Box<dyn Module>>;
 
-/// Appends to `ports` the names in `added` it does not have yet.
-fn add_ports(ports: &mut Option<Vec<String>>, added: &[String]) {
-    if added.is_empty() {
-        return;
-    }
-    let ports = ports.get_or_insert_default();
-    for port in added {
-        if !ports.contains(port) {
-            ports.push(port.clone());
-        }
-    }
-}
-
 impl ModuleDefinition {
     /// Creates a new module definition.
     ///
@@ -213,14 +187,12 @@ impl ModuleDefinition {
     /// Sets the input port names. Returns self for method chaining.
     pub fn inputs(mut self, inputs: Vec<&str>) -> Self {
         self.inputs = Some(inputs.into_iter().map(|x| x.into()).collect());
-        add_ports(&mut self.inputs, &self.instance_inputs);
         self
     }
 
     /// Sets the output port names. Returns self for method chaining.
     pub fn outputs(mut self, outputs: Vec<&str>) -> Self {
         self.outputs = Some(outputs.into_iter().map(|x| x.into()).collect());
-        add_ports(&mut self.outputs, &self.instance_outputs);
         self
     }
 
@@ -574,34 +546,10 @@ impl ModuleDefinition {
         self
     }
 
-    /// Makes nodes of this type shared between the instances of a patch.
-    /// Returns self for method chaining.
+    /// Keeps nodes of this type out of the frames of a patch. Returns self
+    /// for method chaining.
     pub fn shared(mut self) -> Self {
         self.shared = true;
-        self
-    }
-
-    /// Sets the input ports a shared type has on the instance side. Returns
-    /// self for method chaining.
-    ///
-    /// They are input ports without being named in [`inputs`](Self::inputs)
-    /// as well, and come after the ones named there. One named in both
-    /// keeps its place among the inputs.
-    pub fn instance_inputs(mut self, ports: Vec<&str>) -> Self {
-        self.instance_inputs = ports.into_iter().map(|x| x.into()).collect();
-        add_ports(&mut self.inputs, &self.instance_inputs);
-        self
-    }
-
-    /// Sets the output ports a shared type has on the instance side. Returns
-    /// self for method chaining.
-    ///
-    /// They are output ports without being named in
-    /// [`outputs`](Self::outputs) as well, and come after the ones named
-    /// there. One named in both keeps its place among the outputs.
-    pub fn instance_outputs(mut self, ports: Vec<&str>) -> Self {
-        self.instance_outputs = ports.into_iter().map(|x| x.into()).collect();
-        add_ports(&mut self.outputs, &self.instance_outputs);
         self
     }
 

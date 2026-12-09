@@ -1,5 +1,6 @@
 use crate::context::ModuleContext;
 use crate::edge::Pushed;
+use crate::error::Result;
 use crate::instance::Route;
 use crate::modular_agent::{ConnectionTarget, ModularAgent};
 use crate::trace::{TARGET, ValuePreview};
@@ -11,53 +12,71 @@ use crate::value::Value;
 /// room takes the value at once; the call then waits on each full `wait`
 /// connection, so a slow consumer holds back the modules that feed it and
 /// nothing else.
+///
+/// Fails when the value names no instance of a frame one of the connections
+/// leads into ([`ModularAgent::route`]). The other connections have
+/// delivered it by then.
 pub(crate) async fn module_out(
     ma: &ModularAgent,
     source: &str,
     ctx: ModuleContext,
     port: &str,
     value: Value,
-) {
+) -> Result<()> {
     trace_out(ma, source, &ctx, port, &value);
     ma.emit_module_output(source.to_string(), port.to_string());
     let targets = ma.connection_targets(source, Some(port));
-    let (ctx, targets) = match ma.route(source, &ctx, &targets, true) {
-        Route::Create(key) => {
-            ma.ensure_instance(&key).await;
-            apply(ma.route(source, &ctx, &targets, false), ctx, targets)
+    let route = match ma.route(source, &ctx, &value, &targets, true) {
+        Route::Create(keys) => {
+            for key in &keys {
+                ma.ensure_instance(key).await;
+            }
+            ma.route(source, &ctx, &value, &targets, false)
         }
-        route => apply(route, ctx, targets),
+        route => route,
     };
-    deliver(ma, source, targets, ctx, value).await;
+    let (targets, failed) = apply(route, ctx, targets);
+    deliver(ma, source, targets, value).await;
+    failed
 }
 
+/// The targets a route leaves to deliver to, each with its context, and
+/// what the route failed with.
 fn apply(
     route: Route,
     ctx: ModuleContext,
     targets: Vec<ConnectionTarget>,
-) -> (ModuleContext, Vec<ConnectionTarget>) {
+) -> (Vec<(ConnectionTarget, ModuleContext)>, Result<()>) {
     match route {
-        Route::Direct | Route::Create(_) => (ctx, targets),
-        Route::Stamp(key) => (ctx.with_key(key), targets),
-        Route::Targets(targets) => (ctx, targets),
+        Route::Direct | Route::Create(_) => (
+            targets
+                .into_iter()
+                .map(|target| (target, ctx.clone()))
+                .collect(),
+            Ok(()),
+        ),
+        Route::Targets(targets, failed) => (targets, failed.map_or(Ok(()), Err)),
     }
 }
 
 /// Delivers a module's output without waiting: a full `wait` connection
 /// does not get the value, and neither does an instance that would have to
 /// be made first.
+///
+/// Fails as [`module_out`] does.
 pub(crate) fn try_module_out(
     ma: &ModularAgent,
     source: &str,
     ctx: ModuleContext,
     port: &str,
     value: Value,
-) {
+) -> Result<()> {
     trace_out(ma, source, &ctx, port, &value);
     ma.emit_module_output(source.to_string(), port.to_string());
     let targets = ma.connection_targets(source, Some(port));
-    let (ctx, targets) = apply(ma.route(source, &ctx, &targets, false), ctx, targets);
-    for target in targets {
+    let route = ma.route(source, &ctx, &value, &targets, false);
+    let (targets, failed) = apply(route, ctx, targets);
+    for (target, ctx) in targets {
         let Some(edge) = &target.edge else {
             ma.try_module_config_input(&target.target, &target.target_handle, value.clone())
                 .unwrap_or_else(|e| {
@@ -65,7 +84,7 @@ pub(crate) fn try_module_out(
                 });
             continue;
         };
-        match edge.try_push(ctx.clone(), value.clone()) {
+        match edge.try_push(ctx, value.clone()) {
             Ok(Pushed::Closed) => ma.note_closed(source, &target),
             Ok(pushed) => trace_dropped(source, &target, pushed),
             Err(_) => {
@@ -80,19 +99,19 @@ pub(crate) fn try_module_out(
             }
         }
     }
+    failed
 }
 
 async fn deliver(
     ma: &ModularAgent,
     source: &str,
-    targets: Vec<ConnectionTarget>,
-    ctx: ModuleContext,
+    targets: Vec<(ConnectionTarget, ModuleContext)>,
     value: Value,
 ) {
     // First pass without waiting, so one full queue does not delay the
     // connections that have room.
     let mut full = Vec::new();
-    for target in targets {
+    for (target, ctx) in targets {
         let Some(edge) = &target.edge else {
             ma.module_config_input(&target.target, &target.target_handle, value.clone())
                 .await
@@ -101,7 +120,7 @@ async fn deliver(
                 });
             continue;
         };
-        match edge.try_push(ctx.clone(), value.clone()) {
+        match edge.try_push(ctx, value.clone()) {
             Ok(Pushed::Closed) => ma.note_closed(source, &target),
             Ok(pushed) => trace_dropped(source, &target, pushed),
             Err((ctx, value)) => full.push((target, ctx, value)),

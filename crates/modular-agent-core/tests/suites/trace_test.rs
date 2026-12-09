@@ -119,8 +119,8 @@ async fn a_call_cancelled_before_it_starts_is_reported() {
     assert!(capture.find("tool failed", of_call).is_none());
 }
 
-/// A Custom Tool answered by an Add module, which fails on anything but an
-/// integer and so leaves such a call to its timeout.
+/// A Custom Tool answered by an Add module in a frame, which fails on
+/// anything but an integer and so leaves such a call to its timeout.
 async fn adding_tool(net: &Net, name: &str) -> String {
     let tool = net
         .module(
@@ -136,6 +136,7 @@ async fn adding_tool(net: &Net, name: &str) -> String {
         .await;
     net.connect((&tool, TOOL_IN), (&add, PORT_IN)).await;
     net.connect((&add, PORT_OUT), (&tool, TOOL_OUT)).await;
+    net.frame("", &[&add]).await;
     net.start().await;
     until("the tool is registered", || get_tool(name).is_some()).await;
     add

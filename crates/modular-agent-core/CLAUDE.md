@@ -39,12 +39,12 @@ cargo test -p modular-agent-core --features test-utils --test stress_test
    - `ModuleData::new()` auto-strips `_`-prefixed keys after `AsModule::new()` has had a chance to read them.
    - `///` doc comments on the struct are extracted as `ModuleDefinition::description` (explicit `description = "..."` takes priority).
 
-   - `shared` (macro flag `shared`) says that a node of the type exists once in its patch, with its ports on the shared side; `instance_inputs` / `instance_outputs` (macro arguments of the same names, `shared` types only) name the ports it has on the instance side instead; the builder adds them to `inputs` / `outputs`, which always list every port. A node of any other type takes the side of what it is connected to. Together they decide which modules an instance copies; see Instances below.
+   - `shared` (macro flag `shared`) says that a node of the type exists once in its patch: it cannot be put into a frame, so no instance copies it; see Instances below.
 
 6. **Patches** (`patch.rs`, `spec.rs`): Collections of modules and their connections defined in JSON format.
    - A module has a runtime id (`ModuleSpec::id` in a loaded patch: process-unique, reassigned on every load, the key of every runtime map and event) and a node id (`node_id`: fixed for the life of the node, unique within the patch). A patch file stores the node id as `id` and its connections refer to it; `Patch::new` adopts the file's `id` as the node id, and `PatchSpec::to_json` — the one place both hosts serialize a patch for disk — converts back. New node ids are 16 hex digits from `id::new_node_id`; `id::update_ids` keeps a node id that is free in the target patch and replaces one that is taken, so a paste gets a new id and an undone delete keeps its own. `validate_patch_name` (`patch.rs`) is the one rule for patch names used as paths; the MCP server, the workspace and the desktop app all call it.
    - A connection stays inside one patch. `add_connection_internal`, the only place a connection is registered, rejects one whose source or target is not a module of the patch (`Error::ModuleNotInPatch`), whichever API it came through. On load, a connection naming an id none of the patch's modules has is dropped from the patch — a save does not write it back — and logged at warn; `id::update_ids` sets such connections apart, because the stale id could otherwise equal a runtime id handed out in the same load.
-   - A patch can have frames (`PatchSpec::frames`, `FrameSpec`: id, `parent`, `key`, and where it is drawn in the extensions), and a module is in the frame its `ModuleSpec::frame` names. So far this is only declared — stored, edited and saved; nothing reads it when the patch runs. `add_frame`, `update_frame_spec`, `remove_frame` (its contents move to its parent) and `set_module_frame` are the only ways to change it, and with `add_module`, `add_modules_and_connections` and loading a patch they refuse what a patch cannot have: a frame or parent that does not exist, a frame inside itself, a module of a `shared` type in a frame, and — until nesting is supported — a frame with a parent at all. A patch file that breaks one of these fails to load. Which frame a module is in is kept in the patch's spec and not in the module, which is built without it: `get_patch_spec` and `get_module_spec` put it back.
+   - A patch can have frames (`PatchSpec::frames`, `FrameSpec`: id, `parent`, `key`, and where it is drawn in the extensions), and a module is in the frame its `ModuleSpec::frame` names: the modules in a frame are the ones copied for each of its instances (see Instances). `add_frame`, `update_frame_spec`, `remove_frame` (its contents move to its parent, and its instances are released) and `set_module_frame` are the only ways to change it, and with `add_module`, `add_modules_and_connections` and loading a patch they refuse what a patch cannot have: a frame or parent that does not exist, a frame inside itself, a module of a `shared` type in a frame, and — until nesting is supported — a frame with a parent at all. A patch file that breaks one of these fails to load. Which frame a module is in is kept in the patch's spec and not in the module, which is built without it: `get_patch_spec` and `get_module_spec` put it back.
 
 7. **Workspace** (`workspace.rs`, feature `workspace`): any directory with a `.modular_agent/`, which holds `settings.json`, `patches/`, `saved/` (the modules' saved values, see Saved Values) and, optionally, `mcp.json` and the llm crate's `models.json`. Settings are layered, lowest precedence first: the user's `settings.json` (in `user_config_dir()`: `$MA_CONFIG_DIR`, else `~/.modular_agent`), the workspace's, and the command line's (`--settings`, parsed by `Settings::from_arg`).
    - `Workspace::open(dir, OpenOptions { config_dir, overrides })`: hosts pass `user_config_dir()` as `config_dir` (`None` opens without user settings) and the `--settings` value as `overrides`. The home directory is a workspace like any other; its `.modular_agent/` is the user's config directory, so there the two files are one source, `SettingsSource::User` — `own_source()` tells which source this workspace's own `settings.json` is.
@@ -89,7 +89,7 @@ leaving the port (`message.rs`), in the emitting module's own task.
   aborted stream and `RunToolCalls` marks the results that answer pending tool calls.
 - **Channels** (`channel.rs`): a `ChannelKey` is a name within a `ChannelScope` — `Global`
   (External In / Out, and what a host reads and writes), `Patch(id)` (Local In / Out) or
-  `Instance { patch_id, instance }` (a Local In / Out copied for an instance).
+  `Instance { patch_id, frame_id, instance }` (a Local In / Out copied for an instance).
   The scope is part of the key, so no name crosses it. `write_channel` keeps the value as
   the channel's current one (`get_channel_value`), puts it into the queue of every
   subscription — in the caller's task, waiting while one is full — and emits
@@ -108,81 +108,80 @@ leaving the port (`message.rs`), in the emitting module's own task.
 
 ## Instances
 
-A patch runs as its **primary instance** — the modules of its spec, which is what the
-editor shows and edits — plus any number of further instances (`instance.rs`). An
-instance is a copy of the patch's per-instance modules under runtime ids of their own;
-a shared module exists once and serves every instance. A patch nothing keys has only
-its primary instance and runs as before.
+A patch runs as the modules of its spec, which is what the editor shows and edits. A
+frame of the patch can have any number of instances besides (`instance.rs`): an instance
+is a copy of the modules in the frame, under runtime ids of their own. A module in no
+frame exists once and serves every instance. A patch without frames runs as before.
 
-- **Sides**: which modules are per-instance follows from the connections, not from a
-  setting on the node. A port is on the shared side or on the instance side. The ports
-  of a `shared` type are on the shared side, except the ones its definition lists in
-  `instance_inputs` / `instance_outputs`: the output of **Enter Instance** and the input
-  of **Exit Instance** (`instance_module.rs`), which is where the instances of a patch
-  begin and end, and both ports of **Custom Tool** (`tool.rs`), which is the two at
-  once for a tool patch. A module of any other type is per-instance when it is
-  connected to an instance-side port, directly or through other such modules, and
-  shared otherwise; `config:` connections count like any other. A patch with none of
-  the three therefore has no per-instance module. `Sides` is worked out per patch on
-  the first delivery after a module or connection of a primary instance changed
-  (`Instances::structure`).
-- **Invalid connections**: a connection that joins a per-instance module to a
-  shared-side port — one that bypasses Enter Instance or Exit Instance — stays in the
-  patch and delivers nothing: a value sent on it is discarded, with one warning per
-  connection, and no instance copies it.
-
+- **Membership**: a module is copied for the instances of the frame its
+  `ModuleSpec::frame` names. Nothing else decides it: connections do not, and a `shared`
+  type cannot be in a frame. Two frames next to each other are unrelated: each has
+  instances of its own, also for the same key.
 - **Key**: a context carries at most one `InstanceKey` (`ctx.key()`), in a field of its
-  own. It belongs to one patch; in any other patch the flow counts as unkeyed. An
-  instance is identified within its patch by `InstanceId { lifetime, value }`.
-  - `Persistent`: named by a value (`Module::keyed(&ctx, value)`, called from a shared
-    module that sends the value from an instance-side output; Enter Instance does it
-    with what the value has at its `key` path). The instance is made when the first
-    value for it arrives and lasts until the patch stops. One per conversation, file,
-    device.
-  - `Scoped`: `ModularAgent::create_scoped_instance(patch_id)` makes the instance at once
-    and returns a `ScopedInstance`; `enter(&ctx)` gives the context to send values with.
-    The key counts its holders (the handle and every context of a flow in the instance),
-    and the instance is released when the last is gone — or `set_instance_release_timeout`
-    (30 s) after the handle was dropped, since a module that keeps contexts never lets go.
-    One per call, request, item. A value arriving for a released instance is discarded:
-    only the issuer makes a scoped instance. Custom Tool makes one for each call.
-- **Where the key is read**: only on a connection from a shared module to a per-instance
-  one (`ModularAgent::route`, called from `message.rs`). No key, or another patch's: the
-  primary instance. Otherwise the instance the key names; its queue for that connection
-  is made on first use. The other directions need no key: an instance's connections lead
-  to its own copies, and one into a shared module joins the queue of the connection it
-  was copied from (`EdgeQueue` counts its feeders, and is detached with the last). A
-  connection into a `config:` port is routed the same way, by the key of the flow that
-  carries the value. A flow a copy starts itself gets its instance's key on the way
-  out.
-- **Edits** go to the primary instance. An instance keeps the modules, configs and
-  connections it was made with, whatever side its nodes are on by now; the next one
-  made copies the patch as it is then. Where the two disagree — a value for a node the
-  instance lacks, or for a shared module the patch no longer has — the value is
-  discarded with one warning per instance and target.
-  `InstanceInfo::stale` says an instance made now would differ: modules or connections
-  were added or removed, or a module's ports or `disabled` changed. Config edits do not
-  count, nor does where a node is drawn.
-- **What instances are copied from**: `Instances` keeps, per module, its node id, the
-  instance-side ports of a shared type and — for the other modules of a primary
-  instance, any of which a connection can make per-instance — its spec. The
+  own. It belongs to one frame of one patch; for any other frame the flow counts as
+  unkeyed. An instance is identified within its frame by `InstanceId { lifetime, value }`.
+  - `Persistent`: named by a value. The instance is made when the first value for it
+    arrives and lasts until the patch stops. One per conversation, file, device.
+  - `Scoped`: `ModularAgent::create_scoped_instance(patch_id, frame_id)` makes the
+    instance at once and returns a `ScopedInstance`; `enter(&ctx)` gives the context to
+    send values with. The key counts its holders (the handle and every context of a flow
+    in the instance), and the instance is released when the last is gone — or
+    `set_instance_release_timeout` (30 s) after the handle was dropped, since a module
+    that keeps contexts never lets go. One per call, request, item. A value arriving for
+    a released instance is discarded: only the issuer makes a scoped instance.
+- **Where the key is read**: only on a connection that leads into a frame from outside
+  it — from a module in no frame, or from one in another frame (`ModularAgent::route`,
+  called from `message.rs`). The frame entered decides, in this order:
+  1. the value has a string or an integer at the frame's `key` path (dot-separated):
+     the persistent instance of that name, made if the frame does not have it;
+  2. the flow carries a key of that frame: the instance the key names;
+  3. the frame has no `key`: the modules of the spec;
+  4. otherwise the connection delivers nothing and `output()` returns
+     `Error::FrameKeyMissing`, after the port's other connections got the value. From
+     `process()` the error leaves on the sender's `err` port like any other. A value is
+     never passed to the modules of the spec for want of a key the frame asks for.
+
+  The other directions read no key and change none. Within a frame an instance's
+  connections lead to its own copies, and one that leaves the frame joins the queue of
+  the connection it was copied from (`EdgeQueue` counts its feeders, and is detached
+  with the last). A flow keeps its key outside the frame, which is how it comes back to
+  its instance (rule 2) with a value that no longer holds the key. A connection into a
+  `config:` port is routed the same way. A flow a copy starts itself gets its
+  instance's key on the way out.
+- **Naming an instance from a module**: `Module::keyed(&ctx, frame_id, value)` returns
+  the context for the persistent instance `value` of a frame, and
+  `ModularAgent::target_frame(module_id, port)` tells which frame the connections from a
+  port lead into (`None` for no frame, `Error::AmbiguousFrame` for more than one).
+  Custom Tool uses both.
+- **Edits** go to the modules of the spec. An instance keeps the modules, configs and
+  connections it was made with; the next one made copies the frame as it is then. Where
+  the two disagree — a value for a node the instance lacks, or for a module outside the
+  frame that the patch no longer has — the value is discarded with one warning per
+  instance and target. `InstanceInfo::stale` says an instance made now would differ:
+  modules or connections were added or removed, a module was moved into or out of a
+  frame, or a module's ports or `disabled` changed. Config edits do not count, nor does
+  where a node is drawn.
+- **What instances are copied from**: `Instances` keeps, per module, its node id, its
+  frame and — for the modules of a patch's spec that can be in a frame — its spec. The
   module reports every spec edit itself (`record_spec` in `module.rs`), because the
   module is locked for as long as it processes a value and making an instance must not
-  wait for that.
-- **Limits and lifetime**: `set_max_instances` (256 per patch; beyond it a value for a
-  new persistent instance is discarded and `create_scoped_instance` fails). Stopping a
-  patch releases its instances; a release stops and removes the copies and drops the
+  wait for that. The frames and their `key` paths are recorded by the functions that
+  change them (`add_frame`, `update_frame_spec`, `remove_frame`, `set_module_frame`,
+  loading a patch).
+- **Limits and lifetime**: `set_max_instances` (256 per patch, all its frames together;
+  beyond it a value for a new persistent instance is discarded and
+  `create_scoped_instance` fails). Stopping a patch releases its instances, and removing
+  a frame releases that frame's; a release stops and removes the copies and drops the
   instance's channels. `try_output` never makes an instance.
-- **Hosts**: `get_patch_sides(patch_id)` returns the per-instance modules of the primary
-  instance and the invalid connections, for a host to mark. `get_patch_instances(patch_id)`
-  lists the instances with node id → module id, and `PatchInstancesChanged { patch_id }`
-  says that one was made or released. `get_instance_spec(patch_id, id)` is what an
+- **Hosts**: `get_patch_instances(patch_id)` lists the instances frame by frame, each
+  with its frame and node id → module id, and `PatchInstancesChanged { patch_id }` says
+  that one was made or released. `get_instance_spec(patch_id, frame_id, id)` is what an
   instance runs, as a `PatchSpec`: its copies under their own module ids — the ones it
-  was made with, so a copy whose node has left the patch is listed and a per-instance
-  module added since is not — next to the shared modules the patch has now, with the
-  connections values travel on between them. Events of a copy carry the copy's module
-  id, which is in no patch spec. `QueueDepths` includes the queues into instances. The
-  built-in MCP server exposes `get_patch_sides` and `get_patch_instances`.
+  was made with, so a copy whose node has left the patch is listed and a module put
+  into the frame since is not — next to the modules the patch has outside the frame
+  now, with the connections values travel on between them. Events of a copy carry the
+  copy's module id, which is in no patch spec. `QueueDepths` includes the queues into
+  instances. The built-in MCP server exposes `get_patch_instances`.
 
 ## Saved Values
 
@@ -317,14 +316,14 @@ formatted.
 | span `tool.call` — `call_tool`, whatever the tool | INFO | `tool`, `call_id`, `flow`, `call_instance` |
 | events `args` / `result` / `cancelled`, inside that span | DEBUG | `value` / `value` / — |
 | event `tool failed`, inside that span | ERROR | `tool`, `call_id`, `flow`, `error` |
-| events `instance created` / `instance released` | INFO | `patch`, `instance` |
+| events `instance created` / `instance released` | INFO | `patch`, `frame`, `instance` |
 | span `llm.request` (llm crate) — one request, to the end of its response | INFO | `provider`, `model`, `stream`, `stop_reason`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` |
 | event `retrying`, inside that span | WARN | `provider`, `model`, `attempt`, `error` |
 
 - **Place**: `node` is the node id and `module` the runtime id. A copy made for an
   instance is gone once the instance is released, so every record carries what still
   means something afterwards: patch, node and `instance` (`scoped:<id>` or
-  `persistent:<key>`; absent in the primary instance).
+  `persistent:<key>`; absent for a module of the patch's spec).
 - **Errors and warnings** carry their place in their own fields, repeating the span they
   are in: a filter that lets only them through (`modular_agent::trace=warn`) turns the
   spans off. They are also the only log record core makes of a failed `process()` or
@@ -358,36 +357,29 @@ an instance, on channels only that instance has:
 
 ## Built-in Instance Modules
 
-The first two are shared, with one port on the instance side; what is connected between
-them is copied for each instance.
+- **SavedInstancesModule** (`Saved Instances`): shared. On any input it emits the keys
+  of the persistent instances the patch has saved values for, sorted — the keys to send
+  into a frame to go on where an instance left off. Values saved outside the instances
+  have no key and are not listed.
 
-- **EnterInstanceModule** (`Enter Instance`): passes a value on in the instance named
-  by what the value has at the `key` path (dot-separated; a string or an integer). A
-  value without one keeps the instance its flow already runs in; failing that it goes
-  to the primary instance when `key` is empty, and is an error (`err`) when `key` is
-  set.
-- **ExitInstanceModule** (`Exit Instance`): passes a value on unchanged, from the
-  modules of an instance to the shared ones. The flow keeps its key.
-- **SavedInstancesModule** (`Saved Instances`): shared, both ports on the shared side. On
-  any input it emits the keys of the persistent instances the patch has saved values
-  for, sorted — the keys to send through an Enter Instance to go on where an instance
-  left off. The primary instance has no key and is not listed.
+**CustomToolModule** (`Custom Tool`, `tool.rs`) is shared: it stands outside the frames,
+and the modules that run a call are the ones connected between `tool_in` and `tool_out`.
+Put into a frame, they are copied for each instance; the frame is the one the
+connections from `tool_in` lead into (`target_frame`). Its `instance` config says which
+instance a call runs in; any other value fails the call.
 
-**CustomToolModule** (`Custom Tool`, `tool.rs`) is shared with both ports on the instance
-side: what is connected between `tool_in` and `tool_out` is copied for each instance.
-Its `instance` config says which instance a call runs in; any other value fails the
-call.
-
-- `per_call` (default): a scoped instance made for the call. The call holds the
-  `ScopedInstance` until its result arrives, it times out or it is cancelled.
+- `per_call` (default): a scoped instance of that frame made for the call. The call
+  holds the `ScopedInstance` until its result arrives, it times out or it is cancelled.
+  Where `tool_in` leads into no frame there is nothing to copy, and the call runs as
+  with `none`.
 - `inherit`: the persistent instance named after the caller's key (the caller's patch
-  id and the key's value). A caller already in an instance of the tool's patch stays
-  in it; one without a key gets the primary instance.
-- `none`: the primary instance, whatever key the caller has.
+  id and the key's value). A caller already in an instance of the frame stays in it;
+  one without a key runs in the modules of the spec.
+- `none`: the modules of the spec, whatever key the caller has.
 
 A value on `tool_out` answers the call whose scoped instance it comes from, and
-otherwise the call registered under its context id. Only `per_call` therefore tells
-apart two calls that one flow has under way at once.
+otherwise the call registered under its context id. Only `per_call` with a frame
+therefore tells apart two calls that one flow has under way at once.
 
 ## Usage Example
 
@@ -438,8 +430,8 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `modular_agent.rs` | Core orchestrator, module loop, ModularAgentEvent handling |
 | `edge.rs` | `EdgeQueue` (one connection's bounded queue) and `Inlet` (a module's incoming queues), `EdgePolicy` |
 | `message.rs` | Delivery of module outputs into the connection queues |
-| `instance.rs` | `InstanceKey`, the sides of a patch's modules, its instances (copying, release), and routing by key where a shared module feeds a per-instance one |
-| `instance_module.rs` | EnterInstanceModule, ExitInstanceModule: the modules the instances of a patch begin and end at; SavedInstancesModule: the keys of the instances with saved values |
+| `instance.rs` | `InstanceKey`, the instances of a patch's frames (copying, release), and routing by key where a connection leads into a frame |
+| `instance_module.rs` | SavedInstancesModule: the keys of the instances with saved values |
 | `channel.rs` | `ChannelKey` / `ChannelScope` and the channel API: write, read, subscribe |
 | `flow_local.rs` | `FlowLocal<T>`: what a module keeps per flow, bounded by a capacity and an optional ttl, and the default capacity |
 | `saved.rs` | `Saved<T>`, `SavedJournal<T>`, `SavedStore` with its memory and directory implementations, and the reading and writing of a module's saved fields |
