@@ -1,10 +1,43 @@
 # Execution nodes: Desktop walkthrough
 
-Open this directory as a Desktop workspace. The two patches do not start automatically.
+Open this directory as a Desktop workspace. The patches do not start automatically.
 Open a patch in the editor, use Fit View (bottom left) to see the entire graph,
 and turn on Run patch (top right). Click inside an Object Input node's JSON field
 and press Ctrl+Enter to send its current value, including when it is unchanged.
 No API keys or external services are needed.
+
+## Event operators
+
+Open `events-values`, use Fit View, and start the patch. Send the auxiliary `10`
+first (Ctrl+Enter), then send `[1, 1, 2]` once. Map sends the three entries as a
+burst of plain values to all eight operators. Wait a little over one second.
+
+| Operator | Outputs in order |
+| --- | --- |
+| Debounce | `2` after one quiet second |
+| Throttle | `1` immediately |
+| Sample | `2` at the first one-second tick |
+| Distinct Until Changed | `1`, `2` |
+| Combine Latest | `[1,10]`, `[1,10]`, `[2,10]` |
+| With Latest | `[1,10]`, `[1,10]`, `[2,10]` |
+| Accumulate (count) | `1`, `2`, `3` |
+| Buffer (count=2) | `[1,1]`; click the flush input to emit the remaining `[2]` |
+
+Each Display shows the latest output; the adjacent Local Out also publishes every
+output for automated observation. Sending auxiliary `20` afterwards makes Combine
+Latest emit `[2,20]`; With Latest waits for the next main value. Stop and restart
+before repeating the table: instance state, including the counter, is reset.
+
+The JSON patch is loaded and run headlessly by this test, which checks all outputs
+and repeats the sequence after a restart. It exercises the Input and Map nodes,
+real connections, and output channels, rather than invoking event operators directly:
+
+```sh
+cargo test -p modular-agent-core -p modular-agent-macros -p modular-agent-std --features modular-agent-core/test-utils,modular-agent-core/workspace,modular-agent-std/test-utils --tests events_values_patch_file -- --nocapture
+```
+
+This patch checks plain Value delivery. Managed-stream completion and cancellation
+are covered separately in `events_test`.
 
 ## Run policies
 

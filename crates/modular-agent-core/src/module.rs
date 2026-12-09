@@ -205,6 +205,8 @@ impl dyn Module {
 /// Used by modules implementing `AsModule` to store common state.
 /// The `#[modular_agent]` macro generates a struct with this as a field.
 pub struct ModuleData {
+    /// Resources belonging to this module's current run. Renewed on restart.
+    pub scope: crate::ModuleScope,
     /// The ModularAgent instance.
     pub ma: ModularAgent,
 
@@ -240,6 +242,7 @@ impl ModuleData {
             configs.retain(|key, _| !key.starts_with('_'));
         }
         Self {
+            scope: crate::ModuleScope::default(),
             ma,
             id,
             spec,
@@ -248,6 +251,12 @@ impl ModuleData {
             instance_frame: None,
             status: ModuleStatus::Init,
         }
+    }
+}
+
+impl Drop for ModuleData {
+    fn drop(&mut self) {
+        self.scope.cancel();
     }
 }
 
@@ -564,6 +573,9 @@ impl<T: AsModule> Module for T {
 
     async fn start(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Start);
+        if self.data().scope.is_closed() {
+            self.mut_data().scope = crate::ModuleScope::default();
+        }
 
         // A saved value that cannot be read fails the start like an error
         // from start() itself, which is then not called.
@@ -572,6 +584,7 @@ impl<T: AsModule> Module for T {
             Err(e) => Err(e),
         };
         if let Err(e) = started {
+            self.data().scope.close().await;
             // A failed start leaves no running module behind; report it as
             // never started so stop_module skips stop() and configs are
             // written directly.
@@ -587,6 +600,7 @@ impl<T: AsModule> Module for T {
 
     async fn stop(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Stop);
+        self.data().scope.close().await;
         let stopped = <T as AsModule>::stop(self).await;
         flush_saved(self);
         stopped?;

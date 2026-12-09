@@ -4,6 +4,7 @@ pub mod array;
 pub mod data;
 pub mod display;
 mod dynamic_spec;
+pub mod events;
 pub mod example;
 pub mod execution;
 pub mod file;

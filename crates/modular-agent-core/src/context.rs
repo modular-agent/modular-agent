@@ -20,6 +20,8 @@ use crate::value::Value;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModuleContext {
     #[serde(skip)]
+    origins: Option<Arc<Vec<InputOrigin>>>,
+    #[serde(skip)]
     pub(crate) stream_output: Option<Arc<crate::managed_stream::StreamCallback>>,
     /// Explicit execution ownership; never restored from serialized contexts.
     #[serde(skip)]
@@ -58,6 +60,31 @@ pub struct ModuleContext {
     key: Option<InstanceKey>,
 }
 
+/// Lightweight provenance for an input retained by a combining operator.
+/// Contains identifiers only, never capabilities that extend a lifetime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputOrigin {
+    pub port: String,
+    pub context_id: usize,
+    pub execution_id: Option<crate::ExecutionId>,
+    pub stream_id: Option<crate::StreamId>,
+}
+
+impl InputOrigin {
+    pub fn new(
+        port: impl Into<String>,
+        ctx: &ModuleContext,
+        stream_id: Option<crate::StreamId>,
+    ) -> Self {
+        Self {
+            port: port.into(),
+            context_id: ctx.id(),
+            execution_id: ctx.execution().map(|s| s.id()),
+            stream_id,
+        }
+    }
+}
+
 /// Frame type for map operations.
 pub const FRAME_MAP: &str = "map";
 
@@ -68,6 +95,20 @@ pub const FRAME_KEY_INDEX: &str = "index";
 pub const FRAME_KEY_LENGTH: &str = "length";
 
 impl ModuleContext {
+    /// The immediate inputs used by the latest combining operator.
+    pub fn input_origins(&self) -> &[InputOrigin] {
+        self.origins
+            .as_deref()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn with_input_origins(&self, origins: Vec<InputOrigin>) -> Self {
+        Self {
+            origins: Some(Arc::new(origins)),
+            ..self.clone()
+        }
+    }
     /// The explicit execution delivering this input, if it has one. Legacy
     /// contexts have no scope. This capability is never serialized.
     pub fn execution(&self) -> Option<&crate::ExecutionScope> {
@@ -94,6 +135,7 @@ impl ModuleContext {
     /// Creates a new context with a unique identifier and no state.
     pub fn new() -> Self {
         Self {
+            origins: None,
             stream_output: None,
             execution: None,
             id: new_id(),
@@ -134,6 +176,7 @@ impl ModuleContext {
             key: self.key.clone(),
             execution: self.execution.clone(),
             stream_output: self.stream_output.clone(),
+            origins: self.origins.clone(),
         }
     }
 
@@ -160,6 +203,7 @@ impl ModuleContext {
             key: self.key.clone(),
             execution: self.execution.clone(),
             stream_output: self.stream_output.clone(),
+            origins: self.origins.clone(),
         }
     }
 
@@ -289,6 +333,7 @@ impl ModuleContext {
             key: self.key.clone(),
             execution: self.execution.clone(),
             stream_output: self.stream_output.clone(),
+            origins: self.origins.clone(),
         }
     }
 
@@ -393,6 +438,7 @@ impl ModuleContext {
                     key: self.key.clone(),
                     execution: self.execution.clone(),
                     stream_output: self.stream_output.clone(),
+                    origins: self.origins.clone(),
                 },
             );
         }

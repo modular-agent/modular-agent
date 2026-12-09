@@ -61,6 +61,7 @@ mod managed_stream;
 mod message;
 mod modular_agent;
 mod module;
+mod module_scope;
 mod output;
 mod patch;
 mod registry;
@@ -124,7 +125,7 @@ pub use composition::{
     OutputSubflowCall, ResultOrder, StreamCollector, SubflowCall, SubflowPort, call_body,
 };
 pub use config::{ModuleConfigs, ModuleConfigsMap};
-pub use context::ModuleContext;
+pub use context::{InputOrigin, ModuleContext};
 pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
@@ -149,6 +150,7 @@ pub use modular_agent::{EventEnvelope, ModularAgent, ModularAgentEvent, QueueDep
 pub use module::{
     AsModule, HasModuleData, Module, ModuleData, ModuleLogLevel, ModuleStatus, new_module_boxed,
 };
+pub use module_scope::ModuleScope;
 pub use output::ModuleOutput;
 pub use patch::{Patch, PatchInfo, validate_patch_name};
 pub use registry::ModuleRegistration;

@@ -38,3 +38,8 @@ required-features = ["test-utils"]
 name = "execution_test"
 path = "tests/execution_test.rs"
 required-features = ["test-utils"]
+
+[[test]]
+name = "events_test"
+path = "tests/events_test.rs"
+required-features = ["test-utils"]

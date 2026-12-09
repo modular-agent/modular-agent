@@ -1,0 +1,436 @@
+{
+  "modules": [
+    {
+      "id": "burst",
+      "def_name": "modular_agent_std::input::ObjectInputModule",
+      "title": "Send [1, 1, 2]",
+      "configs": {
+        "object": [
+          1,
+          1,
+          2
+        ]
+      },
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "map",
+      "def_name": "modular_agent_std::array::MapModule",
+      "title": "Burst as plain values",
+      "configs": {},
+      "x": 300,
+      "y": 0
+    },
+    {
+      "id": "aux",
+      "def_name": "modular_agent_std::input::ObjectInputModule",
+      "title": "Send auxiliary 10 first",
+      "configs": {
+        "object": 10
+      },
+      "x": 0,
+      "y": 650
+    },
+    {
+      "id": "flush",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "title": "Flush remaining buffer",
+      "configs": {},
+      "x": 0,
+      "y": 1000
+    },
+    {
+      "id": "debounce",
+      "def_name": "modular_agent_std::events::DebounceModule",
+      "title": "Debounce",
+      "configs": {
+        "interval": "1s"
+      },
+      "x": 650,
+      "y": 0
+    },
+    {
+      "id": "debounce-display",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Debounce result",
+      "configs": {},
+      "x": 1000,
+      "y": 0
+    },
+    {
+      "id": "debounce-out",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
+      "title": "Debounce observations",
+      "configs": {
+        "name": "debounce"
+      },
+      "x": 1350,
+      "y": 0
+    },
+    {
+      "id": "throttle",
+      "def_name": "modular_agent_std::events::ThrottleModule",
+      "title": "Throttle",
+      "configs": {
+        "interval": "1s"
+      },
+      "x": 650,
+      "y": 300
+    },
+    {
+      "id": "throttle-display",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Throttle result",
+      "configs": {},
+      "x": 1000,
+      "y": 300
+    },
+    {
+      "id": "throttle-out",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
+      "title": "Throttle observations",
+      "configs": {
+        "name": "throttle"
+      },
+      "x": 1350,
+      "y": 300
+    },
+    {
+      "id": "sample",
+      "def_name": "modular_agent_std::events::SampleModule",
+      "title": "Sample",
+      "configs": {
+        "interval": "1s"
+      },
+      "x": 650,
+      "y": 600
+    },
+    {
+      "id": "sample-display",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Sample result",
+      "configs": {},
+      "x": 1000,
+      "y": 600
+    },
+    {
+      "id": "sample-out",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
+      "title": "Sample observations",
+      "configs": {
+        "name": "sample"
+      },
+      "x": 1350,
+      "y": 600
+    },
+    {
+      "id": "distinct",
+      "def_name": "modular_agent_std::events::DistinctUntilChangedModule",
+      "title": "DistinctUntilChanged",
+      "configs": {},
+      "x": 650,
+      "y": 900
+    },
+    {
+      "id": "distinct-display",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "DistinctUntilChanged result",
+      "configs": {},
+      "x": 1000,
+      "y": 900
+    },
+    {
+      "id": "distinct-out",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
+      "title": "DistinctUntilChanged observations",
+      "configs": {
+        "name": "distinct"
+      },
+      "x": 1350,
+      "y": 900
+    },
+    {
+      "id": "combine",
+      "def_name": "modular_agent_std::events::CombineLatestModule",
+      "title": "CombineLatest",
+      "configs": {
+        "n": 2
+      },
+      "x": 650,
+      "y": 1200
+    },
+    {
+      "id": "combine-display",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "CombineLatest result",
+      "configs": {},
+      "x": 1000,
+      "y": 1200
+    },
+    {
+      "id": "combine-out",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
+      "title": "CombineLatest observations",
+      "configs": {
+        "name": "combine"
+      },
+      "x": 1350,
+      "y": 1200
+    },
+    {
+      "id": "latest",
+      "def_name": "modular_agent_std::events::WithLatestModule",
+      "title": "WithLatest",
+      "configs": {
+        "n": 2
+      },
+      "x": 650,
+      "y": 1500
+    },
+    {
+      "id": "latest-display",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "WithLatest result",
+      "configs": {},
+      "x": 1000,
+      "y": 1500
+    },
+    {
+      "id": "latest-out",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
+      "title": "WithLatest observations",
+      "configs": {
+        "name": "latest"
+      },
+      "x": 1350,
+      "y": 1500
+    },
+    {
+      "id": "accumulate",
+      "def_name": "modular_agent_std::events::AccumulateModule",
+      "title": "Accumulate",
+      "configs": {
+        "operation": "count"
+      },
+      "x": 650,
+      "y": 1800
+    },
+    {
+      "id": "accumulate-display",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Accumulate result",
+      "configs": {},
+      "x": 1000,
+      "y": 1800
+    },
+    {
+      "id": "accumulate-out",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
+      "title": "Accumulate observations",
+      "configs": {
+        "name": "accumulate"
+      },
+      "x": 1350,
+      "y": 1800
+    },
+    {
+      "id": "buffer",
+      "def_name": "modular_agent_std::events::BufferModule",
+      "title": "Buffer",
+      "configs": {
+        "count": 2
+      },
+      "x": 650,
+      "y": 2100
+    },
+    {
+      "id": "buffer-display",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Buffer result",
+      "configs": {},
+      "x": 1000,
+      "y": 2100
+    },
+    {
+      "id": "buffer-out",
+      "def_name": "modular_agent_core::channel_module::LocalChannelOutModule",
+      "title": "Buffer observations",
+      "configs": {
+        "name": "buffer"
+      },
+      "x": 1350,
+      "y": 2100
+    }
+  ],
+  "connections": [
+    {
+      "source": "burst",
+      "source_handle": "object",
+      "target": "map",
+      "target_handle": "array"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "debounce",
+      "target_handle": "value"
+    },
+    {
+      "source": "debounce",
+      "source_handle": "value",
+      "target": "debounce-display",
+      "target_handle": "value"
+    },
+    {
+      "source": "debounce",
+      "source_handle": "value",
+      "target": "debounce-out",
+      "target_handle": "value"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "throttle",
+      "target_handle": "value"
+    },
+    {
+      "source": "throttle",
+      "source_handle": "value",
+      "target": "throttle-display",
+      "target_handle": "value"
+    },
+    {
+      "source": "throttle",
+      "source_handle": "value",
+      "target": "throttle-out",
+      "target_handle": "value"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "sample",
+      "target_handle": "value"
+    },
+    {
+      "source": "sample",
+      "source_handle": "value",
+      "target": "sample-display",
+      "target_handle": "value"
+    },
+    {
+      "source": "sample",
+      "source_handle": "value",
+      "target": "sample-out",
+      "target_handle": "value"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "distinct",
+      "target_handle": "value"
+    },
+    {
+      "source": "distinct",
+      "source_handle": "value",
+      "target": "distinct-display",
+      "target_handle": "value"
+    },
+    {
+      "source": "distinct",
+      "source_handle": "value",
+      "target": "distinct-out",
+      "target_handle": "value"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "combine",
+      "target_handle": "0"
+    },
+    {
+      "source": "combine",
+      "source_handle": "value",
+      "target": "combine-display",
+      "target_handle": "value"
+    },
+    {
+      "source": "combine",
+      "source_handle": "value",
+      "target": "combine-out",
+      "target_handle": "value"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "latest",
+      "target_handle": "value"
+    },
+    {
+      "source": "latest",
+      "source_handle": "value",
+      "target": "latest-display",
+      "target_handle": "value"
+    },
+    {
+      "source": "latest",
+      "source_handle": "value",
+      "target": "latest-out",
+      "target_handle": "value"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "accumulate",
+      "target_handle": "value"
+    },
+    {
+      "source": "accumulate",
+      "source_handle": "value",
+      "target": "accumulate-display",
+      "target_handle": "value"
+    },
+    {
+      "source": "accumulate",
+      "source_handle": "value",
+      "target": "accumulate-out",
+      "target_handle": "value"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "buffer",
+      "target_handle": "value"
+    },
+    {
+      "source": "buffer",
+      "source_handle": "value",
+      "target": "buffer-display",
+      "target_handle": "value"
+    },
+    {
+      "source": "buffer",
+      "source_handle": "value",
+      "target": "buffer-out",
+      "target_handle": "value"
+    },
+    {
+      "source": "aux",
+      "source_handle": "object",
+      "target": "combine",
+      "target_handle": "1"
+    },
+    {
+      "source": "aux",
+      "source_handle": "object",
+      "target": "latest",
+      "target_handle": "1"
+    },
+    {
+      "source": "flush",
+      "source_handle": "unit",
+      "target": "buffer",
+      "target_handle": "flush"
+    }
+  ]
+}

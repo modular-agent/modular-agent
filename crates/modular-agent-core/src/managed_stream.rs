@@ -240,7 +240,14 @@ impl StreamHandle {
     pub async fn send(&self, value: Value) -> Result<()> {
         self.send_context(self.0.context.clone(), value).await
     }
-    pub(crate) async fn send_context(&self, mut ctx: ModuleContext, value: Value) -> Result<()> {
+    /// Send an item with its own variables and provenance. The context must
+    /// belong to this stream's execution; instance routing remains frozen.
+    pub async fn send_context(&self, mut ctx: ModuleContext, value: Value) -> Result<()> {
+        if ctx.execution().map(|s| s.id()) != Some(self.0.scope.id()) {
+            return Err(Error::ExecutionContract(
+                "stream item belongs to another execution".into(),
+            ));
+        }
         ctx.stream_output = None;
         let _serial = tokio::select! {
             biased;
