@@ -353,6 +353,7 @@ impl ExecutionNode {
             let mut publication = Publication { token: publication, committed: false };
             progress.emit("started", input.clone());
             let values = if settings.each {
+                // For Each refused anything but an array before queueing the request.
                 let items = input.as_array().unwrap().iter().cloned().collect();
                 let reporter = progress.clone();
                 child.for_each(items, settings.group, move |item_scope, item| {

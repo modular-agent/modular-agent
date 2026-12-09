@@ -361,7 +361,11 @@ mod tests {
                     name: "modular-agent-std".into(),
                     description: "Standard modules".into(),
                     in_tree: true,
-                    available_features: vec!["image".into(), "yaml".into(), "structured-execution".into()],
+                    available_features: vec![
+                        "image".into(),
+                        "yaml".into(),
+                        "structured-execution".into(),
+                    ],
                     default_features: vec!["image".into(), "yaml".into()],
                     conflicts: vec![],
                     default_for: vec!["desktop".into(), "cli".into()],
@@ -475,7 +479,11 @@ mod tests {
                 modules: vec![entry(
                     "modular-agent-std",
                     Some(ModuleSource::Workspace),
-                    Some(vec!["image".into(), "yaml".into(), "structured-execution".into()]),
+                    Some(vec![
+                        "image".into(),
+                        "yaml".into(),
+                        "structured-execution".into(),
+                    ]),
                 )],
             };
             let out = manifest_after("structured-execution", app, &config);

@@ -179,6 +179,7 @@ impl ModularAgent {
                 for (_, stream) in &adapter.outputs {
                     stream.finish(end.clone()).await?;
                 }
+                // stream_adapter above fails for a context without an execution.
                 adapter_key(module, input_port, input.stream_id).take(ctx.execution().unwrap())?;
             }
         }

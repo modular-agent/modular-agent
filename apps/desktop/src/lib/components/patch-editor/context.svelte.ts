@@ -750,14 +750,15 @@ export class EditorState {
 
     const cmd = new AddConnectionCommand(this.patch_id, edge);
     // Backend call only (edge already in UI). Push without execute.
-    const result = await withErrorToast(
+    // addConnection resolves to nothing, so success needs a value of its own.
+    const added = await withErrorToast(
       () =>
-        import("tauri-plugin-modular-agent-api").then((m) =>
-          m.addConnection(this.patch_id, edgeToConnectionSpec(edge)),
-        ),
+        import("tauri-plugin-modular-agent-api")
+          .then((m) => m.addConnection(this.patch_id, edgeToConnectionSpec(edge)))
+          .then(() => true),
       "Failed to add connection",
     );
-    if (result !== undefined) {
+    if (added) {
       this.history.push(cmd);
     } else {
       this.edges = this.edges.filter((candidate) => candidate.id !== edge.id);

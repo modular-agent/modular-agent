@@ -389,7 +389,9 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
         input: crate::StreamInput,
     ) -> Result<()> {
         if !self.allows_stream_adapter() {
-            return Err(Error::ExecutionContract("module requires dedicated stream support".into()));
+            return Err(Error::ExecutionContract(
+                "module requires dedicated stream support".into(),
+            ));
         }
         let data = self.data();
         let outputs = data.spec.outputs.clone().unwrap_or_default();
@@ -407,6 +409,7 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
                 for (_, stream) in &adapter.outputs {
                     stream.finish(end.clone()).await?;
                 }
+                // stream_adapter above fails for a context without an execution.
                 crate::managed_stream::adapter_key(&data.id, &port, input.stream_id)
                     .take(ctx.execution().unwrap())?;
                 Ok(())

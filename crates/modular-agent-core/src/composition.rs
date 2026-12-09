@@ -95,11 +95,15 @@ impl CallHandle {
             _ = tokio::time::sleep_until(deadline) => {
                 self.cancel();
                 let mut result = self.wait().await;
-                result.outcome = if self.parent.is_cancelled() {
-                    ExecutionOutcome::Cancelled
-                } else {
-                    ExecutionOutcome::Failed(Error::Timeout("subflow call deadline exceeded".into()))
-                };
+                // The call may have finished between the deadline and the cancel:
+                // only a cancellation is the deadline's doing.
+                if matches!(result.outcome, ExecutionOutcome::Cancelled)
+                    && !self.parent.is_cancelled()
+                {
+                    result.outcome = ExecutionOutcome::Failed(Error::Timeout(
+                        "subflow call deadline exceeded".into(),
+                    ));
+                }
                 result
             }
         }
