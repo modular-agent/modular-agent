@@ -185,6 +185,7 @@ impl Operator for Sample {
     }
     fn timer_completed(&mut self) {
         // Preserve the cadence, skipping ticks missed during downstream waits.
+        // The timer that completed was armed from this deadline, and nothing clears it.
         let mut next = self.deadline.expect("active sample timer") + self.interval;
         if next <= Instant::now() {
             next = Instant::now() + self.interval;

@@ -48,7 +48,11 @@ fn registration_matches_the_standard_library_feature() {
             .unwrap()
             .title
             .as_deref(),
-        Some("Legacy Collect")
+        Some(if cfg!(feature = "structured-execution") {
+            "Legacy Collect"
+        } else {
+            "Collect"
+        })
     );
 }
 

@@ -68,9 +68,9 @@ use modular_agent_macros::modular_agent;
 
 use crate::channel::ChannelKey;
 use crate::context::ModuleContext;
-use crate::error::Result;
 #[cfg(feature = "structured-execution")]
 use crate::error::Error;
+use crate::error::Result;
 use crate::modular_agent::ModularAgent;
 use crate::module::{AsModule, Module, ModuleData, ModuleStatus};
 use crate::output::ModuleOutput;

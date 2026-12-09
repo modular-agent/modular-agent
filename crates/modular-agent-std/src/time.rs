@@ -139,7 +139,10 @@ impl AsModule for DelayModule {
         input: modular_agent_core::StreamInput,
     ) -> Result<()> {
         use modular_agent_core::{ExecutionLocal, StreamInput, StreamNotification};
-        let scope = ctx.execution().unwrap().clone();
+        let scope = ctx
+            .execution()
+            .ok_or_else(|| Error::ExecutionContract("missing execution".into()))?
+            .clone();
         let key = ExecutionLocal::<tokio::sync::mpsc::Sender<(ModuleContext, StreamInput)>>::new(
             self.id(),
             format!("delay:{}", input.stream_id.0),

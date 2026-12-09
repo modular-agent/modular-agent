@@ -9,6 +9,16 @@ use modular_agent_core::{
 
 const CATEGORY: &str = "Std/Array";
 
+// Only a build with the stream Collect has to tell these apart from it.
+#[cfg(feature = "structured-execution")]
+const TITLE_COLLECT: &str = "Legacy Collect";
+#[cfg(not(feature = "structured-execution"))]
+const TITLE_COLLECT: &str = "Collect";
+#[cfg(feature = "structured-execution")]
+const TITLE_COLLECT_OK: &str = "Legacy Collect Ok";
+#[cfg(not(feature = "structured-execution"))]
+const TITLE_COLLECT_OK: &str = "Collect Ok";
+
 const PORT_ARRAY: &str = "array";
 const PORT_T: &str = "t";
 const PORT_F: &str = "f";
@@ -412,7 +422,7 @@ impl AsModule for MapModule {
 /// - `capacity`: Number of incomplete maps kept at a time; beyond it the one that got an
 ///   item longest ago is discarded (default: 1024)
 #[modular_agent(
-    title = "Legacy Collect",
+    title = TITLE_COLLECT,
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_ARRAY],
@@ -506,7 +516,7 @@ impl AsModule for CollectModule {
 /// # Example
 /// Mapping `[1, 2, 3]` where the second item fails outputs `[1, 3]`.
 #[modular_agent(
-    title = "Legacy Collect Ok",
+    title = TITLE_COLLECT_OK,
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_ARRAY],
