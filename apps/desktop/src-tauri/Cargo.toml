@@ -41,8 +41,8 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry", "fmt", "ansi", "env-filter", "tracing-log"] }
 modular-agent-core = { workspace = true, features = ["mcp-server", "mcp-http-client", "workspace"] }
 tauri-plugin-modular-agent = { workspace = true }
-modular-agent-llm = { workspace = true }
-modular-agent-std = { workspace = true }
+modular-agent-llm = { path = "../../../crates/modular-agent-llm" }
+modular-agent-std = { path = "../../../crates/modular-agent-std" }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"
