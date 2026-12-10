@@ -27,8 +27,8 @@ tracing-log = "0.2"
 # for the JSON format to flatten.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry", "fmt", "ansi", "env-filter", "json", "tracing-log"] }
 modular-agent-core = { workspace = true, features = ["mcp-server", "mcp-http-client", "workspace"] }
-modular-agent-llm = { workspace = true }
-modular-agent-std = { workspace = true }
+modular-agent-llm = { path = "../../crates/modular-agent-llm" }
+modular-agent-std = { path = "../../crates/modular-agent-std" }
 
 [dev-dependencies]
 tempfile = "3"

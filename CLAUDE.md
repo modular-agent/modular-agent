@@ -27,8 +27,10 @@ mattermost, lifelog, monty. Also separate:
   `version.workspace = true` from `[workspace.package]`, and the npm packages that
   track them (the plugin's `tauri-plugin-modular-agent-api`, the desktop app's
   `package.json` and `tauri.conf.json`) carry the same number. `[workspace.dependencies]`
-  carries `version` + `path` for each in-tree crate, so in-tree builds use the path and
-  a published crate records the version — bump those alongside `workspace.package`.
+  carries `version` + `path` for macros, core and the plugin, so in-tree builds use the
+  path and a published crate records the version — bump those alongside
+  `workspace.package`. std and llm have no entry there: the apps take them as path
+  dependencies, written by ma-config, so a feature selection can turn their defaults off.
 - **Out-of-tree modules live in `custom_modules/`** (gitignored, cloned by hand). Cargo
   makes a path dependency inside the workspace directory a member automatically, so
   selecting one in ma-config needs no `members` entry and no `[patch]`. Each clone
