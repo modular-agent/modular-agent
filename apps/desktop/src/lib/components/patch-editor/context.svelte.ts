@@ -45,6 +45,7 @@ import {
 } from "$lib/frames";
 import {
   edgeToConnectionSpec,
+  defaultNodeSize,
   getModuleDefinitions,
   getEdgeColor,
   getCoreSettings,
@@ -61,7 +62,9 @@ import { tabStore } from "$lib/tab-store.svelte";
 import { titlebarState } from "$lib/titlebar-state.svelte";
 import type { CanvasNode, PatchFlow, PatchNode, PatchEdge } from "$lib/types";
 
+import { computeAutoLayout } from "./auto-layout";
 import {
+  AutoLayoutCommand,
   AddFrameCommand,
   AddModuleCommand,
   DeleteCommand,
@@ -1572,6 +1575,63 @@ export class EditorState {
   }
 
   // --- Alignment ---
+
+  canAutoLayout(scope: "all" | "selection"): boolean {
+    return (
+      !this.readonly &&
+      !this.history.executing &&
+      this.nodes.some((n) => scope === "all" || n.selected)
+    );
+  }
+
+  async autoLayout(scope: "all" | "selection") {
+    if (!this.canAutoLayout(scope)) return;
+    const defs = getModuleDefinitions();
+    const modules = this.nodes.filter((n): n is PatchNode => !isFrameNode(n));
+    const frames = this.nodes.filter(isFrameNode);
+    const result = computeAutoLayout(
+      modules.map((n) => {
+        const fallback = defaultNodeSize(n.data.def_name, this.snapGridSize);
+        return {
+          id: n.id,
+          ...canvasPosition(n, this.nodes),
+          width: n.measured?.width ?? n.width ?? fallback.width,
+          height: n.measured?.height ?? n.height ?? fallback.height,
+          frame: n.data.frame ?? undefined,
+          selected: n.selected,
+          freeSize: defs[n.data.def_name]?.hints?.free_size === true,
+        };
+      }),
+      frames.map((n) => ({ id: n.data.id, ...frameRect(n), selected: n.selected })),
+      this.edges,
+      scope,
+      this.snapGridSize,
+    );
+    const deltas = modules
+      .map((n) => ({
+        id: n.id,
+        oldPosition: canvasPosition(n, this.nodes),
+        newPosition: result.positions.get(n.id)!,
+        // Remember membership for pruning when an external edit deletes a frame.
+        oldFrame: n.data.frame ?? null,
+        newFrame: n.data.frame ?? null,
+      }))
+      .filter((d) => d.oldPosition.x !== d.newPosition.x || d.oldPosition.y !== d.newPosition.y);
+    const frameDeltas = frames
+      .map((n) => ({
+        id: n.data.id,
+        oldRect: frameRect(n),
+        newRect: result.frames.get(n.data.id)!,
+      }))
+      .filter((d) =>
+        (Object.keys(d.oldRect) as (keyof Rect)[]).some((k) => d.oldRect[k] !== d.newRect[k]),
+      );
+    if (!deltas.length && !frameDeltas.length) return;
+    await withErrorToast(
+      () => this.history.executeAndPush(this, new AutoLayoutCommand(deltas, frameDeltas)),
+      "Failed to auto layout nodes",
+    );
+  }
 
   /** The selected modules, each with its position on the canvas. */
   private selectedModulesOnCanvas(): PatchNode[] {

@@ -4,6 +4,8 @@
   import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { formatHotkey, getHotkeyKey, type ResolvedHotkeys } from "$lib/hotkeys";
 
+  import AutoLayoutMenu from "./auto-layout-menu.svelte";
+
   let {
     open = $bindable(false),
     x = 0,
@@ -18,6 +20,9 @@
     ontoggleerr,
     onalign,
     ondistribute,
+    canAutoLayout = false,
+    hasLayoutSelection = false,
+    onautolayout,
     oncolor,
     onapplycolortoports,
     onclearportcolors,
@@ -35,6 +40,9 @@
     ontoggleerr?: () => void;
     onalign?: (direction: "left" | "center" | "right" | "top" | "middle" | "bottom") => void;
     ondistribute?: (direction: "horizontal" | "vertical") => void;
+    canAutoLayout?: boolean;
+    hasLayoutSelection?: boolean;
+    onautolayout?: (scope: "all" | "selection") => void;
     oncolor?: (color: number | null) => void;
     onapplycolortoports?: () => void;
     onclearportcolors?: () => void;
@@ -115,6 +123,14 @@
       </ContextMenu.SubContent>
     </ContextMenu.Sub>
     <ContextMenu.Separator />
+    <AutoLayoutMenu
+      enabled={canAutoLayout}
+      hasSelection={hasLayoutSelection}
+      onlayout={(scope) => {
+        onautolayout?.(scope);
+        open = false;
+      }}
+    />
     <ContextMenu.Sub>
       <ContextMenu.SubTrigger inset>Align</ContextMenu.SubTrigger>
       <ContextMenu.SubContent>

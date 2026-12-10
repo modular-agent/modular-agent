@@ -2,6 +2,8 @@
   import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { formatHotkey, getHotkeyKey, type ResolvedHotkeys } from "$lib/hotkeys";
 
+  import AutoLayoutMenu from "./auto-layout-menu.svelte";
+
   let {
     open = $bindable(false),
     x = 0,
@@ -26,6 +28,9 @@
     oncopyframeid,
     ondeleteframe,
     ontogglesnap,
+    canAutoLayout = false,
+    hasLayoutSelection = false,
+    onautolayout,
   }: {
     open: boolean;
     x: number;
@@ -51,6 +56,9 @@
     oncopyframeid?: () => void;
     ondeleteframe?: () => void;
     ontogglesnap?: () => void;
+    canAutoLayout?: boolean;
+    hasLayoutSelection?: boolean;
+    onautolayout?: (scope: "all" | "selection") => void;
   } = $props();
 
   const anchor = $derived({
@@ -113,6 +121,14 @@
       <ContextMenu.Shortcut>{hk("editor.paste")}</ContextMenu.Shortcut>
     </ContextMenu.Item>
     <ContextMenu.Separator />
+    <AutoLayoutMenu
+      enabled={canAutoLayout}
+      hasSelection={hasLayoutSelection}
+      onlayout={(scope) => {
+        onautolayout?.(scope);
+        open = false;
+      }}
+    />
     <ContextMenu.Sub>
       <ContextMenu.SubTrigger inset>File</ContextMenu.SubTrigger>
       <ContextMenu.SubContent>
