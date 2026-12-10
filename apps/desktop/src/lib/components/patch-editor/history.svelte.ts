@@ -97,7 +97,8 @@ export class CommandHistory {
     return this.undoStack.length !== this.savedIndex;
   }
 
-  executing = false;
+  // Reactive: the canvas reads it to enable its menu items.
+  executing = $state(false);
   /**
    * Monotonic counter of local mutations (command execute/undo/redo/push).
    * The external merge snapshots it before fetching backend state and aborts
@@ -628,22 +629,32 @@ export class MoveNodesCommand implements Command {
 
 export type FrameRectDelta = { id: string; oldRect: Rect; newRect: Rect };
 
+export type AutoLayoutMove = {
+  id: string;
+  // Positions on the canvas, also for a module in a frame.
+  oldPosition: Point;
+  newPosition: Point;
+  /**
+   * The frame the module was in when it was laid out. A layout never changes
+   * it, so it is not put back either: it only tells which moves to drop when
+   * that frame is removed externally.
+   */
+  frame?: string | null;
+};
+
 /** One history entry, including frame geometry, using absolute module positions. */
 export class AutoLayoutCommand implements Command {
   readonly label = "Auto Layout";
-  private moves: MoveNodesCommand;
 
   constructor(
-    deltas: NodePositionDelta[],
+    private moves: AutoLayoutMove[],
     private frames: FrameRectDelta[],
-  ) {
-    this.moves = new MoveNodesCommand(deltas, this.label);
-  }
+  ) {}
 
   async execute(editor: EditorState) {
     try {
       for (const f of this.frames) await editor.setFrameRect(f.id, f.newRect);
-      await this.moves.execute(editor);
+      for (const m of this.moves) await editor.moveNodeTo(m.id, m.newPosition);
     } catch (error) {
       // A failed persistence call must not leave an unrecorded partial layout.
       await this.undo(editor);
@@ -653,17 +664,21 @@ export class AutoLayoutCommand implements Command {
 
   async undo(editor: EditorState) {
     for (const f of this.frames) await editor.setFrameRect(f.id, f.oldRect);
-    await this.moves.undo(editor);
+    for (const m of this.moves) await editor.moveNodeTo(m.id, m.oldPosition);
   }
 
   remapId(oldId: string, newId: string) {
-    this.moves.remapId(oldId, newId);
+    this.moves = this.moves.map((m) => (m.id === oldId ? { ...m, id: newId } : m));
   }
 
   pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
     this.frames = this.frames.filter((f) => !removedModuleIds.has(frameNodeId(f.id)));
-    const hasMoves = this.moves.pruneExternalRemovals(removedModuleIds);
-    return hasMoves || this.frames.length > 0;
+    this.moves = this.moves.filter(
+      (m) =>
+        !removedModuleIds.has(m.id) &&
+        !(m.frame != null && removedModuleIds.has(frameNodeId(m.frame))),
+    );
+    return this.moves.length > 0 || this.frames.length > 0;
   }
 }
 

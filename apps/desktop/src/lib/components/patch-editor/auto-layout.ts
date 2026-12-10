@@ -175,7 +175,14 @@ function arrange(
   return positions;
 }
 
-/** Pure layout in canvas coordinates. Membership and module dimensions never change. */
+/**
+ * Pure layout in canvas coordinates. Membership and module dimensions never change.
+ *
+ * Only what is in scope is arranged, with one exception: when a frame has to
+ * grow for the selected modules in it, everything to its right moves right and
+ * everything below it moves down by the growth, selected or not, so that the
+ * frame does not come to cover a module that is not in it.
+ */
 export function computeAutoLayout(
   modules: LayoutModule[],
   frames: LayoutFrame[],
@@ -200,10 +207,14 @@ export function computeAutoLayout(
     frames.map((f) => [f.id, { x: f.x, y: f.y, width: f.width, height: f.height }]),
   );
   const arrangedFrames = new Set<string>();
+  const current = (n: LayoutModule) => ({ ...n, ...positions.get(n.id)! });
+  // Read positions and rectangles as they are now: a frame arranged earlier
+  // may have moved what a later one holds.
   for (const frame of [...frames].sort(order)) {
-    const members = modules.filter((n) => n.frame === frame.id);
+    const members = modules.filter((n) => n.frame === frame.id).map(current);
     if (!members.some((n) => movable.has(n.id))) continue;
     const full = selectedFrames.has(frame.id);
+    const rect = rects.get(frame.id)!;
     const obstacles = full
       ? []
       : modules
@@ -212,27 +223,68 @@ export function computeAutoLayout(
               n.frame !== frame.id &&
               (!movable.has(n.id) || (n.frame && arrangedFrames.has(n.frame))),
           )
-          .map((n) => ({ ...n, ...positions.get(n.id)! }));
+          .map(current);
     const inner = arrange(
       members,
       validEdges,
       movable,
       connected,
       grid,
-      { x: frame.x + grid, y: frame.y + grid },
+      { x: rect.x + grid, y: rect.y + grid },
       obstacles,
     );
     for (const [id, p] of inner) positions.set(id, p);
-    if (!full) arrangedFrames.add(frame.id);
-    const bounds = members.map((n) => ({ ...n, ...positions.get(n.id)! }));
-    const x = full ? Math.min(frame.x, ...bounds.map((n) => n.x - grid)) : frame.x;
-    const y = full ? Math.min(frame.y, ...bounds.map((n) => n.y - grid)) : frame.y;
-    rects.set(frame.id, {
-      x,
-      y,
-      width: Math.max(full ? 0 : frame.width, ...bounds.map((n) => n.x + n.width + grid - x)),
-      height: Math.max(full ? 0 : frame.height, ...bounds.map((n) => n.y + n.height + grid - y)),
-    });
+    if (full) {
+      const bounds = members.map(current);
+      const x = Math.min(rect.x, ...bounds.map((n) => n.x - grid));
+      const y = Math.min(rect.y, ...bounds.map((n) => n.y - grid));
+      rects.set(frame.id, {
+        x,
+        y,
+        width: Math.max(0, ...bounds.map((n) => n.x + n.width + grid - x)),
+        height: Math.max(0, ...bounds.map((n) => n.y + n.height + grid - y)),
+      });
+      continue;
+    }
+    arrangedFrames.add(frame.id);
+    // A frame grows only for the members that moved, to the right and down.
+    const moved = members
+      .filter((n) => {
+        const p = positions.get(n.id)!;
+        return p.x !== n.x || p.y !== n.y;
+      })
+      .map(current);
+    const width = Math.max(rect.width, ...moved.map((n) => n.x + n.width + grid - rect.x));
+    const height = Math.max(rect.height, ...moved.map((n) => n.y + n.height + grid - rect.y));
+    if (width === rect.width && height === rect.height) continue;
+    rects.set(frame.id, { ...rect, width, height });
+    // Make room for the growth instead of covering what is beside the frame,
+    // which would put a module in no frame inside this one. Whole grid steps
+    // keep the modules that are moved on the grid.
+    const right = rect.x + rect.width;
+    const bottom = rect.y + rect.height;
+    const dx = snap(width - rect.width, grid);
+    const dy = snap(height - rect.height, grid);
+    for (const other of frames) {
+      if (other.id === frame.id) continue;
+      const r = rects.get(other.id)!;
+      const by = { x: r.x >= right ? dx : 0, y: r.y >= bottom ? dy : 0 };
+      if (!by.x && !by.y) continue;
+      rects.set(other.id, { ...r, x: r.x + by.x, y: r.y + by.y });
+      for (const n of modules.filter((n) => n.frame === other.id)) {
+        const p = positions.get(n.id)!;
+        positions.set(n.id, { x: p.x + by.x, y: p.y + by.y });
+      }
+    }
+    // A module is in the frame its middle is on, so the middle decides here too.
+    for (const n of modules.filter((n) => !n.frame || !rects.has(n.frame))) {
+      const p = positions.get(n.id)!;
+      const by = {
+        x: p.x + n.width / 2 > right ? dx : 0,
+        y: p.y + n.height / 2 > bottom ? dy : 0,
+      };
+      if (by.x || by.y) positions.set(n.id, { x: p.x + by.x, y: p.y + by.y });
+    }
   }
   // Namespace frame ids separately: backend frame and module ids may be equal.
   const frameKey = (id: string) => `frame:${id}`;
@@ -240,7 +292,7 @@ export function computeAutoLayout(
   const outer: Item[] = [
     ...modules
       .filter((n) => !n.frame || !rects.has(n.frame))
-      .map((n) => ({ ...n, id: moduleKey(n.id) })),
+      .map((n) => ({ ...current(n), id: moduleKey(n.id) })),
     ...frames.map((f) => {
       const r = rects.get(f.id)!;
       return { ...r, id: frameKey(f.id), freeSize: true, phase: { x: r.x, y: r.y } };
@@ -268,9 +320,14 @@ export function computeAutoLayout(
   const main = outer.filter((n) => outerConnected.has(n.id));
   const origin = outer.filter((n) => outerMovable.has(n.id));
   if (origin.length) {
+    // Start where the connected ones are. A follower keeps its offset from its
+    // anchor, so starting at a follower's corner would move the whole patch
+    // towards it again on every run.
+    const anchored = origin.filter((n) => outerConnected.has(n.id));
+    const corner = anchored.length ? anchored : origin;
     const start = {
-      x: Math.min(...origin.map((n) => n.x)),
-      y: Math.min(...origin.map((n) => n.y)),
+      x: Math.min(...corner.map((n) => n.x)),
+      y: Math.min(...corner.map((n) => n.y)),
     };
     const hasAnchor = outsideModules.some((n) => outerConnected.has(n.id));
     const fixedIsolated = unattached.filter((n) => !outerMovable.has(n.id) || !hasAnchor);
@@ -290,10 +347,16 @@ export function computeAutoLayout(
     for (const f of frames) {
       const old = rects.get(f.id)!;
       const p = placed.get(frameKey(f.id))!;
-      rects.set(f.id, { ...old, ...p });
+      // A frame moves by whole grid steps from where it was. Taking the step
+      // count keeps rounding errors of a frame at a fractional position out of
+      // its modules, and leaves the modules of a frame that stayed untouched.
+      const dx = Math.round((p.x - old.x) / grid) * grid;
+      const dy = Math.round((p.y - old.y) / grid) * grid;
+      if (!dx && !dy) continue;
+      rects.set(f.id, { ...old, x: old.x + dx, y: old.y + dy });
       for (const n of modules.filter((n) => n.frame === f.id)) {
         const q = positions.get(n.id)!;
-        positions.set(n.id, { x: q.x + p.x - old.x, y: q.y + p.y - old.y });
+        positions.set(n.id, { x: q.x + dx, y: q.y + dy });
       }
     }
     // Apply follower offsets from the original positions, with final solids as obstacles.

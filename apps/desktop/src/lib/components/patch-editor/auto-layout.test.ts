@@ -178,11 +178,99 @@ describe("auto layout", () => {
     const frames = [frame("f"), frame("g", { x: 1300 })];
     const result = computeAutoLayout(nodes, frames, [edge("a", "b")], "selection", 240);
     expect(result.positions.get("b")).toEqual({ x: 240, y: 240 });
-    expect(result.positions.get("c")).toEqual({ x: 1400, y: 0 });
-    expect(result.frames.get("f")!.x).toBe(0);
-    expect(result.frames.get("f")!.height).toBeGreaterThan(320);
-    expect(result.frames.get("g")).toEqual({ x: 1300, y: 0, width: 480, height: 320 });
+    expect(result.frames.get("f")).toEqual({ x: 0, y: 0, width: 720, height: 1200 });
+    // The frame to the right makes room for the growth, with its module.
+    expect(result.frames.get("g")).toEqual({ x: 1540, y: 0, width: 480, height: 320 });
+    expect(result.positions.get("c")).toEqual({ x: 1640, y: 0 });
     expectNoOverlap(nodes, result.positions);
+  });
+
+  it("moves what is beside a growing frame instead of covering it", () => {
+    const nodes = [
+      node("a", { frame: "f", x: 240, y: 240, selected: true }),
+      node("b", { frame: "f", x: 240, y: 600, selected: true }),
+      node("right", { x: 960, y: 480 }),
+      node("below", { x: 240, y: 1200 }),
+      node("left", { x: -480, y: 480 }),
+    ];
+    const frames = [frame("f", { width: 960, height: 960 })];
+    const result = computeAutoLayout(nodes, frames, [edge("a", "b")], "selection", 240);
+    expect(result.positions.get("a")).toEqual({ x: 240, y: 240 });
+    expect(result.positions.get("b")).toEqual({ x: 720, y: 240 });
+    // Only the width grew, so only what was to the right moves.
+    expect(result.frames.get("f")).toEqual({ x: 0, y: 0, width: 1200, height: 960 });
+    expect(result.positions.get("right")).toEqual({ x: 1200, y: 480 });
+    expect(result.positions.get("below")).toEqual({ x: 240, y: 1200 });
+    expect(result.positions.get("left")).toEqual({ x: -480, y: 480 });
+    expectNoOverlap(nodes, result.positions);
+    // Laying the result out again changes nothing.
+    const again = computeAutoLayout(
+      nodes.map((n) => ({ ...n, ...result.positions.get(n.id)! })),
+      frames.map((f) => ({ ...f, ...result.frames.get(f.id)! })),
+      [edge("a", "b")],
+      "selection",
+      240,
+    );
+    expect(again).toEqual(result);
+  });
+
+  it("moves what is below a frame that grows down, by whole grid steps", () => {
+    const nodes = [
+      node("a", { frame: "f", x: 240, y: 240, selected: true }),
+      node("b", { frame: "f", x: 240, y: 240 }),
+      node("below", { x: 0, y: 720 }),
+      node("right", { x: 720, y: 0 }),
+    ];
+    const frames = [frame("f", { width: 720, height: 700 })];
+    const result = computeAutoLayout(nodes, frames, [edge("a", "b")], "selection", 240);
+    // `a` goes under `b`, which stays: the frame needs 500 more, others move 720.
+    expect(result.positions.get("a")).toEqual({ x: 240, y: 720 });
+    expect(result.frames.get("f")).toEqual({ x: 0, y: 0, width: 720, height: 1200 });
+    expect(result.positions.get("below")).toEqual({ x: 0, y: 1440 });
+    expect(result.positions.get("right")).toEqual({ x: 720, y: 0 });
+    expectNoOverlap(nodes, result.positions);
+  });
+
+  it("leaves a partially selected frame as it is when nothing in it moves", () => {
+    const nodes = [
+      node("u", { frame: "f", x: 240, y: 240, selected: true }),
+      node("v", { frame: "f", x: 600, y: 240 }),
+    ];
+    const frames = [frame("f", { width: 960, height: 600 })];
+    const result = computeAutoLayout(nodes, frames, [], "selection", 240);
+    expect(result.positions.get("u")).toEqual({ x: 240, y: 240 });
+    expect(result.positions.get("v")).toEqual({ x: 600, y: 240 });
+    expect(result.frames.get("f")).toEqual({ x: 0, y: 0, width: 960, height: 600 });
+  });
+
+  it("stays where it is when an isolated module is above the connected ones", () => {
+    const nodes = [node("a", { y: 240 }), node("b", { x: 480, y: 240 }), node("iso", { x: 240 })];
+    const { positions } = computeAutoLayout(nodes, [], [edge("a", "b")], "all", 240);
+    expect(positions.get("a")).toEqual({ x: 0, y: 240 });
+    expect(positions.get("b")).toEqual({ x: 480, y: 240 });
+    expect(positions.get("iso")).toEqual({ x: 240, y: 0 });
+  });
+
+  it("keeps the modules of a frame at a fractional position exact", () => {
+    const nodes = [
+      node("m", { frame: "f", x: 480, y: 480 }),
+      node("s1", { x: 2400, y: 2400, selected: true }),
+      node("s2", { x: 2400, y: 2880, selected: true }),
+    ];
+    const frames = [frame("f", { x: 100.3, y: 57.7, width: 960, height: 960 })];
+    const result = computeAutoLayout(nodes, frames, [edge("s1", "s2")], "selection", 240);
+    expect(result.positions.get("m")).toEqual({ x: 480, y: 480 });
+    expect(result.frames.get("f")).toEqual({ x: 100.3, y: 57.7, width: 960, height: 960 });
+    // A frame that does move takes its modules along by whole grid steps.
+    const all = computeAutoLayout(
+      [node("m", { frame: "f", x: 480, y: 480 }), node("n", { x: 0, y: 0 })],
+      frames,
+      [edge("n", "m")],
+      "all",
+      240,
+    );
+    expect(all.frames.get("f")!.x).toBe(100.3 + 480);
+    expect(all.positions.get("m")).toEqual({ x: 960, y: 480 });
   });
 
   it("expands a selected frame to include all its members, and preserves empty frame size", () => {
