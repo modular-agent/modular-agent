@@ -448,6 +448,7 @@ ma.shutdown(Duration::from_secs(5)).await?;
 - `image`: Image processing (photon-rs)
 - `llm`: LLM integration with Message/ToolCall types
 - `mcp`: Model Context Protocol integration
+- `http`: Routes that linked crates serve on the host's HTTP server (`http.rs`); `mcp-server` implies it
 - `test-utils`: Testing utilities
 - `workspace`: Workspace directory (`.modular_agent/` with layered `settings.json` + `patches/`) shared by the desktop app and `ma` (implies `file`)
 
@@ -472,6 +473,7 @@ Default features: `["file", "image", "llm", "mcp"]`
 | `trace.rs` | The `tracing` target, the `module.process` span and `ValuePreview`: what a patch's execution reports (see Execution Trace) |
 | `resource.rs` | `Resource<R>`, `ResourceOptions` and `ModularAgent::resource`: what modules share by key, released with its last user |
 | `mcp.rs` | MCP tools from `mcp.json`: `register_tools_from_mcp_json(&ma, path)`, one connection per server |
+| `http.rs` | `HttpRoutes`: routes a crate registers through `inventory`, since a host cannot name a crate that ma-config may leave out. `http_router(ma, HttpAccess, shutdown)` returns them as one axum Router behind the bearer token and the same `Host` check `/mcp` has; the host merges it into what it serves, and cancels `shutdown` before its graceful shutdown so that open responses end |
 | `mcp_server.rs` | Built-in MCP server: `mcp_router` returns an axum Router for `/mcp`; the host binds and serves it, and must call `McpServerHandle::stop` before its graceful shutdown (open SSE streams otherwise keep it waiting) |
 | `workspace.rs` | `Workspace`: layered settings.json (user / workspace / command line), patch paths, global configs, auto-start |
 | `env.rs` | `user_config_dir`, `CONFIG_DIR_NAME` (`.modular_agent`), `CONFIG_DIR_ENV` (`MA_CONFIG_DIR`) and `expand_vars` (`${VAR}`); exported from the crate root without a feature gate, and used by the llm crate for `models.json` |

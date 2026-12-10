@@ -22,6 +22,9 @@ pub(crate) mod prepare;
 
 pub mod chat;
 
+#[cfg(feature = "chat-completions-server")]
+pub mod chat_completions;
+
 // Summarization machinery (prompt builder, provider-routed request) behind
 // the Messages modules' rolling summary. The module is feature-independent so
 // message.rs compiles unconditionally; without any provider feature the

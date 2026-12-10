@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use axum::http::StatusCode;
 use axum::routing::get;
+use modular_agent_core::http::{HttpAccess, http_router};
 use modular_agent_core::mcp::register_tools_from_mcp_json;
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
 use modular_agent_core::workspace::{
@@ -21,17 +22,17 @@ use tokio::task::JoinHandle;
 
 use crate::events;
 
-/// Bearer token for `/mcp`, read from the environment so it never shows up
-/// in a process listing.
+/// Bearer token for `/mcp` and the routes of the linked modules, read from
+/// the environment so it never shows up in a process listing.
 const TOKEN_ENV: &str = "MA_TOKEN";
 
 #[derive(clap::Args)]
 pub(crate) struct ServerArgs {
-    /// Serve /healthz and /mcp on this address
+    /// Serve /healthz, /mcp and the routes of the linked modules (/v1) on this address
     #[arg(long, value_name = "ADDR:PORT")]
     listen: Option<SocketAddr>,
 
-    /// Extra Host header accepted by /mcp, for clients reaching a non-loopback address (repeatable)
+    /// Extra Host header accepted besides the loopback ones, for clients reaching a non-loopback address (repeatable)
     #[arg(long = "allowed-host", value_name = "HOST")]
     allowed_hosts: Vec<String>,
 
@@ -253,9 +254,18 @@ async fn listen(
         ma.clone(),
         McpServerConfig {
             patches_dir,
+            token: token.clone(),
+            allowed_hosts: server.allowed_hosts.clone(),
+        },
+    );
+    let shutdown = CancellationToken::new();
+    let module_routes = http_router(
+        ma.clone(),
+        HttpAccess {
             token,
             allowed_hosts: server.allowed_hosts.clone(),
         },
+        shutdown.clone(),
     );
     let router = axum::Router::new()
         .route(
@@ -268,8 +278,8 @@ async fn listen(
                 }
             }),
         )
-        .merge(mcp_router);
-    let shutdown = CancellationToken::new();
+        .merge(mcp_router)
+        .merge(module_routes);
     let server = tokio::spawn(
         axum::serve(listener, router)
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
@@ -283,7 +293,7 @@ async fn listen(
     })
 }
 
-/// Beyond loopback, /mcp must not be open to anyone who can reach the port.
+/// Beyond loopback, the server must not be open to anyone who can reach the port.
 fn check_token(addr: SocketAddr, has_token: bool) -> Result<()> {
     if !addr.ip().is_loopback() && !has_token {
         bail!("Listening on {addr} beyond loopback requires the {TOKEN_ENV} environment variable");

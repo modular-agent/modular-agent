@@ -9,7 +9,8 @@ repository.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
-# mcp-server only: serves the rmcp streamable-http tower service.
+# http only: the Router that crates add their routes to, and that serves the
+# rmcp streamable-http tower service.
 axum = { workspace = true, optional = true }
 # image only: fallible base64 decoding for image strings (photon's own
 # base64 entry points panic on malformed input).
@@ -73,6 +74,8 @@ image = ["photon-rs", "base64"]
 # tokio/fs + tokio/io-util: used only by the session module (JSONL persistence).
 llm = ["regex", "jsonschema", "futures-util", "uuid", "chrono", "tokio/fs", "tokio/io-util"]
 mcp = ["rmcp", "llm"]
+# HTTP routes that crates add to the host's server (`http_router`).
+http = ["dep:axum"]
 # Streamable HTTP client transport for remote MCP servers ("url" entries in
 # mcp.json). Opt-in so the default build does not pull reqwest into every
 # crates.io consumer. rmcp/reqwest is needed on top of the transport feature
@@ -92,7 +95,7 @@ mcp-server = [
     "rmcp/server",
     "rmcp/macros",
     "rmcp/transport-streamable-http-server",
-    "dep:axum",
+    "http",
     "dep:schemars",
     "tokio/net",
 ]

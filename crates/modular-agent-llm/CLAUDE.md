@@ -15,6 +15,7 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | capabilities.rs | Model capability registry (context window / max tokens / thinking levels / cost; models.json > built-in table > defaults) |
 | models_config.rs | `models.json` (Pi format): providers, endpoints, API keys, per-model entries; two files, read once per process |
 | chat.rs | Chat modules (OpenAI, Claude) |
+| chat_completions.rs | Chat Completions Listener / Reply and the `/v1` routes: a patch served as an OpenAI-compatible model |
 | claude_client.rs | Claude (Anthropic) Messages API client |
 | completion.rs | Text completion modules |
 | embeddings.rs | Embeddings modules |
@@ -27,6 +28,7 @@ LLM integration library providing completion, chat, and embeddings modules for O
 - `image` (default) - Image support in messages
 - `openai` (default) - OpenAI modules
 - `claude` (default) - Claude (Anthropic) modules
+- `chat-completions-server` (default) - Chat Completions Listener / Reply and their `/v1` routes (axum, core's `http`)
 
 ## Modules
 
@@ -36,6 +38,8 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | ResponsesModule | LLM | OpenAI Responses API with conversation state |
 | CompletionModule | LLM | Legacy text completion (explicit model required) |
 | EmbeddingsModule | LLM | Vector embeddings (OpenAI) |
+| ChatCompletionsListenerModule | LLM/Server | Publish the patch as a model of the Chat Completions endpoint; emits each request's messages |
+| ChatCompletionsReplyModule | LLM/Server | Return an assistant message or an error to the request of its flow |
 | NFKCModule | LLM/Doc | Unicode normalization |
 | SplitTextModule | LLM/Doc | Character-based chunking |
 | SplitTextByTokensModule | LLM/Doc | Token-based chunking |
@@ -94,6 +98,36 @@ variables: the environment is read only where `apiKey` says `${VAR}`
   `ModelIdentifier` directly from `test_support::config_from_json` (bypassing
   `parse`'s feature check, so they run in every feature combination); routing
   tests use `ModelIdentifier::parse_with`.
+
+## Chat Completions endpoint
+
+`chat_completions.rs` serves a patch as an OpenAI-compatible model, so a chat UI that
+takes an OpenAI endpoint can use the patch as its engine. The client keeps the
+conversation and sends all of it with every request; `Messages` is not involved.
+
+- **Routes**: `GET /v1/models` and `POST /v1/chat/completions`, registered with core's
+  `HttpRoutes`. The hosts serve them next to `/mcp`, behind the same bearer token and
+  `Host` check, so a client holding the key can call `/mcp` as well.
+- **State**: one `Server` per `ModularAgent` (`ma.resource`): the published models
+  (name → Listener's module id) and the requests under way (flow id → sender).
+- **Request**: converted to `Message`s and sent out of the Listener's `messages` port
+  with `send_module_out`, in a new flow that carries a cancel token. No instance key is
+  set, so `messages` must not lead into a frame that asks for one.
+- **Reply**: the Reply module looks the request up by `ctx.id()`. A streaming
+  assistant message is sent as what it adds to the one before (by message id), a
+  finished one that calls tools keeps the response open, and the first finished one
+  without tool calls ends it (the rule `Messages.retract` uses). `Value::Error` — from
+  `Chat`'s `err` port — and a final `stop_reason` of `error` / `aborted` end it with an
+  error: HTTP 500 before the first chunk, an `error` event after it.
+- **Ending early**: a client that disconnects drops the request's guard, which cancels
+  the flow; stopping the Listener drops its requests' senders; the host's shutdown token
+  ends the open responses. There is no server-side timeout. Requests for one model
+  queue at the first module that holds a value for the length of a response (`Chat`).
+- **Not read**: `tools`, sampling parameters and every other request field but `model`,
+  `messages`, `stream` and `stream_options.include_usage`. Thinking is not sent. Images
+  are accepted as `data:` URLs only.
+- **Tests**: `tests/chat_completions.rs` drives the Router a host serves
+  (`http_router`) with `tower::ServiceExt::oneshot`, a stand-in for `Chat` in between.
 
 ## Model Capabilities
 

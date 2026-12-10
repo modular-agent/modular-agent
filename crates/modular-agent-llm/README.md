@@ -8,6 +8,7 @@ LLM integration library providing chat, completion, embeddings, and responses mo
 - **ResponsesModule** - OpenAI Responses API with server-side conversation state
 - **CompletionModule** - Legacy text completion (explicit model required)
 - **EmbeddingsModule** - Vector embeddings (OpenAI)
+- **Chat Completions Listener / Reply** - Serve a patch as an OpenAI-compatible model, for chat UIs and OpenAI clients
 - **Message Modules** - Message accumulation and formatting utilities
 - **Doc Modules** - Text processing (NFKC normalization, chunking)
 
@@ -165,6 +166,7 @@ and an entry for a built-in model overrides it field by field.
 - `openai` (default) - OpenAI API support
 - `claude` (default) - Claude (Anthropic) API support
 - `image` (default) - Image support in messages
+- `chat-completions-server` (default) - Chat Completions Listener / Reply and the `/v1` endpoint
 
 ## Structured Output
 
@@ -208,6 +210,50 @@ The ResponsesModule uses OpenAI's new Responses API, which provides:
 
 - **Input**: `message` (Message/array), `reset` (reset conversation state)
 - **Output**: `message` (assistant response), `response` (raw API response)
+
+## Serving a patch to a chat UI (Chat Completions endpoint)
+
+A patch can be the engine behind a chat UI: anything that takes an OpenAI-compatible
+endpoint can talk to it. `Chat Completions Listener` publishes the patch as a model, and
+`Chat Completions Reply` returns the response.
+
+```text
+Chat Completions Listener.messages → Chat.message
+Chat.message → Chat Completions Reply.message
+Chat.err     → Chat Completions Reply.message
+```
+
+Set the Listener's `model` to the name the UI should show, turn `stream` on in `Chat`,
+and add whatever the patch needs in between (a system message, tools, retrieval). The
+`err` connection turns a failed request into an error response; without it the request
+waits until the client gives up.
+
+The endpoint is served by the application's HTTP server: `ma serve --listen <addr:port>`,
+or the desktop app with Settings → MCP Server enabled. Point the client at
+`http://<host>:<port>/v1` and use the server's bearer token as the API key (`MA_TOKEN`
+for `ma`, the token shown in the settings for the desktop app).
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions \
+    -H "Authorization: Bearer $MA_TOKEN" -H "Content-Type: application/json" \
+    -d '{"model": "my-patch", "stream": true, "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+- `GET /v1/models` lists the models of the running Listeners; `POST /v1/chat/completions`
+  answers as one completion or, with `stream: true`, as server-sent events.
+- The client keeps the conversation and sends all of it with every request, so the patch
+  needs no `Messages` module.
+- Of a request, `model`, `messages`, `stream` and `stream_options.include_usage` are
+  read. Sampling parameters and tools are set on the modules of the patch. Images are
+  accepted as `data:` URLs.
+- The response is the text of the assistant messages; thinking is not sent. A message
+  that calls tools keeps the response open, and the message after the tool results ends it.
+- A client that disconnects cancels its request in the patch.
+- Requests for one model are answered one after another: a module takes one value at a
+  time, so a request waits while `Chat` answers the one before it.
+- The key is the one that guards `/mcp`: a client that holds it can also edit patches.
+  Give it only to a chat UI you trust with that.
+- Connections from `messages` must not lead into a frame that reads a key.
 
 ## License
 

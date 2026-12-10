@@ -1,4 +1,5 @@
 use anyhow::{Context as _, Result, anyhow, bail};
+use modular_agent_core::http::{HttpAccess, http_router};
 use modular_agent_core::indexmap::IndexMap;
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
 use modular_agent_core::workspace::{OpenOptions, Settings, SettingsSource, Workspace};
@@ -351,8 +352,19 @@ pub async fn apply_mcp_server(app: &AppHandle) -> Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .with_context(|| format!("Failed to bind MCP server to port {port}"))?;
-    let (router, handle) = mcp_router(app.ma().clone(), config);
     let shutdown = CancellationToken::new();
+    // The routes of the linked modules (the llm crate's /v1) share the port
+    // and the token.
+    let module_routes = http_router(
+        app.ma().clone(),
+        HttpAccess {
+            token: config.token.clone(),
+            ..Default::default()
+        },
+        shutdown.clone(),
+    );
+    let (router, handle) = mcp_router(app.ma().clone(), config);
+    let router = router.merge(module_routes);
     let server = tokio::spawn(
         axum::serve(listener, router)
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())

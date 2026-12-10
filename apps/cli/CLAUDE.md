@@ -47,7 +47,7 @@ Option tables and examples are in `README.md`.
 - **`serve`**: any auto-start failure stops what started and exits 1 (restarts are the orchestrator's job). `/healthz` is 503 until the patches run.
 - **`run`**: EOF starts shutdown immediately, which can cut off in-flight values; `--drain` keeps forwarding outputs for a while first. `--json` parses each line as JSON (malformed lines are logged and skipped).
 - **`check`** (`check.rs`): only `ModularAgent::init` — no workspace, settings, MCP or message loop. Loading (`add_patch_raw`) logs a module it cannot build and never looks at port names, so a patch with either still loads and runs. Each module is built with `ModularAgent::resolve_module_spec` rather than compared with its definition, because modules with numbered ports and configs (Switch, Match, ...) generate them in `new()` from `n`; the built spec's `inputs` / `outputs` / `configs` are what connections and config keys are checked against (same handle rule as the MCP server's `add_connection`). Problems go to stdout as `<file>: <problem>`, the summary error to stderr.
-- **Listening**: `/healthz` + `mcp_router` on one axum Router, only with `--listen` (the `mcp_server` settings are the desktop app's). Beyond loopback, `MA_TOKEN` is required (env only, never a flag) and becomes the MCP bearer token; `--allowed-host` extends rmcp's loopback-only Host check.
+- **Listening**: `/healthz` + `mcp_router` + core's `http_router` (the routes linked crates register: the llm crate's `/v1`, under the same token and allowed hosts) on one axum Router, only with `--listen` (the `mcp_server` settings are the desktop app's). Beyond loopback, `MA_TOKEN` is required (env only, never a flag) and becomes the MCP bearer token; `--allowed-host` extends rmcp's loopback-only Host check.
 
 ## Logging
 
@@ -88,7 +88,7 @@ The CLI uses the `inventory` crate's compile-time registration. Each module crat
 ## Files
 
 - `src/main.rs` - clap subcommands and dispatch
-- `src/host.rs` - shared startup/shutdown, `--listen` (`/healthz`, `/mcp`), signals
+- `src/host.rs` - shared startup/shutdown, `--listen` (`/healthz`, `/mcp`, module routes), signals
 - `src/serve.rs`, `src/run.rs`, `src/check.rs` - the subcommands
 - `src/logging.rs` - tracing subscriber setup and the JSON line format
 - `src/events.rs` - core events → log records
