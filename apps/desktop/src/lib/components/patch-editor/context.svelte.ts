@@ -1613,8 +1613,7 @@ export class EditorState {
         oldPosition: canvasPosition(n, this.nodes),
         newPosition: result.positions.get(n.id)!,
         // Remember membership for pruning when an external edit deletes a frame.
-        oldFrame: n.data.frame ?? null,
-        newFrame: n.data.frame ?? null,
+        frame: n.data.frame ?? null,
       }))
       .filter((d) => d.oldPosition.x !== d.newPosition.x || d.oldPosition.y !== d.newPosition.y);
     const frameDeltas = frames

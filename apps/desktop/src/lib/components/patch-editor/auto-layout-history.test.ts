@@ -42,8 +42,7 @@ function fixture() {
       id: n.id,
       oldPosition: { x: n.x, y: n.y },
       newPosition: result.positions.get(n.id)!,
-      oldFrame: "f",
-      newFrame: "f",
+      frame: "f",
     })),
     [{ id: "f", oldRect: { ...persistedFrame }, newRect: result.frames.get("f")! }],
   );
@@ -78,6 +77,23 @@ describe("auto layout history", () => {
   it("drops changes to members of a frame deleted externally", () => {
     const { command } = fixture();
     expect(command.pruneExternalRemovals(new Set(["frame:f"]))).toBe(false);
+  });
+
+  it("leaves the frame a module is in alone, also after an external change", async () => {
+    const frames: unknown[] = [];
+    const command = new AutoLayoutCommand(
+      [{ id: "m", oldPosition: { x: 0, y: 0 }, newPosition: { x: 240, y: 0 }, frame: "f" }],
+      [],
+    );
+    const editor = {
+      // moveNodeTo puts a module into the frame it is given: undefined keeps it.
+      async moveNodeTo(_id: string, _point: unknown, frame?: string | null) {
+        frames.push(frame);
+      },
+    } as unknown as EditorState;
+    await command.execute(editor);
+    await command.undo(editor);
+    expect(frames).toEqual([undefined, undefined]);
   });
 
   it("remaps recreated module ids", async () => {
