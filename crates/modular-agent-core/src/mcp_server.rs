@@ -57,9 +57,7 @@ use parking_lot::Mutex;
 
 use axum::{
     extract::Request,
-    http::{StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
 };
 use rmcp::{
     ErrorData as McpError, ServerHandler,
@@ -244,41 +242,11 @@ pub fn mcp_router(ma: ModularAgent, config: McpServerConfig) -> (axum::Router, M
         let expected: Arc<str> = token.into();
         router = router.route_layer(middleware::from_fn(move |req: Request, next: Next| {
             let expected = expected.clone();
-            async move { require_bearer(expected, req, next).await }
+            async move { crate::http::require_bearer(expected, req, next).await }
         }));
     }
 
     (router, McpServerHandle { cancel, collector })
-}
-
-// --- Bearer authentication ---
-
-/// Constant-time byte comparison: XOR-folds all byte pairs so response
-/// timing does not reveal the position of the first mismatch. The length
-/// check leaks only the token length.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-async fn require_bearer(expected: Arc<str>, req: Request, next: Next) -> Response {
-    let authorized = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| constant_time_eq(t.as_bytes(), expected.as_bytes()));
-    if authorized {
-        next.run(req).await
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-        )
-            .into_response()
-    }
 }
 
 // --- Runtime event ring buffer ---
@@ -1816,15 +1784,6 @@ mod tests {
         };
         assert!(validate_config_keys(&def, Some(&empty), ["c2".to_string()].iter()).is_err());
         assert!(validate_config_keys(&def, Some(&empty), ["c0".to_string()].iter()).is_ok());
-    }
-
-    #[test]
-    fn constant_time_eq_matches_exactly() {
-        assert!(constant_time_eq(b"secret", b"secret"));
-        assert!(!constant_time_eq(b"secret", b"secreT"));
-        assert!(!constant_time_eq(b"secret", b"secret2"));
-        assert!(!constant_time_eq(b"", b"x"));
-        assert!(constant_time_eq(b"", b""));
     }
 
     struct RawResponse {

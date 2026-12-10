@@ -174,7 +174,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
     --header "Authorization: Bearer <token>"
 ```
 
-The server binds `127.0.0.1` only, and edits made over MCP appear on the open canvas live. See the [core README](../../crates/modular-agent-core/README.md#external-agent-editing-mcp-server) for the tool list and semantics.
+The server binds `127.0.0.1` only, and edits made over MCP appear on the open canvas live. While it is enabled, the same port and token also serve `/v1`, the [Chat Completions endpoint](../../crates/modular-agent-llm/README.md#serving-a-patch-to-a-chat-ui-chat-completions-endpoint) of the patches that have a Chat Completions Listener. See the [core README](../../crates/modular-agent-core/README.md#external-agent-editing-mcp-server) for the tool list and semantics.
 
 ## Custom Node UIs
 

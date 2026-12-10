@@ -38,6 +38,7 @@
 //! - `image` - Image processing with photon-rs (enabled by default)
 //! - `llm` - LLM integration with Message/ToolCall types (enabled by default)
 //! - `mcp` - Model Context Protocol integration (enabled by default)
+//! - `http` - HTTP routes that crates add to the host's server
 //! - `mcp-server` - Built-in MCP server exposing flow-editing tools over streamable HTTP
 //! - `test-utils` - Testing utilities including TestProbeModule
 //! - `structured-execution` - Structured child calls, managed streams and scoped state (opt-in)
@@ -80,6 +81,8 @@ mod spec;
 mod stream;
 mod value;
 
+#[cfg(feature = "http")]
+pub mod http;
 #[cfg(feature = "llm")]
 pub mod llm;
 #[cfg(feature = "llm")]

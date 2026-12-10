@@ -145,12 +145,13 @@ Ports and configs are those each module has when built from the file. A module w
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--listen` | off | Serve `/healthz` and `/mcp` on this address (e.g. `127.0.0.1:8080`) |
-| `--allowed-host` | none | Extra `Host` header accepted by `/mcp` when clients reach it by a name other than loopback (repeatable) |
+| `--listen` | off | Serve `/healthz`, `/mcp` and `/v1` on this address (e.g. `127.0.0.1:8080`) |
+| `--allowed-host` | none | Extra `Host` header accepted by `/mcp` and `/v1` when clients reach them by a name other than loopback (repeatable) |
 | `--shutdown-timeout` | `5s` | Time allowed for patches to stop on shutdown |
 
 - `/healthz` answers 200 once the patches are running and 503 before that.
 - `/mcp` is the built-in MCP server, for agents such as Claude Code. Listening beyond loopback requires the `MA_TOKEN` environment variable, and `/mcp` then requires `Authorization: Bearer <MA_TOKEN>`. The token is read from the environment so it never appears in a process listing.
+- `/v1` is the OpenAI-compatible Chat Completions endpoint of the patches that have a Chat Completions Listener (in builds with the LLM modules), for chat UIs; see the [LLM modules README](../../crates/modular-agent-llm/README.md#serving-a-patch-to-a-chat-ui-chat-completions-endpoint). `MA_TOKEN` is its API key as well.
 
 ### Logs
 

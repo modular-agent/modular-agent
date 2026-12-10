@@ -462,7 +462,8 @@ for (name, err) in ws.auto_start(&ma).await {
 | `llm`             | Yes     | LLM integration with Message and ToolCall types          |
 | `mcp`             | Yes     | Model Context Protocol integration                       |
 | `mcp-http-client` | No      | Streamable HTTP client transport for remote MCP servers  |
-| `mcp-server`      | No      | Built-in MCP server (implies `file`)                     |
+| `http`            | No      | Routes that linked crates serve on the host's HTTP server |
+| `mcp-server`      | No      | Built-in MCP server (implies `file` and `http`)          |
 | `workspace`       | No      | Workspace directory: layered settings.json and patches/ in `.modular_agent/` (implies `file`) |
 | `test-utils`      | No      | Testing utilities                                        |
 

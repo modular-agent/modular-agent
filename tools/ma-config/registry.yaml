@@ -21,10 +21,12 @@ modules:
       - image
       - claude
       - openai
+      - chat-completions-server
     default_features:
       - image
       - claude
       - openai
+      - chat-completions-server
     default_for: [desktop, cli]
 
   - name: modular-agent-std
