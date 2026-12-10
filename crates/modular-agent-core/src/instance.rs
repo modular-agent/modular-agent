@@ -11,13 +11,14 @@
 //! modules, or out of the frame, so delivery needs no key.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::FnvIndexMap;
@@ -32,6 +33,10 @@ use crate::value::Value;
 
 const DEFAULT_MAX_INSTANCES: usize = 256;
 const DEFAULT_RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+const MAX_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+// Keeps the sweep from spinning on an idle timeout of zero.
+const MIN_SWEEP_INTERVAL: Duration = Duration::from_millis(10);
 
 /// How an instance comes to exist and how long it lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,7 +44,10 @@ const DEFAULT_RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum InstanceLifetime {
     /// Named by a value, so that every flow carrying the same value reaches
     /// the same instance: one per conversation, per file, per device. Made
-    /// when the first such flow arrives, and kept until the patch stops.
+    /// when the first such flow arrives, released once its modules have
+    /// processed nothing for the idle timeout
+    /// ([`ModularAgent::set_instance_idle_timeout`]), and made again when
+    /// the next such flow arrives.
     Persistent,
 
     /// Made by [`ModularAgent::create_scoped_instance`] under a key of its
@@ -216,6 +224,59 @@ pub struct InstanceInfo {
     pub modules: FnvIndexMap<String, String>,
 }
 
+/// When the copies of an instance last processed a value, and how many are
+/// processing one now. The module loops write it; the idle sweep reads it.
+pub(crate) struct Activity {
+    made: Instant,
+
+    /// Milliseconds after `made`.
+    last_ms: AtomicU64,
+    busy: AtomicUsize,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            made: Instant::now(),
+            last_ms: AtomicU64::new(0),
+            busy: AtomicUsize::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        self.last_ms
+            .store(self.made.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Marks a copy as processing a value for as long as the result is kept.
+    pub(crate) fn enter(self: &Arc<Self>) -> Active {
+        self.touch();
+        self.busy.fetch_add(1, Ordering::Relaxed);
+        Active(self.clone())
+    }
+
+    /// How long ago a copy last processed a value. `None` while one does.
+    fn idle_for(&self) -> Option<Duration> {
+        if self.busy.load(Ordering::Relaxed) > 0 {
+            return None;
+        }
+        let last = Duration::from_millis(self.last_ms.load(Ordering::Relaxed));
+        Some(self.made.elapsed().saturating_sub(last))
+    }
+}
+
+/// A copy processing a value. See [`Activity::enter`].
+pub(crate) struct Active(Arc<Activity>);
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        // The time first: the sweep must not find the instance free with the
+        // time of the value's arrival still in place.
+        self.0.touch();
+        self.0.busy.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// What core keeps about a module outside the module's own lock, which
 /// `process()` holds for as long as it runs.
 struct Node {
@@ -264,9 +325,19 @@ struct Instance {
 
     /// Cancelled when the instance is released.
     released: CancellationToken,
+
+    activity: Arc<Activity>,
 }
 
 impl Instance {
+    /// Whether the idle sweep may release the instance, which has the id
+    /// `id`.
+    fn is_idle(&self, id: &InstanceId, timeout: Duration) -> bool {
+        id.lifetime == InstanceLifetime::Persistent
+            && self.ready
+            && self.activity.idle_for().is_some_and(|idle| idle >= timeout)
+    }
+
     /// The key to put on a flow one of the instance's modules starts.
     fn key(&self, patch_id: &str, frame_id: &str, id: &InstanceId) -> InstanceKey {
         match self.key.upgrade() {
@@ -331,6 +402,10 @@ pub(crate) struct Instances {
     live: AtomicUsize,
     max_per_patch: AtomicUsize,
     release_timeout_ms: AtomicU64,
+    idle_timeout_ms: AtomicU64,
+
+    /// Set once the idle sweep has been started.
+    sweeping: AtomicBool,
 
     /// Number of modules in the process that are in a frame, copies
     /// included. Lets delivery skip the lock while no patch has any:
@@ -351,6 +426,8 @@ impl Default for Instances {
             live: AtomicUsize::new(0),
             max_per_patch: AtomicUsize::new(DEFAULT_MAX_INSTANCES),
             release_timeout_ms: AtomicU64::new(DEFAULT_RELEASE_TIMEOUT.as_millis() as u64),
+            idle_timeout_ms: AtomicU64::new(DEFAULT_IDLE_TIMEOUT.as_millis() as u64),
+            sweeping: AtomicBool::new(false),
             framed: AtomicUsize::new(0),
             state: Default::default(),
             reaper: Default::default(),
@@ -398,7 +475,10 @@ impl ModularAgent {
     ///
     /// At the limit, a value that would make a persistent instance is
     /// discarded with a warning, and
-    /// [`create_scoped_instance`](Self::create_scoped_instance) fails.
+    /// [`create_scoped_instance`](Self::create_scoped_instance) fails. A
+    /// persistent instance released for being idle
+    /// ([`set_instance_idle_timeout`](Self::set_instance_idle_timeout)) no
+    /// longer counts.
     pub fn set_max_instances(&self, max: usize) {
         self.instances.max_per_patch.store(max, Ordering::Relaxed);
     }
@@ -414,6 +494,21 @@ impl ModularAgent {
         self.instances
             .release_timeout_ms
             .store(timeout.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Sets how long a persistent instance is kept after its modules last
+    /// processed a value (default: 10 minutes). [`Duration::MAX`] keeps it
+    /// until the patch stops.
+    ///
+    /// An instance one of whose modules is processing a value is never
+    /// released, however long that takes. The next value for the key makes
+    /// the instance again, from the frame as it is then: `Saved` fields come
+    /// back, and whatever else the modules or the instance's channels held
+    /// is gone. A value that arrives in the instant of the release is
+    /// discarded with a warning.
+    pub fn set_instance_idle_timeout(&self, timeout: Duration) {
+        let ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        self.instances.idle_timeout_ms.store(ms, Ordering::Relaxed);
     }
 
     /// The instances of a patch's frames, frame by frame, oldest first.
@@ -672,9 +767,13 @@ impl ModularAgent {
                     boundary: Vec::new(),
                     warned: HashSet::new(),
                     released: CancellationToken::new(),
+                    activity: Arc::new(Activity::new()),
                 },
             );
             self.instances.live.fetch_add(1, Ordering::Relaxed);
+            if id.lifetime == InstanceLifetime::Persistent {
+                self.start_idle_sweep();
+            }
 
             let mut primary = Vec::new();
             let mut in_frame = HashSet::new();
@@ -813,9 +912,21 @@ impl ModularAgent {
                 .and_then(|patch| patch.frames.get_mut(frame_id))
                 .and_then(|frame| frame.instances.shift_remove(id))
         };
-        let Some(instance) = instance else {
-            return;
-        };
+        if let Some(instance) = instance {
+            self.dismantle_instance(patch_id, frame_id, id, instance)
+                .await;
+        }
+    }
+
+    /// Finishes the release of an instance that has been taken out of its
+    /// frame.
+    async fn dismantle_instance(
+        &self,
+        patch_id: &str,
+        frame_id: &str,
+        id: &InstanceId,
+        instance: Instance,
+    ) {
         self.instances.live.fetch_sub(1, Ordering::Relaxed);
         instance.released.cancel();
         #[cfg(feature = "structured-execution")]
@@ -834,6 +945,95 @@ impl ModularAgent {
             "instance released"
         );
         self.emit_patch_instances_changed(patch_id.to_string());
+    }
+
+    /// Starts the task that releases idle persistent instances, on first
+    /// use.
+    fn start_idle_sweep(&self) {
+        if self.instances.sweeping.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let ma = self.base();
+        self.tasks.spawn(async move {
+            loop {
+                let pause =
+                    (ma.instance_idle_timeout() / 4).clamp(MIN_SWEEP_INTERVAL, MAX_SWEEP_INTERVAL);
+                tokio::select! {
+                    _ = ma.shutdown_token.cancelled() => break,
+                    _ = tokio::time::sleep(pause) => {}
+                }
+                ma.release_idle_instances().await;
+            }
+        });
+    }
+
+    fn instance_idle_timeout(&self) -> Duration {
+        Duration::from_millis(self.instances.idle_timeout_ms.load(Ordering::Relaxed))
+    }
+
+    async fn release_idle_instances(&self) {
+        if self.instances.live.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let timeout = self.instance_idle_timeout();
+        let idle: Vec<Place> = {
+            let state = self.instances.state.lock();
+            let mut idle = Vec::new();
+            for (patch_id, patch) in &state.patches {
+                for (frame_id, frame) in &patch.frames {
+                    for (id, instance) in &frame.instances {
+                        if instance.is_idle(id, timeout) {
+                            idle.push(Place {
+                                patch_id: patch_id.clone(),
+                                frame_id: frame_id.clone(),
+                                id: id.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            idle
+        };
+        for place in &idle {
+            let creating = self.creating_lock(&place.patch_id);
+            let _creating = creating.lock().await;
+            // Asked again: a copy may have taken a value since.
+            let instance = {
+                let mut state = self.instances.state.lock();
+                state
+                    .patches
+                    .get_mut(&place.patch_id)
+                    .and_then(|patch| patch.frames.get_mut(&place.frame_id))
+                    .and_then(|frame| {
+                        frame
+                            .instances
+                            .get(&place.id)
+                            .is_some_and(|instance| instance.is_idle(&place.id, timeout))
+                            .then(|| frame.instances.shift_remove(&place.id))
+                            .flatten()
+                    })
+            };
+            if let Some(instance) = instance {
+                self.dismantle_instance(&place.patch_id, &place.frame_id, &place.id, instance)
+                    .await;
+            }
+        }
+    }
+
+    /// The activity of the instance `module_id` is a copy of. `None` for a
+    /// module of a patch's spec.
+    pub(crate) fn instance_activity(&self, module_id: &str) -> Option<Arc<Activity>> {
+        let state = self.instances.state.lock();
+        let node = state.nodes.get(module_id)?;
+        let id = node.instance.as_ref()?;
+        state
+            .patches
+            .get(&node.patch_id)?
+            .frames
+            .get(node.frame.as_deref()?)?
+            .instances
+            .get(id)
+            .map(|instance| instance.activity.clone())
     }
 
     pub(crate) fn set_instances_running(&self, patch_id: &str) {

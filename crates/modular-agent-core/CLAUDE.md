@@ -121,7 +121,8 @@ frame exists once and serves every instance. A patch without frames runs as befo
   own. It belongs to one frame of one patch; for any other frame the flow counts as
   unkeyed. An instance is identified within its frame by `InstanceId { lifetime, value }`.
   - `Persistent`: named by a value. The instance is made when the first value for it
-    arrives and lasts until the patch stops. One per conversation, file, device.
+    arrives, released when it has been idle for a while and made again by the next
+    value for it (see Idle release below). One per conversation, file, device.
   - `Scoped`: `ModularAgent::create_scoped_instance(patch_id, frame_id)` makes the
     instance at once and returns a `ScopedInstance`; `enter(&ctx)` gives the context to
     send values with. The key counts its holders (the handle and every context of a flow
@@ -173,6 +174,24 @@ frame exists once and serves every instance. A patch without frames runs as befo
   `create_scoped_instance` fails). Stopping a patch releases its instances, and removing
   a frame releases that frame's; a release stops and removes the copies and drops the
   instance's channels. `try_output` never makes an instance.
+- **Idle release**: a persistent instance is released once none of its copies has
+  processed a value for `set_instance_idle_timeout` (10 minutes; `Duration::MAX` keeps
+  it until the patch stops), and no longer counts towards the limit. Each instance has
+  an `Activity`: the module loop of a copy writes the time when it takes a value and
+  again when it is done with it, and counts itself as busy in between, so a `process()`
+  that outlasts the timeout — a long LLM response, a tool waiting for approval — keeps
+  the instance however long it takes. Nothing else counts: a copy that only emits
+  (an Interval whose values leave the frame at once) does not keep its instance, and
+  neither does a timer a module runs outside `process()`. A sweep (every quarter of the
+  timeout, 30 s at most) releases the idle ones.
+  - The next value for the key makes the instance again, from the frame as it is then.
+    `Saved` fields come back; what else the copies held (`FlowLocal` values, a count
+    that is not saved, a value a Delay was holding), the values of the instance's
+    channels and an execution still open in it are gone. In a patch without a name
+    nothing is saved, so nothing comes back.
+  - A value routed to the instance in the instant of the release meets a closed queue
+    and is discarded with a warning. The timeout is expected to be minutes, so nothing
+    guards against it.
 - **Hosts**: `get_patch_instances(patch_id)` lists the instances frame by frame, each
   with its frame and node id → module id, and `PatchInstancesChanged { patch_id }` says
   that one was made or released. `get_instance_spec(patch_id, frame_id, id)` is what an
