@@ -620,6 +620,9 @@
       onclearportcolors={() => editor.clearPortColors()}
       onalign={(d) => editor.alignNodes(d)}
       ondistribute={(d) => editor.distributeNodes(d)}
+      canAutoLayout={editor.canAutoLayout("all")}
+      hasLayoutSelection={editor.nodes.some((node) => node.selected)}
+      onautolayout={(scope) => editor.autoLayout(scope)}
     />
 
     <PaneContextMenu
@@ -654,6 +657,9 @@
         ? undefined
         : () => editor.deleteFrame(editor.paneContextMenuFrame!)}
       ontogglesnap={() => editor.toggleSnap()}
+      canAutoLayout={editor.canAutoLayout("all")}
+      hasLayoutSelection={editor.nodes.some((node) => node.selected)}
+      onautolayout={(scope) => editor.autoLayout(scope)}
     />
   </SvelteFlow>
 </div>

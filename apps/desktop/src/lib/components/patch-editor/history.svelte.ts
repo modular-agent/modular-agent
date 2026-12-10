@@ -626,6 +626,47 @@ export class MoveNodesCommand implements Command {
   }
 }
 
+export type FrameRectDelta = { id: string; oldRect: Rect; newRect: Rect };
+
+/** One history entry, including frame geometry, using absolute module positions. */
+export class AutoLayoutCommand implements Command {
+  readonly label = "Auto Layout";
+  private moves: MoveNodesCommand;
+
+  constructor(
+    deltas: NodePositionDelta[],
+    private frames: FrameRectDelta[],
+  ) {
+    this.moves = new MoveNodesCommand(deltas, this.label);
+  }
+
+  async execute(editor: EditorState) {
+    try {
+      for (const f of this.frames) await editor.setFrameRect(f.id, f.newRect);
+      await this.moves.execute(editor);
+    } catch (error) {
+      // A failed persistence call must not leave an unrecorded partial layout.
+      await this.undo(editor);
+      throw error;
+    }
+  }
+
+  async undo(editor: EditorState) {
+    for (const f of this.frames) await editor.setFrameRect(f.id, f.oldRect);
+    await this.moves.undo(editor);
+  }
+
+  remapId(oldId: string, newId: string) {
+    this.moves.remapId(oldId, newId);
+  }
+
+  pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
+    this.frames = this.frames.filter((f) => !removedModuleIds.has(frameNodeId(f.id)));
+    const hasMoves = this.moves.pruneExternalRemovals(removedModuleIds);
+    return hasMoves || this.frames.length > 0;
+  }
+}
+
 // ── ResizeNodeCommand ──
 
 export class ResizeNodeCommand implements Command {
