@@ -1925,6 +1925,7 @@ impl ModularAgent {
             let module_clone = module.clone();
             let module_id_clone = module_id.to_string();
             let at = self.trace_node(module_id);
+            let activity = self.instance_activity(module_id);
             // base(): the module loop outlives this call, so it must not
             // stamp runtime events with the caller's origin.
             let ma = self.base();
@@ -2027,6 +2028,8 @@ impl ModularAgent {
                         }
                         continue;
                     };
+                    // Held to the end of this turn, however it ends.
+                    let _active = activity.as_ref().map(|activity| activity.enter());
                     // And again once the value is taken: a config its
                     // producer sent just before it is in the channel by now
                     // and has to be applied before the value is processed.

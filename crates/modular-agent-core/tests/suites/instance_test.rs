@@ -11,9 +11,9 @@ use ma::{
 use serial_test::serial;
 
 use crate::common::modules::{
-    CONFIG_DELAY_MS, CONFIG_HOLD, CONFIG_VALUE, CounterModule, EmitConfigModule,
-    FreshContextModule, PORT_COUNT, PORT_IN, PORT_OUT, SlowForwardModule, TRACKED_ALIVE,
-    TrackedForwardModule,
+    AddModule, CONFIG_DELAY_MS, CONFIG_HOLD, CONFIG_VALUE, CancelWaitModule, CounterModule,
+    EmitConfigModule, FreshContextModule, PORT_COUNT, PORT_IN, PORT_OUT, SavedCounterModule,
+    SlowForwardModule, TRACKED_ALIVE, TrackedForwardModule,
 };
 use crate::common::net::{Net, instance_count, until};
 
@@ -29,6 +29,10 @@ const KEY: &str = "key";
 
 /// How long to wait before concluding that nothing arrives.
 const QUIET: Duration = Duration::from_millis(200);
+
+/// The idle timeout of the tests that have instances released for being
+/// idle.
+const IDLE: Duration = Duration::from_millis(200);
 
 async fn setup() -> ModularAgent {
     let ma = ModularAgent::init().unwrap();
@@ -617,6 +621,153 @@ async fn at_the_limit_no_further_instance_is_made() {
     // The instance that exists keeps working.
     net.emit(&source, keyed("a")).await;
     assert_eq!(probe.recv().await.unwrap().1, Value::integer(2));
+
+    net.stop().await;
+    ma.quit();
+}
+
+async fn released(net: &Net) {
+    until("the idle instances are released", || {
+        instance_count(net) == 0
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_idle_instance_is_released_and_leaves_room_for_another() {
+    let ma = setup().await;
+    ma.set_max_instances(2);
+    ma.set_instance_idle_timeout(IDLE);
+    let net = Net::new(&ma);
+    let counter = net.module(CounterModule::DEF_NAME, &[]).await;
+    let Framed { source, probe, .. } = framed_net(&net, KEY, &counter, PORT_COUNT).await;
+
+    // Five keys under a limit of two. "a" comes back to an instance made
+    // again, whose counter, not being saved, starts over.
+    for keys in [["a", "b"], ["c", "d"], ["a", "e"]] {
+        for key in keys {
+            net.emit(&source, keyed(key)).await;
+            let (ctx, count) = probe.recv().await.unwrap();
+            assert_eq!(count, Value::integer(1), "key {key}");
+            assert_eq!(ctx.key().unwrap().id().value, key);
+        }
+        assert_eq!(instance_count(&net), 2);
+        released(&net).await;
+    }
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn an_instance_made_again_has_its_saved_values() {
+    let ma = setup().await;
+    ma.set_instance_idle_timeout(IDLE);
+    let net = Net::new(&ma);
+    ma.rename_patch(&net.patch_id, "Idle/Saved".to_string())
+        .await
+        .unwrap();
+    let counter = net.module(SavedCounterModule::DEF_NAME, &[]).await;
+    let Framed { source, probe, .. } = framed_net(&net, KEY, &counter, PORT_COUNT).await;
+
+    for expected in 1..=2 {
+        net.emit(&source, keyed("a")).await;
+        assert_eq!(probe.recv().await.unwrap().1, Value::integer(expected));
+    }
+    released(&net).await;
+
+    net.emit(&source, keyed("a")).await;
+    assert_eq!(probe.recv().await.unwrap().1, Value::integer(3));
+    net.emit(&source, keyed("b")).await;
+    assert_eq!(probe.recv().await.unwrap().1, Value::integer(1));
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn an_instance_processing_a_value_is_not_released() {
+    let ma = setup().await;
+    ma.set_instance_idle_timeout(IDLE);
+    let net = Net::new(&ma);
+    let delay_ms = (IDLE * 4).as_millis() as i64;
+    let slow = net
+        .module(
+            SlowForwardModule::DEF_NAME,
+            &[(CONFIG_DELAY_MS, Value::integer(delay_ms))],
+        )
+        .await;
+    let Framed { source, probe, .. } = framed_net(&net, KEY, &slow, PORT_OUT).await;
+
+    // Released while the copy sleeps, the instance would take the value
+    // with it.
+    net.emit(&source, keyed("a")).await;
+    assert_eq!(probe.recv().await.unwrap().1, keyed("a"));
+    assert_eq!(instance_count(&net), 1);
+
+    released(&net).await;
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn an_instance_is_released_after_a_process_that_failed() {
+    let ma = setup().await;
+    ma.set_instance_idle_timeout(IDLE);
+    let net = Net::new(&ma);
+    let add = net.module(AddModule::DEF_NAME, &[]).await;
+    let Framed { source, probe, .. } = framed_net(&net, KEY, &add, PORT_OUT).await;
+
+    // Not an integer: process() returns an error.
+    net.emit(&source, keyed("a")).await;
+    expect_quiet(&probe).await;
+
+    released(&net).await;
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn an_instance_is_released_after_a_flow_that_was_aborted() {
+    let ma = setup().await;
+    ma.set_instance_idle_timeout(IDLE);
+    let net = Net::new(&ma);
+    let waiting = net.module(CancelWaitModule::DEF_NAME, &[]).await;
+    let Framed { source, probe, .. } = framed_net(&net, KEY, &waiting, PORT_OUT).await;
+
+    net.emit(&source, keyed("a")).await;
+    let (ctx, value) = probe.recv().await.unwrap();
+    assert_eq!(value, Value::string("started"));
+
+    // Waiting for the abort, the copy is still processing.
+    tokio::time::sleep(IDLE * 2).await;
+    assert_eq!(instance_count(&net), 1);
+
+    assert!(ma.abort_context(ctx.id()));
+    assert_eq!(probe.recv().await.unwrap().1, Value::string("aborted"));
+    released(&net).await;
+
+    net.stop().await;
+    ma.quit();
+}
+
+#[tokio::test]
+async fn an_instance_that_keeps_taking_values_is_not_released() {
+    let ma = setup().await;
+    ma.set_instance_idle_timeout(IDLE);
+    let net = Net::new(&ma);
+    let counter = net.module(CounterModule::DEF_NAME, &[]).await;
+    let Framed { source, probe, .. } = framed_net(&net, KEY, &counter, PORT_COUNT).await;
+
+    // Three idle timeouts long. The count would start over in an instance
+    // made again.
+    for expected in 1..=12 {
+        net.emit(&source, keyed("a")).await;
+        assert_eq!(probe.recv().await.unwrap().1, Value::integer(expected));
+        tokio::time::sleep(IDLE / 4).await;
+    }
 
     net.stop().await;
     ma.quit();
