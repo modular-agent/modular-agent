@@ -82,23 +82,27 @@ fn module_dep_value(app: AppKind, module: &ModuleEntry, known: Option<&KnownModu
     let custom_features = module.crate_features.as_deref();
 
     if let Some(known) = known.filter(|k| k.in_tree) {
-        // A path, not `workspace = true`: cargo ignores a member's
-        // `default-features = false` unless the workspace entry sets it, and
-        // an entry that sets it would silently strip the defaults from every
-        // plain `workspace = true` line. std and llm have no workspace entry.
         let mut dep = InlineTable::new();
-        dep.insert("path", Value::from(rebase(app, &known.in_tree_path())));
-        if let Some(features) = custom_features {
-            dep.insert("default-features", Value::from(false));
-            dep.insert("features", Value::from(feature_array(features)));
+        match custom_features {
+            // Feature overrides cannot ride on `workspace = true`: cargo
+            // ignores a member's `default-features = false` when the workspace
+            // entry does not set it. Spell the path out instead.
+            Some(features) => {
+                dep.insert("path", Value::from(rebase(app, &known.in_tree_path())));
+                dep.insert("default-features", Value::from(false));
+                dep.insert("features", Value::from(feature_array(features)));
+            }
+            None => {
+                dep.insert("workspace", Value::from(true));
+            }
         }
         return Value::InlineTable(dep);
     }
 
     let mut dep = source_to_inline_table(app, module);
     // The wizard stores `None` when the selection equals the registry's
-    // default_features. Unlike in-tree modules, whose crate defaults are kept
-    // equal to their registry entries, an out-of-tree dep line would fall back
+    // default_features. Unlike in-tree modules, where the workspace dependency
+    // entry carries the right features, an out-of-tree dep line would fall back
     // to the crate's own defaults — which may differ (a crate can default to no
     // features while its catalog entry wants some enabled). Materialize the
     // registry defaults so both meanings of "default" agree.
@@ -357,11 +361,7 @@ mod tests {
                     name: "modular-agent-std".into(),
                     description: "Standard modules".into(),
                     in_tree: true,
-                    available_features: vec![
-                        "image".into(),
-                        "yaml".into(),
-                        "structured-execution".into(),
-                    ],
+                    available_features: vec!["image".into(), "yaml".into()],
                     default_features: vec!["image".into(), "yaml".into()],
                     conflicts: vec![],
                     default_for: vec!["desktop".into(), "cli".into()],
@@ -429,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn in_tree_modules_become_path_dependencies() {
+    fn in_tree_modules_become_workspace_dependencies() {
         let config = BuildConfig {
             modules: vec![entry(
                 "modular-agent-std",
@@ -439,9 +439,7 @@ mod tests {
         };
         let out = manifest_after("in-tree", AppKind::Desktop, &config);
 
-        assert!(
-            out.contains("modular-agent-std = { path = \"../../../crates/modular-agent-std\" }")
-        );
+        assert!(out.contains("modular-agent-std = { workspace = true }"));
         assert!(out.contains(
             "modular-agent-core = { workspace = true, \
              features = [\"mcp-server\", \"mcp-http-client\", \"workspace\"] }"
@@ -468,25 +466,6 @@ mod tests {
         ));
         // The CLI does not link the Tauri plugin.
         assert!(!out.contains("tauri-plugin-modular-agent"));
-    }
-
-    #[test]
-    fn structured_execution_is_explicit_for_both_apps() {
-        for app in [AppKind::Cli, AppKind::Desktop] {
-            let config = BuildConfig {
-                modules: vec![entry(
-                    "modular-agent-std",
-                    Some(ModuleSource::Workspace),
-                    Some(vec![
-                        "image".into(),
-                        "yaml".into(),
-                        "structured-execution".into(),
-                    ]),
-                )],
-            };
-            let out = manifest_after("structured-execution", app, &config);
-            assert!(out.contains("features = [\"image\", \"yaml\", \"structured-execution\"]"));
-        }
     }
 
     #[test]

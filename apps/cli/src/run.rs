@@ -107,7 +107,7 @@ pub(crate) async fn run(args: RunArgs, overrides: Option<Settings>) -> Result<()
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    tracing::error!("Failed to read stdin: {e}");
+                    log::error!("Failed to read stdin: {e}");
                     break;
                 }
             },
@@ -146,7 +146,7 @@ fn parse_input(line: &str, json: bool) -> Option<Value> {
     match parsed {
         Ok(value) => Some(value),
         Err(e) => {
-            tracing::error!("Skipping input line that is not JSON: {e}");
+            log::error!("Skipping input line that is not JSON: {e}");
             None
         }
     }

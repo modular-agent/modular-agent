@@ -1,16 +1,13 @@
 use im::vector;
 use modular_agent_core::{
     AsModule, Error, Message, MessageEvent, ModularAgent, Module, ModuleContext, ModuleData,
-    ModuleOutput, ModuleSpec, Result, Saved, ToolCall, ToolCallFunction, Usage, Value, ValueMap,
+    ModuleOutput, ModuleSpec, Result, ToolCall, ToolCallFunction, Usage, Value, ValueMap,
     async_trait, modular_agent,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::openai_client;
 use crate::provider::{ModelIdentifier, ProviderKind};
 use crate::retry::RetryPolicy;
-use crate::trace::{record_response, request_span};
-use tracing::Instrument;
 
 const CATEGORY: &str = "LLM";
 
@@ -32,22 +29,18 @@ const CONFIG_TOOLS: &str = "tools";
 const CONFIG_TOP_P: &str = "top_p";
 const CONFIG_USE_CONVERSATION_STATE: &str = "use_conversation_state";
 
-const DEFAULT_MODEL: &str = "openai/gpt-6.1-terra";
+const DEFAULT_MODEL: &str = "openai/gpt-5-mini";
 
 /// Responses Module using OpenAI Responses API.
 ///
 /// The Responses API is OpenAI's new API primitive that provides:
-/// - Server-side conversation state via `previous_response_id`. The module
-///   keeps the id of its last response as a saved value, so the conversation
-///   goes on after the patch is stopped and started and, in a workspace,
-///   after the application restarts. The `reset` port and a change of
-///   provider start a new one
+/// - Server-side conversation state via `previous_response_id`
 /// - Built-in tools (web_search, file_search, code_interpreter) - future support
 /// - Semantic streaming events
 /// - Better performance with reasoning models
 ///
 /// # Configuration
-/// - `model`: Model name (default: "openai/gpt-6.1-terra")
+/// - `model`: Model name (default: "gpt-5-mini")
 /// - `stream`: Enable streaming mode
 /// - `use_conversation_state`: Use server-side conversation state
 /// - `tools`: Tool patterns to enable (regex, newline-separated)
@@ -102,17 +95,9 @@ const DEFAULT_MODEL: &str = "openai/gpt-6.1-terra";
 )]
 pub struct ResponsesModule {
     data: ModuleData,
-    /// The response the next request continues from.
-    last_response: Saved<Option<LastResponse>>,
-    /// Provider of the request under way.
-    provider: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct LastResponse {
-    id: String,
-    /// Provider that issued `id`.
-    provider: String,
+    last_response_id: Option<String>,
+    /// Provider that issued `last_response_id`.
+    last_response_provider: Option<String>,
 }
 
 #[async_trait]
@@ -120,15 +105,25 @@ impl AsModule for ResponsesModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            last_response: Saved::new(None),
-            provider: String::new(),
+            last_response_id: None,
+            last_response_provider: None,
         })
+    }
+
+    async fn start(&mut self) -> Result<()> {
+        self.last_response_id = None;
+        Ok(())
+    }
+
+    async fn stop(&mut self) -> Result<()> {
+        self.last_response_id = None;
+        Ok(())
     }
 
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
         // Handle reset port
         if port == PORT_RESET {
-            self.last_response.set(None);
+            self.last_response_id = None;
             return Ok(());
         }
 
@@ -203,7 +198,6 @@ impl AsModule for ResponsesModule {
             caps.image_input == Some(false),
         );
 
-        let span = request_span(&model_id, use_stream);
         self.process_response(
             ctx,
             messages,
@@ -218,7 +212,6 @@ impl AsModule for ResponsesModule {
             top_p,
             retry,
         )
-        .instrument(span)
         .await
     }
 }
@@ -228,22 +221,10 @@ impl ResponsesModule {
     /// model config moves to another provider the conversation restarts
     /// instead of failing on an unknown `previous_response_id`.
     fn scope_state_to_provider(&mut self, provider_id: &str) {
-        if self
-            .last_response
-            .get()
-            .as_ref()
-            .is_some_and(|last| last.provider != provider_id)
-        {
-            self.last_response.set(None);
+        if self.last_response_provider.as_deref() != Some(provider_id) {
+            self.last_response_id = None;
+            self.last_response_provider = Some(provider_id.to_string());
         }
-        self.provider = provider_id.to_string();
-    }
-
-    fn remember_response(&mut self, id: &str) {
-        self.last_response.set(Some(LastResponse {
-            id: id.to_string(),
-            provider: self.provider.clone(),
-        }));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -264,7 +245,7 @@ impl ResponsesModule {
     ) -> Result<()> {
         use modular_agent_core::tool::list_tool_infos_patterns;
 
-        let client = openai_client::get_client(self.ma(), &model_id.config).await?;
+        let client = openai_client::get_client(&model_id.config)?;
         let model_name = model_id.model_name.as_str();
         self.scope_state_to_provider(&model_id.config.id);
 
@@ -303,8 +284,8 @@ impl ResponsesModule {
         });
 
         // Add previous_response_id for conversation continuity
-        if use_conversation_state && let Some(last) = self.last_response.get() {
-            request["previous_response_id"] = serde_json::Value::String(last.id.clone());
+        if use_conversation_state && let Some(prev_id) = &self.last_response_id {
+            request["previous_response_id"] = serde_json::Value::String(prev_id.clone());
         }
 
         // Add tools if configured
@@ -326,35 +307,17 @@ impl ResponsesModule {
 
         let id = uuid::Uuid::new_v4().to_string();
         if use_stream {
-            self.process_streaming(
-                ctx,
-                model_id,
-                &client,
-                &request,
-                &id,
-                use_conversation_state,
-                retry,
-            )
-            .await
+            self.process_streaming(ctx, &client, &request, &id, use_conversation_state, retry)
+                .await
         } else {
-            self.process_non_streaming(
-                ctx,
-                model_id,
-                &client,
-                &request,
-                &id,
-                use_conversation_state,
-                retry,
-            )
-            .await
+            self.process_non_streaming(ctx, &client, &request, &id, use_conversation_state, retry)
+                .await
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn process_non_streaming(
         &mut self,
         ctx: ModuleContext,
-        model_id: &ModelIdentifier,
         client: &openai_client::OpenAIClient,
         request: &serde_json::Value,
         id: &str,
@@ -364,14 +327,14 @@ impl ResponsesModule {
         let url = client.responses_url();
         let response: serde_json::Value = crate::chat::request_or_cancelled(
             ctx.cancel_token(),
-            retry.run(model_id, || client.post_json(&url, request)),
+            retry.run(|| client.post_json(&url, request)),
         )
         .await?;
 
         // Store response ID for conversation continuity
         if use_conversation_state && let Some(resp_id) = response.get("id").and_then(|v| v.as_str())
         {
-            self.remember_response(resp_id);
+            self.last_response_id = Some(resp_id.to_string());
         }
 
         // Convert response to message
@@ -384,7 +347,6 @@ impl ResponsesModule {
         message.id = Some(id.to_string());
         message.stop_reason = stop_reason_from_response(&response, message.tool_calls.is_some());
         message.usage = usage_from_response(&response);
-        record_response(&message);
 
         // Output message before the Done event: ChatModule's ordering, so a
         // `done`-triggered consumer always sees the final message routed.
@@ -408,11 +370,9 @@ impl ResponsesModule {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn process_streaming(
         &mut self,
         ctx: ModuleContext,
-        model_id: &ModelIdentifier,
         client: &openai_client::OpenAIClient,
         request: &serde_json::Value,
         id: &str,
@@ -425,7 +385,7 @@ impl ResponsesModule {
         // after this point must propagate instead of being retried.
         let stream = crate::chat::request_or_cancelled(
             ctx.cancel_token(),
-            retry.run(model_id, || client.post_stream(&url, request)),
+            retry.run(|| client.post_stream(&url, request)),
         )
         .await?;
 
@@ -615,7 +575,6 @@ impl ResponsesModule {
                     message.stop_reason =
                         stop_reason_from_response(&response, !tool_calls.is_empty());
                     message.usage = usage_from_response(&response);
-                    record_response(message);
                 }
                 openai_client::ResponseStreamEvent::Completed { response } => {
                     // Emit the final, non-streaming message so downstream modules act on it once.
@@ -627,7 +586,6 @@ impl ResponsesModule {
                     message.stop_reason =
                         stop_reason_from_response(&response, !tool_calls.is_empty());
                     message.usage = usage_from_response(&response);
-                    record_response(message);
                     // Final message first, Done after (ChatModule's ordering),
                     // so a `done`-triggered consumer sees the final routed.
                     self.output(
@@ -648,7 +606,7 @@ impl ResponsesModule {
                     if use_conversation_state
                         && let Some(resp_id) = response.get("id").and_then(|v| v.as_str())
                     {
-                        self.remember_response(resp_id);
+                        self.last_response_id = Some(resp_id.to_string());
                     }
 
                     let out_response = Value::from_serialize(&response)?;
@@ -770,9 +728,7 @@ mod tests {
     use super::*;
 
     use modular_agent_core::ConnectionSpec;
-    use modular_agent_core::test_utils::{
-        ProbeReceiver, TestProbeModule, TraceCapture, probe_receiver,
-    };
+    use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
 
     /// Build a running patch with a ResponsesModule whose `port` output
     /// feeds a probe, so stream-loop emits can be observed end to end.
@@ -818,57 +774,13 @@ mod tests {
             let responses = guard.as_module_mut::<ResponsesModule>().unwrap();
 
             responses.scope_state_to_provider("openai");
-            responses.remember_response("resp_1");
+            responses.last_response_id = Some("resp_1".to_string());
             responses.scope_state_to_provider("openai");
-            assert_eq!(last_response_id(responses).as_deref(), Some("resp_1"));
+            assert_eq!(responses.last_response_id.as_deref(), Some("resp_1"));
 
             responses.scope_state_to_provider("lmstudio");
-            assert_eq!(last_response_id(responses), None);
+            assert_eq!(responses.last_response_id, None);
         }
-        ma.quit();
-    }
-
-    fn last_response_id(responses: &ResponsesModule) -> Option<String> {
-        responses
-            .last_response
-            .get()
-            .as_ref()
-            .map(|last| last.id.clone())
-    }
-
-    #[tokio::test]
-    async fn response_state_is_saved_across_stop_and_start() {
-        let ma = ModularAgent::init().unwrap();
-        ma.ready().await.unwrap();
-        let patch_id = ma.new_patch_with_name("responses".to_string()).unwrap();
-        let def = ma.get_module_definition(ResponsesModule::DEF_NAME).unwrap();
-        let responses_id = ma
-            .add_module(patch_id.clone(), def.to_spec())
-            .await
-            .unwrap();
-        let module = ma.get_module(&responses_id).unwrap();
-        let last_id = || async {
-            let mut guard = module.lock().await;
-            last_response_id(guard.as_module_mut::<ResponsesModule>().unwrap())
-        };
-
-        ma.start_patch(&patch_id).await.unwrap();
-        {
-            let mut guard = module.lock().await;
-            let responses = guard.as_module_mut::<ResponsesModule>().unwrap();
-            responses.scope_state_to_provider("openai");
-            responses.remember_response("resp_1");
-        }
-        ma.stop_patch(&patch_id).await.unwrap();
-        ma.start_patch(&patch_id).await.unwrap();
-        assert_eq!(last_id().await.as_deref(), Some("resp_1"));
-
-        // The id comes from the store on every start: without it the
-        // conversation starts over.
-        ma.stop_patch(&patch_id).await.unwrap();
-        ma.clear_saved("responses", None, None).unwrap();
-        ma.start_patch(&patch_id).await.unwrap();
-        assert_eq!(last_id().await, None);
         ma.quit();
     }
 
@@ -993,7 +905,6 @@ mod tests {
 
     #[tokio::test]
     async fn responses_stream_completed_usage_lands_on_final_message() {
-        let (capture, _guard) = TraceCapture::install();
         let (ma, responses_id, probe_rx) = setup_responses_with_probe(PORT_MESSAGE).await;
 
         let chunks: Vec<Result<Option<String>>> = vec![
@@ -1014,7 +925,6 @@ mod tests {
             let module = ma.get_module(&responses_id).unwrap();
             let mut guard = module.lock().await;
             let responses = guard.as_module_mut::<ResponsesModule>().unwrap();
-            let model_id = ModelIdentifier::parse(DEFAULT_MODEL).unwrap();
             responses
                 .run_stream(
                     &ModuleContext::new(),
@@ -1022,7 +932,6 @@ mod tests {
                     &mut message,
                     false,
                 )
-                .instrument(request_span(&model_id, true))
                 .await
                 .unwrap();
         }
@@ -1045,13 +954,6 @@ mod tests {
                 cache_write_tokens: 0,
             })
         );
-
-        let span = &capture.entries("llm.request")[0];
-        assert_eq!(span.field("stop_reason"), Some("stop"));
-        assert_eq!(span.field("input_tokens"), Some("40"));
-        assert_eq!(span.field("output_tokens"), Some("20"));
-        assert_eq!(span.field("cache_read_tokens"), Some("60"));
-        assert_eq!(span.field("cache_write_tokens"), Some("0"));
 
         ma.quit();
     }

@@ -38,6 +38,8 @@
   // const description = $derived(moduleDef.description);
 
   let errorMessages = $state<string[]>([]);
+  let inputMessage = $state<string>("");
+  let inputCount = $state(0);
 
   const moduleEvent = sharedModuleEvents.getModule(nodeId);
 
@@ -63,6 +65,17 @@
     const { message, seq } = moduleEvent.error;
     if (!seq) return;
     untrack(() => errorMessages.push(message));
+  });
+
+  // Input messages
+  // untrack to avoid cycle: inputCount += 1 reads then writes → re-trigger
+  $effect(() => {
+    const { port, seq } = moduleEvent.input;
+    if (!seq) return;
+    untrack(() => {
+      inputMessage = port;
+      inputCount += 1;
+    });
   });
 
   // Spec updated — refetch module spec from backend
@@ -135,10 +148,9 @@
                     const newTitle = evt.currentTarget.value;
                     const oldTitle = data.title ?? null;
                     if (newTitle === "" || newTitle === (moduleDef.title ?? data.def_name)) {
-                      if (oldTitle !== null)
-                        editor.updateNodeExtension(id, "title", oldTitle, null);
+                      if (oldTitle !== null) editor.updateNodeTitle(id, oldTitle, null);
                     } else if (newTitle !== oldTitle) {
-                      editor.updateNodeExtension(id, "title", oldTitle, newTitle);
+                      editor.updateNodeTitle(id, oldTitle, newTitle);
                     }
                     editTitle = false;
                   }
@@ -147,7 +159,7 @@
             {:else}
               <button
                 type="button"
-                ondblclick={() => (editTitle = !editor.readonly)}
+                ondblclick={() => (editTitle = true)}
                 class="flex-none"
                 tabindex={-1}
               >
@@ -200,14 +212,7 @@
   {:else if data.configs}
     <form class="grow flex flex-col gap-1 pl-7 pr-7 pb-4">
       {#each Object.entries(data.configs) as [key, value] (key)}
-        <ModuleConfig
-          name={key}
-          {value}
-          configSpec={data.config_specs?.[key]}
-          readonly={editor.readonly}
-          lightSeq={moduleEvent.portIn[`config:${key}`]}
-          {updateConfig}
-        />
+        <ModuleConfig name={key} {value} configSpec={data.config_specs?.[key]} {updateConfig} />
       {/each}
     </form>
   {/if}
@@ -217,6 +222,7 @@
   {id}
   {data}
   {moduleDef}
+  {inputCount}
   {halted}
   portColors={data.port_colors}
   {title}

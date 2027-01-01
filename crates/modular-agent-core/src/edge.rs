@@ -4,12 +4,8 @@
 //! from `output()`, and the target module's loop pops from all of its incoming
 //! queues in turn through an [`Inlet`].
 
-#[cfg(feature = "structured-execution")]
-use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
-#[cfg(feature = "structured-execution")]
-use std::sync::Weak;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -19,9 +15,6 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::context::ModuleContext;
-use crate::delivery::Delivery;
-#[cfg(feature = "structured-execution")]
-use crate::managed_stream::{ManagedStream, StreamId};
 use crate::value::Value;
 
 /// Queue capacity of a connection that does not set one.
@@ -62,10 +55,7 @@ pub(crate) enum Pushed {
 }
 
 struct EdgeState {
-    items: VecDeque<(ModuleContext, Delivery)>,
-    data_len: usize,
-    #[cfg(feature = "structured-execution")]
-    streams: HashMap<StreamId, Weak<ManagedStream>>,
+    items: VecDeque<(ModuleContext, Value)>,
     open: bool,
 }
 
@@ -80,9 +70,6 @@ pub(crate) struct EdgeQueue {
     wake: Arc<Notify>,
     /// Depth at the last `depth_change` call.
     reported_depth: AtomicUsize,
-    /// Number of connections that feed the queue: the one it was made for,
-    /// and the copy each instance has of it when the target is shared.
-    feeders: AtomicUsize,
 }
 
 impl EdgeQueue {
@@ -94,35 +81,16 @@ impl EdgeQueue {
             capacity: capacity.max(1),
             state: Mutex::new(EdgeState {
                 items: VecDeque::new(),
-                data_len: 0,
-                #[cfg(feature = "structured-execution")]
-                streams: HashMap::new(),
                 open: false,
             }),
             space: Notify::new(),
             wake,
             reported_depth: AtomicUsize::new(0),
-            feeders: AtomicUsize::new(1),
         }
-    }
-
-    /// Counts one more connection feeding the queue.
-    pub(crate) fn add_feeder(&self) {
-        self.feeders.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Counts one connection less. Returns whether none is left, which is
-    /// when the queue is to be detached.
-    pub(crate) fn remove_feeder(&self) -> bool {
-        self.feeders.fetch_sub(1, Ordering::Relaxed) == 1
     }
 
     pub(crate) fn capacity(&self) -> usize {
         self.capacity
-    }
-
-    pub(crate) fn policy(&self) -> EdgePolicy {
-        self.policy
     }
 
     /// Returns the current depth if it differs from the one returned last.
@@ -140,48 +108,24 @@ impl EdgeQueue {
         ctx: ModuleContext,
         value: Value,
     ) -> std::result::Result<Pushed, (ModuleContext, Value)> {
-        self.try_push_delivery(ctx, Delivery::Value(value))
-            .map_err(|(ctx, delivery)| {
-                let value = delivery.into_value();
-                (ctx, value)
-            })
-    }
-
-    // Return the delivery for retry without allocating on every full queue,
-    // just as try_push does for ordinary values.
-    #[allow(clippy::result_large_err)]
-    pub(crate) fn try_push_delivery(
-        &self,
-        ctx: ModuleContext,
-        value: Delivery,
-    ) -> std::result::Result<Pushed, (ModuleContext, Delivery)> {
         let mut state = self.state.lock();
-        if !state.open || value.is_cancelled(&ctx) {
+        if !state.open {
             return Ok(Pushed::Closed);
         }
-        let mut evicted = None;
-        let pushed = if value.terminal() || state.data_len < self.capacity {
+        let pushed = if state.items.len() < self.capacity {
             Pushed::Queued
         } else {
             match self.policy {
                 EdgePolicy::Wait => return Err((ctx, value)),
                 EdgePolicy::DropNew => return Ok(Pushed::DroppedNew),
                 EdgePolicy::DropOld => {
-                    let index = state.items.iter().position(|(_, d)| !d.terminal()).unwrap();
-                    evicted = state.items.remove(index);
-                    state.data_len -= 1;
+                    state.items.pop_front();
                     Pushed::DroppedOld
                 }
             }
         };
-        if !value.terminal() {
-            state.data_len += 1;
-        }
         state.items.push_back((ctx, value));
         drop(state);
-        // A stream delivery may hold the last producer reference. Never run its
-        // destructor (which detaches a queue) under the queue lock.
-        drop(evicted);
         self.wake.notify_one();
         Ok(pushed)
     }
@@ -197,17 +141,6 @@ impl EdgeQueue {
         stall_after: Duration,
         on_stall: impl FnOnce() + Send,
     ) -> Pushed {
-        self.push_delivery(ctx, Delivery::Value(value), stall_after, on_stall)
-            .await
-    }
-
-    pub(crate) async fn push_delivery(
-        &self,
-        ctx: ModuleContext,
-        value: Delivery,
-        stall_after: Duration,
-        on_stall: impl FnOnce() + Send,
-    ) -> Pushed {
         let mut item = (ctx, value);
         let mut on_stall = Some(on_stall);
         let mut deadline = None;
@@ -217,7 +150,7 @@ impl EdgeQueue {
             // Register before checking: a pop that lands between the check
             // and the await must still wake this producer.
             notified.as_mut().enable();
-            item = match self.try_push_delivery(item.0, item.1) {
+            item = match self.try_push(item.0, item.1) {
                 Ok(pushed) => return pushed,
                 Err(item) => item,
             };
@@ -239,18 +172,8 @@ impl EdgeQueue {
         }
     }
 
-    fn pop(&self) -> Option<(ModuleContext, Delivery)> {
-        let mut state = self.state.lock();
-        let item = state.items.pop_front()?;
-        if item.1.terminal() {
-            #[cfg(feature = "structured-execution")]
-            if let Some(id) = item.1.stream_id() {
-                state.streams.remove(&id);
-            }
-        } else {
-            state.data_len -= 1;
-        }
-        drop(state);
+    fn pop(&self) -> Option<(ModuleContext, Value)> {
+        let item = self.state.lock().items.pop_front()?;
         self.space.notify_waiters();
         Some(item)
     }
@@ -262,59 +185,13 @@ impl EdgeQueue {
     /// Discards what is queued and makes waiting producers give up. Returns
     /// the number of values discarded.
     fn close(&self) -> usize {
-        #[cfg(feature = "structured-execution")]
-        let streams;
-        let items = {
+        let dropped = {
             let mut state = self.state.lock();
             state.open = false;
-            state.data_len = 0;
-            #[cfg(feature = "structured-execution")]
-            {
-                streams = std::mem::take(&mut state.streams);
-            }
-            std::mem::take(&mut state.items)
+            state.items.drain(..).count()
         };
-        #[cfg(feature = "structured-execution")]
-        {
-            for stream in streams.values().filter_map(Weak::upgrade) {
-                stream.destination_closed();
-            }
-        }
-        let dropped = items.len();
-        drop(items);
         self.space.notify_waiters();
         dropped
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub(crate) fn watch_stream(&self, stream: &Arc<ManagedStream>) -> bool {
-        let mut state = self.state.lock();
-        if !state.open {
-            return false;
-        }
-        state.streams.insert(stream.id, Arc::downgrade(stream));
-        true
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub(crate) fn unwatch_stream(&self, id: StreamId) {
-        self.state.lock().streams.remove(&id);
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub(crate) fn discard_stream(&self, id: StreamId) {
-        let discarded = {
-            let mut state = self.state.lock();
-            let items = std::mem::take(&mut state.items);
-            let (discarded, kept) = items
-                .into_iter()
-                .partition::<VecDeque<_>, _>(|(_, d)| d.stream_id() == Some(id));
-            state.items = kept;
-            state.data_len = state.items.iter().filter(|(_, d)| !d.terminal()).count();
-            discarded
-        };
-        drop(discarded);
-        self.space.notify_waiters();
     }
 }
 
@@ -370,7 +247,7 @@ impl Inlet {
     }
 
     /// Opens every queue for the consumer `owner`, the only one that can
-    /// [`pop_delivery`](Self::pop_delivery) from now on.
+    /// [`pop`](Self::pop) from now on.
     pub(crate) fn open(&self, owner: u64) {
         let mut state = self.state.lock();
         state.open = true;
@@ -382,12 +259,9 @@ impl Inlet {
 
     /// Closes every queue. Returns the number of values discarded.
     pub(crate) fn close(&self) -> usize {
-        let edges = {
-            let mut state = self.state.lock();
-            state.open = false;
-            state.edges.clone()
-        };
-        edges.iter().map(|edge| edge.close()).sum()
+        let mut state = self.state.lock();
+        state.open = false;
+        state.edges.iter().map(|edge| edge.close()).sum()
     }
 
     /// Whether nothing would be lost by dropping this inlet: no module is
@@ -402,7 +276,7 @@ impl Inlet {
     /// Yields nothing to a consumer the inlet is no longer open for: when a
     /// module is restarted, the loop being replaced must not take what was
     /// sent to its successor.
-    pub(crate) fn pop_delivery(&self, owner: u64) -> Option<(String, ModuleContext, Delivery)> {
+    pub(crate) fn pop(&self, owner: u64) -> Option<(String, ModuleContext, Value)> {
         let mut state = self.state.lock();
         if state.owner != owner {
             return None;
@@ -417,14 +291,6 @@ impl Inlet {
             }
         }
         None
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pop(&self, owner: u64) -> Option<(String, ModuleContext, Value)> {
-        self.pop_delivery(owner).map(|(port, ctx, delivery)| {
-            let value = delivery.into_value();
-            (port, ctx, value)
-        })
     }
 
     /// Completes once a value has been queued since the last call returned.

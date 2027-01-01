@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 use tauri::{AppHandle, Manager};
+use tauri_plugin_log::{Target, TargetKind};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 mod modules;
@@ -39,7 +40,33 @@ pub fn run() {
     };
 
     tauri::Builder::default()
-        .plugin(modular_agent_desktop::logging::plugin())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .targets([
+                    Target::new(TargetKind::Stdout),
+                    Target::new(TargetKind::LogDir { file_name: None }),
+                    Target::new(TargetKind::Webview),
+                ])
+                .level(log::LevelFilter::Info)
+                .level_for(
+                    "modular_agent_desktop_lib",
+                    if cfg!(debug_assertions) {
+                        log::LevelFilter::Debug
+                    } else {
+                        log::LevelFilter::Info
+                    },
+                )
+                // Log node records (ModuleLog events), debug level included.
+                .level_for("modular_agent::patch", log::LevelFilter::Debug)
+                // Suppress known harmless tao warning on Windows:
+                // "RedrawEventsCleared emitted without explicit MainEventsCleared"
+                // See: https://github.com/tauri-apps/tao/issues/872
+                .level_for(
+                    "tao::platform_impl::platform::event_loop::runner",
+                    log::LevelFilter::Error,
+                )
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
@@ -47,18 +74,18 @@ pub fn run() {
         .plugin(tauri_plugin_modular_agent::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .setup(move |app| {
-            tracing::info!("Workspace: {}", workspace_dir.display());
+            log::info!("Workspace: {}", workspace_dir.display());
             instance.serve(app.handle().clone());
 
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(not(target_os = "macos"))]
                 window.set_decorations(false).unwrap_or_else(|e| {
-                    tracing::error!("Failed to set decorations: {}", e);
+                    log::error!("Failed to set decorations: {}", e);
                 });
                 if let Ok(title) = window.title() {
                     let title = modular_agent_desktop::app::title_with_workspace(&title);
                     window.set_title(&title).unwrap_or_else(|e| {
-                        tracing::error!("Failed to set window title: {}", e);
+                        log::error!("Failed to set window title: {}", e);
                     });
                 }
             }
@@ -69,19 +96,19 @@ pub fn run() {
                     panic!("Failed to initialize settings: {}", e);
                 });
                 modular_agent_desktop::tray::init(&app_handle).unwrap_or_else(|e| {
-                    tracing::error!("Failed to initialize tray: {}", e);
+                    log::error!("Failed to initialize tray: {}", e);
                     app_handle.exit(1);
                 });
                 modular_agent_desktop::app::init(&app_handle).unwrap_or_else(|e| {
-                    tracing::error!("Failed to initialize module: {}", e);
+                    log::error!("Failed to initialize module: {}", e);
                     app_handle.exit(1);
                 });
                 modular_agent_desktop::settings::apply_workspace_global_configs(&app_handle);
                 modular_agent_desktop::autostart::init(&app_handle).unwrap_or_else(|e| {
-                    tracing::error!("Failed to initialize autostart: {}", e);
+                    log::error!("Failed to initialize autostart: {}", e);
                 });
                 modular_agent_desktop::shortcut::init(&app_handle).unwrap_or_else(|e| {
-                    tracing::error!("Failed to initialize shortcut: {}", e);
+                    log::error!("Failed to initialize shortcut: {}", e);
                 });
 
                 let app_handle2 = app_handle.clone();
@@ -89,7 +116,7 @@ pub fn run() {
                     app_handle2.exit(0);
                 })
                 .unwrap_or_else(|e| {
-                    tracing::error!("Failed to set ctrl-c handler: {}", e);
+                    log::error!("Failed to set ctrl-c handler: {}", e);
                     app_handle.exit(1);
                 });
             });
@@ -97,7 +124,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             exit_app_cmd,
-            modular_agent_desktop::logging::log_cmd,
             modular_agent_desktop::app::new_patch_with_name_cmd,
             modular_agent_desktop::app::move_patch_cmd,
             modular_agent_desktop::app::move_folder_cmd,
@@ -149,7 +175,7 @@ pub fn run() {
                     guard.run_in_background
                 };
                 if !run_in_background {
-                    tracing::info!("Exiting ModularAgent Desktop...");
+                    log::info!("Exiting ModularAgent Desktop...");
                     window.app_handle().exit(0);
                 }
             }
@@ -162,21 +188,21 @@ pub fn run() {
                     modular_agent_desktop::app::ready(app)
                         .await
                         .unwrap_or_else(|e| {
-                            tracing::error!("Failed to start modules: {}", e);
+                            log::error!("Failed to start modules: {}", e);
                         });
                     modular_agent_desktop::settings::init_mcp_server(app).await;
-                    tracing::info!("Module Module Desktop is ready.");
+                    log::info!("Module Module Desktop is ready.");
                 });
             }
             tauri::RunEvent::Exit => {
-                tracing::info!("Exiting Module Module Desktop...");
+                log::info!("Exiting Module Module Desktop...");
                 tauri::async_runtime::block_on(async move {
                     modular_agent_desktop::window::hide_main(app).unwrap_or_else(|e| {
-                        tracing::error!("Failed to hide main window: {}", e);
+                        log::error!("Failed to hide main window: {}", e);
                     });
                     app.save_window_state(StateFlags::all())
                         .unwrap_or_else(|e| {
-                            tracing::error!("Failed to save window state: {}", e);
+                            log::error!("Failed to save window state: {}", e);
                         });
                     modular_agent_desktop::app::quit(app);
                     modular_agent_desktop::settings::quit(app);

@@ -1,6 +1,6 @@
 {
   "name": "modular-agent-desktop",
-  "version": "0.36.0",
+  "version": "0.35.0",
   "description": "",
   "type": "module",
   "private": true,
@@ -21,6 +21,7 @@
     "@tauri-apps/plugin-clipboard-manager": "^2.3.2",
     "@tauri-apps/plugin-dialog": "^2.7.1",
     "@tauri-apps/plugin-global-shortcut": "^2.3.2",
+    "@tauri-apps/plugin-log": "^2.2.0",
     "@tauri-apps/plugin-opener": "^2.5.4",
     "@tauri-apps/plugin-shell": "^2.0.1",
     "@tauri-apps/plugin-store": "^2.4.3",

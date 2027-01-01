@@ -2,9 +2,10 @@ use std::time::Duration;
 use std::{collections::VecDeque, vec};
 
 use im::{HashMap, Vector};
+use mini_moka::sync::Cache;
 use modular_agent_core::{
-    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal, ModularAgent, ModuleContext,
-    ModuleData, ModuleOutput, ModuleSpec, Result, Value, async_trait, modular_agent, parse_index,
+    AsModule, Error, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
+    Value, async_trait, modular_agent, parse_index,
 };
 
 use crate::dynamic_spec::{self, NumberedPorts, NumberedSpecOptions};
@@ -22,14 +23,7 @@ const CONFIG_USE_CTX: &str = "use_ctx";
 const CONFIG_TTL_SEC: &str = "ttl_sec";
 const CONFIG_CAPACITY: &str = "capacity";
 
-/// Extracts a nested value from each input, preserving Stream completion.
-///
-/// Missing keys produce a unit value. An empty key emits no values.
-/// # Ports
-/// - Input `value`: A Value or Stream of values to inspect.
-/// - Output `value`: Extracted values, using the same protocol as the input.
-/// # Configuration
-/// - `key`: Dot-separated object keys or array indexes.
+// Get Value
 #[modular_agent(
     title = "Get Value",
     category = CATEGORY,
@@ -328,17 +322,6 @@ fn set_nested_value<K: AsRef<str>>(root: &mut Value, keys: &[K], new_value: Valu
 ///
 /// When the `use_ctx` config is true, inputs are matched by context key (including map frames)
 /// so that mapped items zip correctly even when they interleave.
-///
-/// # Configuration
-/// - `n`: Number of input ports (default: 2)
-/// - `k0`..`k(n-1)`: Key each input is stored under (default: the port name)
-/// - `use_ctx`: Match the inputs by flow instead of by arrival order (default: false)
-/// - `ttl_sec`: With `use_ctx`, seconds the inputs of an incomplete set are kept after
-///   the last one arrived before they are discarded; 0 keeps them without limit
-///   (default: 0). Set it, or a smaller `capacity`, where large values such as images
-///   can be left waiting in a patch that runs for long.
-/// - `capacity`: With `use_ctx`, number of flows kept at a time; beyond it the flow
-///   written to longest ago is discarded (default: 1024)
 #[modular_agent(
     title = "ZipToObject",
     category = CATEGORY,
@@ -346,8 +329,8 @@ fn set_nested_value<K: AsRef<str>>(root: &mut Value, keys: &[K], new_value: Valu
     outputs = [PORT_OBJECT],
     integer_config(name = CONFIG_N, default = 2),
     boolean_config(name = CONFIG_USE_CTX),
-    integer_config(name = CONFIG_TTL_SEC, description = "0: no expiry"),
-    integer_config(name = CONFIG_CAPACITY, default = FLOW_LOCAL_DEFAULT_CAPACITY as i64),
+    integer_config(name = CONFIG_TTL_SEC, default = 60),
+    integer_config(name = CONFIG_CAPACITY, default = 1000),
 )]
 struct ZipToObjectModule {
     data: ModuleData,
@@ -362,10 +345,11 @@ struct ZipToObjectModule {
     // For simple mode: FIFO queues
     queues: Vec<VecDeque<Value>>,
 
-    // For use_ctx mode
-    ctx_buffers: FlowLocal<PendingZip>,
+    // For use_ctx mode: Cache with TTL
+    ctx_buffers: Cache<String, PendingZip>,
 }
 
+#[derive(Clone)]
 struct PendingZip {
     values: Vec<Option<Value>>,
     count: usize,
@@ -381,60 +365,48 @@ impl ZipToObjectModule {
         }
     }
 
-    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, usize, Vec<String>)> {
+    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, u64, Vec<String>)> {
         let (n, keys) = dynamic_spec::update_numbered_spec(spec, &Self::numbered_opts())?;
         let (use_ctx, ttl_sec, capacity) = match spec.configs.as_ref() {
             Some(cfg) => (
                 cfg.get_bool_or_default(CONFIG_USE_CTX),
-                cfg.get_integer_or(CONFIG_TTL_SEC, 0) as u64,
-                cfg.get_integer_or(CONFIG_CAPACITY, FLOW_LOCAL_DEFAULT_CAPACITY as i64) as usize,
+                cfg.get_integer_or(CONFIG_TTL_SEC, 60) as u64,
+                cfg.get_integer_or(CONFIG_CAPACITY, 1000) as u64,
             ),
-            None => (false, 0, FLOW_LOCAL_DEFAULT_CAPACITY),
+            None => (false, 60, 1000),
         };
         Ok((n, use_ctx, ttl_sec, capacity, keys))
     }
 
     fn reset_state(&mut self) {
         self.queues = vec![VecDeque::new(); self.n];
-        let ttl = (self.ttl_sec > 0).then(|| Duration::from_secs(self.ttl_sec));
-        self.ctx_buffers = FlowLocal::new(self.capacity, ttl);
+        // invalidate_all only marks entries stale; rebuild the cache so parked
+        // values are released immediately
+        self.ctx_buffers = Cache::builder()
+            .max_capacity(self.capacity as u64)
+            .time_to_live(Duration::from_secs(self.ttl_sec))
+            .build();
     }
 }
 
 #[async_trait]
 impl AsModule for ZipToObjectModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    fn allows_stream_adapter(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: modular_agent_core::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "ZipToObjectModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
         let (n, use_ctx, ttl_sec, capacity, keys) = Self::update_spec(&mut spec)?;
-        let ttl = (ttl_sec > 0).then(|| Duration::from_secs(ttl_sec));
-        let ctx_buffers = FlowLocal::new(capacity, ttl);
+        let cache = Cache::builder()
+            .max_capacity(capacity)
+            .time_to_live(Duration::from_secs(ttl_sec))
+            .build();
         let data = ModuleData::new(ma, id, spec);
         Ok(Self {
             data,
             n,
             use_ctx,
             ttl_sec,
-            capacity,
+            capacity: capacity as usize,
             keys,
             queues: vec![VecDeque::new(); n],
-            ctx_buffers,
+            ctx_buffers: cache,
         })
     }
 
@@ -453,8 +425,8 @@ impl AsModule for ZipToObjectModule {
             self.ttl_sec = ttl_sec;
             changed = true;
         }
-        if capacity != self.capacity {
-            self.capacity = capacity;
+        if capacity != self.capacity as u64 {
+            self.capacity = capacity as usize;
             changed = true;
         }
         if keys != self.keys {
@@ -481,9 +453,11 @@ impl AsModule for ZipToObjectModule {
 
         // Context Mode
         if self.use_ctx {
+            let ctx_key = ctx.ctx_key()?;
+
             let mut entry = self
                 .ctx_buffers
-                .remove(&ctx)?
+                .get(&ctx_key)
                 .unwrap_or_else(|| PendingZip {
                     values: vec![None; self.n],
                     count: 0,
@@ -495,6 +469,8 @@ impl AsModule for ZipToObjectModule {
             entry.values[idx] = Some(value);
 
             if entry.count == self.n {
+                self.ctx_buffers.invalidate(&ctx_key);
+
                 // Zip keys and values, then collect
                 let map: HashMap<String, Value> = self
                     .keys
@@ -505,7 +481,7 @@ impl AsModule for ZipToObjectModule {
 
                 return self.output(ctx, PORT_OBJECT, Value::Object(map)).await;
             } else {
-                self.ctx_buffers.insert(&ctx, entry)?;
+                self.ctx_buffers.insert(ctx_key, entry);
             }
             return Ok(());
         }
@@ -711,12 +687,8 @@ mod tests {
         for (key, type_, value) in [
             (CONFIG_N, "integer", Value::integer(2)),
             (CONFIG_USE_CTX, "boolean", Value::boolean(false)),
-            (CONFIG_TTL_SEC, "integer", Value::integer(0)),
-            (
-                CONFIG_CAPACITY,
-                "integer",
-                Value::integer(FLOW_LOCAL_DEFAULT_CAPACITY as i64),
-            ),
+            (CONFIG_TTL_SEC, "integer", Value::integer(60)),
+            (CONFIG_CAPACITY, "integer", Value::integer(1000)),
         ] {
             config_specs.insert(
                 key.to_string(),

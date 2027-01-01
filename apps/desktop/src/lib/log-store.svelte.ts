@@ -1,5 +1,10 @@
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import {
+  attachLogger,
+  debug as logDebug,
+  error as logError,
+  info as logInfo,
+  warn as logWarn,
+} from "@tauri-apps/plugin-log";
 
 export const enum LogLevel {
   Trace = 1,
@@ -37,15 +42,9 @@ function truncate(str: string): string {
   return str.slice(0, MAX_MESSAGE_LENGTH) + "...(truncated)";
 }
 
-/** A line of the backend's log, as its `ma:log` event carries it. */
-interface LogLine {
-  level: LogLevel;
-  message: string;
-}
-
-/** Writes a console line to the backend's log, which sends it back as `ma:log`. */
-function forward(level: LogLevel, args: any[]): Promise<void> {
-  return invoke("log_cmd", { level, message: argsToString(args) });
+function pluginLevelToLogLevel(level: number): LogLevel {
+  // tauri-plugin-log JS: Trace=1, Debug=2, Info=3, Warn=4, Error=5
+  return level as LogLevel;
 }
 
 class LogStore {
@@ -87,10 +86,10 @@ export async function initLogging(): Promise<() => void> {
   const originalError = console.error;
   const originalDebug = console.debug;
 
-  // 1. Listen for `ma:log` to put every line of the backend's log (Rust + forwarded JS) into the store
-  const unlisten = await listen<LogLine>("ma:log", ({ payload: { level, message } }) => {
+  // 1. Attach logger to capture all log events (Rust + forwarded JS) into the store
+  const unlisten = await attachLogger(({ level, message }) => {
     try {
-      logStore.addEntry(level, message);
+      logStore.addEntry(pluginLevelToLogLevel(level), message);
       // Also print to browser DevTools using ORIGINAL console (avoids infinite loop)
       switch (level) {
         case 1:
@@ -121,7 +120,7 @@ export async function initLogging(): Promise<() => void> {
     originalLog.apply(console, args);
     if (!forwarding) {
       forwarding = true;
-      forward(LogLevel.Info, args)
+      logInfo(argsToString(args))
         .catch(() => {})
         .finally(() => {
           forwarding = false;
@@ -133,7 +132,7 @@ export async function initLogging(): Promise<() => void> {
     originalInfo.apply(console, args);
     if (!forwarding) {
       forwarding = true;
-      forward(LogLevel.Info, args)
+      logInfo(argsToString(args))
         .catch(() => {})
         .finally(() => {
           forwarding = false;
@@ -145,7 +144,7 @@ export async function initLogging(): Promise<() => void> {
     originalWarn.apply(console, args);
     if (!forwarding) {
       forwarding = true;
-      forward(LogLevel.Warn, args)
+      logWarn(argsToString(args))
         .catch(() => {})
         .finally(() => {
           forwarding = false;
@@ -157,7 +156,7 @@ export async function initLogging(): Promise<() => void> {
     originalError.apply(console, args);
     if (!forwarding) {
       forwarding = true;
-      forward(LogLevel.Error, args)
+      logError(argsToString(args))
         .catch(() => {})
         .finally(() => {
           forwarding = false;
@@ -169,7 +168,7 @@ export async function initLogging(): Promise<() => void> {
     originalDebug.apply(console, args);
     if (!forwarding) {
       forwarding = true;
-      forward(LogLevel.Debug, args)
+      logDebug(argsToString(args))
         .catch(() => {})
         .finally(() => {
           forwarding = false;

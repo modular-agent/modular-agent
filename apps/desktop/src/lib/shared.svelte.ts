@@ -8,13 +8,10 @@ import type {
   ModuleConfigUpdatedMessage,
   ModuleErrorMessage,
   ModuleInMessage,
-  ModuleOutMessage,
   ModuleSpecUpdatedMessage,
   ModuleStatusChangedMessage,
-  PatchInstancesChangedMessage,
   PatchRemovedMessage,
   PatchRunningChangedMessage,
-  PatchSavedMessage,
   PatchStructureChangedMessage,
 } from "./types";
 
@@ -31,11 +28,6 @@ export type ModuleEventState = {
   configUpdated: { key: string; value: any; seq: number };
   error: { message: string; seq: number };
   input: { port: string; seq: number };
-  // Port name → seq of the last value the port took or sent. Per port, unlike
-  // `input`, which holds one event: two ports can fire before an effect runs,
-  // and a port's light must not miss its own.
-  portIn: Record<string, number>;
-  portOut: Record<string, number>;
   specUpdated: number;
 };
 
@@ -44,8 +36,6 @@ function defaultModuleEvent(): ModuleEventState {
     configUpdated: { key: "", value: null, seq: 0 },
     error: { message: "", seq: 0 },
     input: { port: "", seq: 0 },
-    portIn: {},
-    portOut: {},
     specUpdated: 0,
   };
 }
@@ -80,21 +70,10 @@ class SharedPatchEvents {
   // patchId → latest seq of an externally-originated structure change
   structureChanged = $state<Record<string, number>>({});
 
-  // patchId → latest seq of a structure change from any origin, our own edits
-  // included: it makes the patch's instances stale, whoever made it.
-  structureRevision = $state<Record<string, number>>({});
-
-  // patchId → latest seq of an instance of the patch being made or released
-  instancesChanged = $state<Record<string, number>>({});
-
   // patchId → latest externally-originated run state. Without this, a patch
   // started from MCP, auto-start, or another window leaves the UI showing the
   // state it had when the tab was opened.
   runningChanged = $state<Record<string, { running: boolean; seq: number }>>({});
-
-  // patchId → latest seq of an externally-originated save. Our own save
-  // writes the file itself and marks the editor saved where it does so.
-  saved = $state<Record<string, number>>({});
 }
 
 export const sharedPatchEvents = new SharedPatchEvents();
@@ -124,14 +103,6 @@ $effect.root(() => {
     const module = sharedModuleEvents.modules[module_id];
     if (!module) return;
     module.input = { port, seq: ++eventSeq };
-    module.portIn[port] = eventSeq;
-  });
-
-  listen<ModuleOutMessage>("ma:module_out", (event) => {
-    const { module_id, port } = event.payload;
-    const module = sharedModuleEvents.modules[module_id];
-    if (!module) return;
-    module.portOut[port] = ++eventSeq;
   });
 
   listen<ModuleSpecUpdatedMessage>("ma:module_spec_updated", (event) => {
@@ -149,27 +120,15 @@ $effect.root(() => {
   });
 
   listen<PatchStructureChangedMessage>("ma:patch_structure_changed", (event) => {
-    const { patch_id } = event.payload;
-    sharedPatchEvents.structureRevision[patch_id] = ++eventSeq;
     if (!isExternalOrigin(event.payload.origin)) return;
-    sharedPatchEvents.structureChanged[patch_id] = ++eventSeq;
-  });
-
-  // Not origin-filtered: instances are made and released by the runtime.
-  listen<PatchInstancesChangedMessage>("ma:patch_instances_changed", (event) => {
     const { patch_id } = event.payload;
-    sharedPatchEvents.instancesChanged[patch_id] = ++eventSeq;
+    sharedPatchEvents.structureChanged[patch_id] = ++eventSeq;
   });
 
   listen<PatchRunningChangedMessage>("ma:patch_running_changed", (event) => {
     if (!isExternalOrigin(event.payload.origin)) return;
     const { patch_id, running } = event.payload;
     sharedPatchEvents.runningChanged[patch_id] = { running, seq: ++eventSeq };
-  });
-
-  listen<PatchSavedMessage>("ma:patch_saved", (event) => {
-    if (!isExternalOrigin(event.payload.origin)) return;
-    sharedPatchEvents.saved[event.payload.patch_id] = ++eventSeq;
   });
 
   // Deliberately not origin-filtered: a sidebar delete goes through the plugin

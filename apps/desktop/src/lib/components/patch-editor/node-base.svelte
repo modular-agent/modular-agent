@@ -5,7 +5,9 @@
     "bg-destructive dark:bg-destructive",
   ];
 
-  const DEFAULT_HANDLE_STYLE = "width: 10px; height: 10px;";
+  const highlightColor = "var(--color-module-highlight)";
+
+  const DEFAULT_HANDLE_STYLE = "width: 12px; height: 12px;";
 
   const HANDLE_INSET = 20;
   const HANDLE_OFFSET = 73;
@@ -18,6 +20,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { Snippet } from "svelte";
+  import { Spring } from "svelte/motion";
 
   import { Handle, NodeResizer, Position, useUpdateNodeInternals } from "@xyflow/svelte";
   import type { NodeProps, ResizeDragEvent, ResizeParams } from "@xyflow/svelte";
@@ -30,15 +33,14 @@
     resolveNodeBgColor,
     resolveNodeFgColor,
   } from "$lib/module";
-  import { sharedModuleEvents } from "$lib/shared.svelte";
 
   import { useEditor } from "./context.svelte";
   import { getNodeStyle } from "./custom-ui/registry";
-  import PortLight from "./port-light.svelte";
 
   type Props = NodeProps & {
     data: ModuleSpec;
     moduleDef: ModuleDefinition | null;
+    inputCount: number;
     portColors?: Record<string, number | string> | null;
     // The patch is running but this module is not (see module-node).
     halted?: boolean;
@@ -53,6 +55,7 @@
     selected,
     width,
     height,
+    inputCount,
     portColors,
     halted = false,
     title,
@@ -69,11 +72,6 @@
   }
 
   const editor = useEditor();
-
-  function handleStyle(portName: string): string {
-    const color = resolveHandleColor(portName) ?? "currentColor";
-    return `${DEFAULT_HANDLE_STYLE} background-color: transparent; border: 2px solid ${color};`;
-  }
 
   const inputs = $derived(data.inputs ?? []);
   const outputs = $derived(data.outputs ?? []);
@@ -101,7 +99,6 @@
   );
   const nodeStyle = $derived(getNodeStyle(data.def_name));
 
-  let clientWidth = $state(0);
   let clientHeight = $state(0);
   let handleOffset = $derived(
     hideTitle
@@ -191,12 +188,24 @@
     );
   }
 
-  // Read without getModule(): creating the entry is module-node's job.
-  const moduleEvent = $derived(sharedModuleEvents.modules[id]);
+  let lastInputCount = $state(0);
+
+  let highlight = new Spring(0, {
+    stiffness: 0.03,
+    damping: 1.0,
+  });
+
+  $effect(() => {
+    if (inputCount > lastInputCount) {
+      highlight.set(1, { instant: true });
+      highlight.target = 0;
+      lastInputCount = inputCount;
+    }
+  });
 </script>
 
 <NodeResizer
-  isVisible={selected && !noResize && !editor.readonly}
+  isVisible={selected && !noResize}
   minWidth={freeSize ? 24 : undefined}
   minHeight={freeSize ? 24 : undefined}
   {onResizeStart}
@@ -204,12 +213,14 @@
   {onResizeEnd}
 />
 <div
-  bind:clientWidth
   bind:clientHeight
   class="flex flex-col p-1"
   style:width={wd ? `${wd}px` : "auto"}
   style:max-width={wd ? undefined : `${DEFAULT_MAX_NODE_WIDTH}px`}
   style:height={ht ? `${ht}px` : "auto"}
+  style:box-shadow={highlight.current > 0.05
+    ? `0 0 ${highlight.current * 40}px ${highlightColor}`
+    : ""}
 >
   <div
     class="{bgCustom ? 'custom-bg' : bgColor} flex flex-col grow min-h-0 p-0 border-none rounded-xl"
@@ -276,34 +287,40 @@
 </div>
 
 {#each inputs as input, idx}
+  {@const color = resolveHandleColor(input)}
   <Handle
     id={input}
     type="target"
     position={Position.Left}
-    style="top: {idx * HANDLE_GAP + handleOffset}px; left: {HANDLE_INSET}px; {handleStyle(input)}"
-  >
-    <PortLight seq={moduleEvent?.portIn[input]} />
-  </Handle>
+    style="top: {idx * HANDLE_GAP +
+      handleOffset}px; left: {HANDLE_INSET}px; {DEFAULT_HANDLE_STYLE}{color
+      ? `background-color: ${color};`
+      : ''}"
+  />
 {/each}
 {#each outputs as output, idx}
+  {@const color = resolveHandleColor(output)}
   <Handle
     id={output}
     type="source"
     position={Position.Right}
-    style="top: {idx * HANDLE_GAP + handleOffset}px; right: {HANDLE_INSET}px; {handleStyle(output)}"
-  >
-    <PortLight seq={moduleEvent?.portOut[output]} />
-  </Handle>
+    style="top: {idx * HANDLE_GAP +
+      handleOffset}px; right: {HANDLE_INSET}px; {DEFAULT_HANDLE_STYLE}{color
+      ? `background-color: ${color};`
+      : ''}"
+  />
 {/each}
 {#if showErr}
+  {@const errColor = resolveHandleColor("err")}
   <Handle
     id="err"
     type="source"
     position={Position.Right}
-    style="top: {(ht ?? height ?? 100) - 20}px; right: {HANDLE_INSET}px; {handleStyle('err')}"
-  >
-    <PortLight seq={moduleEvent?.portOut.err} />
-  </Handle>
+    style="top: {(ht ?? height ?? 100) -
+      20}px; right: {HANDLE_INSET}px; {DEFAULT_HANDLE_STYLE}{errColor
+      ? `background-color: ${errColor};`
+      : ''}"
+  />
 {/if}
 
 <style>

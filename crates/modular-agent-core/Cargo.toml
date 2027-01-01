@@ -9,8 +9,7 @@ repository.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
-# http only: the Router that crates add their routes to, and that serves the
-# rmcp streamable-http tower service.
+# mcp-server only: serves the rmcp streamable-http tower service.
 axum = { workspace = true, optional = true }
 # image only: fallible base64 decoding for image strings (photon's own
 # base64 entry points panic on malformed input).
@@ -19,8 +18,9 @@ base64 = { version = "0.23", optional = true }
 # session timestamps.
 chrono = { version = "0.4", optional = true, default-features = false, features = ["clock"] }
 fnv = "1"
-# Structured calls and tool execution use bounded sets of concurrent futures.
-futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
+# default-features = false + alloc: only the order-preserving stream
+# combinators (buffered) are needed for parallel tool execution.
+futures-util = { version = "0.3", optional = true, default-features = false, features = ["alloc"] }
 # Random node ids for patch files. Same version uuid resolves to, so the
 # default build gains no crate.
 getrandom = "0.4"
@@ -48,9 +48,6 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "m
 # default-features = false + rt: only CancellationToken (tokio_util::sync) and
 # TaskTracker (tokio_util::task, for graceful shutdown) are used.
 tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
-tracing = { workspace = true }
-# test-utils only: the registry `TraceCapture` reads spans from.
-tracing-subscriber = { version = "0.3", optional = true, default-features = false, features = ["registry", "std"] }
 # v4: random session/entry ids that stay unique across process restarts
 # (the counter-based internal id generator is not).
 uuid = { version = "1", optional = true, features = ["v4"] }
@@ -58,24 +55,19 @@ uuid = { version = "1", optional = true, features = ["v4"] }
 modular-agent-macros = { workspace = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "io-util", "io-std", "signal", "test-util"] }
+tokio = { version = "1", features = ["macros", "io-util", "io-std", "signal"] }
 serial_test = "4"
 clap = { version = "4", features = ["derive"] }
+env_logger = "0.11"
 tempfile = "3"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std", "fmt", "tracing-log"] }
 
 [features]
 default = ["file", "image", "llm", "mcp"]
-structured-execution = ["futures-util"]
-# Preserve the existing dependency feature for LLM consumers.
-futures-util = ["dep:futures-util"]
 file = []
 image = ["photon-rs", "base64"]
 # tokio/fs + tokio/io-util: used only by the session module (JSONL persistence).
 llm = ["regex", "jsonschema", "futures-util", "uuid", "chrono", "tokio/fs", "tokio/io-util"]
 mcp = ["rmcp", "llm"]
-# HTTP routes that crates add to the host's server (`http_router`).
-http = ["dep:axum"]
 # Streamable HTTP client transport for remote MCP servers ("url" entries in
 # mcp.json). Opt-in so the default build does not pull reqwest into every
 # crates.io consumer. rmcp/reqwest is needed on top of the transport feature
@@ -95,11 +87,11 @@ mcp-server = [
     "rmcp/server",
     "rmcp/macros",
     "rmcp/transport-streamable-http-server",
-    "http",
+    "dep:axum",
     "dep:schemars",
     "tokio/net",
 ]
-test-utils = ["dep:tracing-subscriber"]
+test-utils = []
 # Workspace directory (settings.json + patches/) shared by the desktop app and
 # the ma CLI.
 workspace = ["file"]
@@ -129,11 +121,3 @@ required-features = ["mcp"]
 name = "cli"
 path = "examples/cli.rs"
 required-features = ["file"]
-
-[[test]]
-name = "execution_test"
-required-features = ["structured-execution"]
-
-[[test]]
-name = "composition_test"
-required-features = ["structured-execution"]

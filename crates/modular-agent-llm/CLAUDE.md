@@ -15,12 +15,11 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | capabilities.rs | Model capability registry (context window / max tokens / thinking levels / cost; models.json > built-in table > defaults) |
 | models_config.rs | `models.json` (Pi format): providers, endpoints, API keys, per-model entries; two files, read once per process |
 | chat.rs | Chat modules (OpenAI, Claude) |
-| chat_completions.rs | Chat Completions Listener / Reply and the `/v1` routes: a patch served as an OpenAI-compatible model |
 | claude_client.rs | Claude (Anthropic) Messages API client |
 | completion.rs | Text completion modules |
 | embeddings.rs | Embeddings modules |
 | responses.rs | OpenAI Responses API integration |
-| provider.rs | Model prefix routing (`openai/`, `claude/`, custom providers), client key |
+| provider.rs | Model prefix routing (`openai/`, `claude/`, custom providers), client cache |
 | openai_client.rs | OpenAI API client wrapper |
 
 ## Features
@@ -28,7 +27,6 @@ LLM integration library providing completion, chat, and embeddings modules for O
 - `image` (default) - Image support in messages
 - `openai` (default) - OpenAI modules
 - `claude` (default) - Claude (Anthropic) modules
-- `chat-completions-server` (default) - Chat Completions Listener / Reply and their `/v1` routes (axum, core's `http`)
 
 ## Modules
 
@@ -36,10 +34,8 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | ----- | -------- | ------- |
 | ChatModule | LLM | Chat with streaming, tools (OpenAI/Claude) |
 | ResponsesModule | LLM | OpenAI Responses API with conversation state |
-| CompletionModule | LLM | Legacy text completion (explicit model required) |
+| CompletionModule | LLM | Text completion (OpenAI) |
 | EmbeddingsModule | LLM | Vector embeddings (OpenAI) |
-| ChatCompletionsListenerModule | LLM/Server | Publish the patch as a model of the Chat Completions endpoint; emits each request's messages |
-| ChatCompletionsReplyModule | LLM/Server | Return an assistant message or an error to the request of its flow |
 | NFKCModule | LLM/Doc | Unicode normalization |
 | SplitTextModule | LLM/Doc | Character-based chunking |
 | SplitTextByTokensModule | LLM/Doc | Token-based chunking |
@@ -47,21 +43,8 @@ LLM integration library providing completion, chat, and embeddings modules for O
 | AssistantMessageModule | LLM/Message | Append assistant message |
 | SystemMessageModule | LLM/Message | Prepend system message |
 | PreambleModule | LLM/Message | Add preamble once |
-| MessagesModule | LLM/Message | Conversation history in a `SavedJournal<SessionEntry>` field (`history`), so core decides where it is kept: one per node and instance, and the instance key is what tells conversations apart; emits a prompt-ready window on user/tool arrivals, bounded by `max_context_tokens`/`max_messages`/`max_message_tokens`; `summarize_model` folds history that left the window into a rolling LLM summary; history outside the window is released (dropped by the memory store, kept in the file, which is only ever appended to); `reset` rotates the journal; `retract` appends a `SessionEntry::Retraction` that takes back the finished response to the latest user message and re-emits the window (a no-op while a response is being made) |
-| MessageHistoryModule | LLM/Message | Emit the whole conversation of the Messages module named by `node_id`, read from the store (`ModularAgent::read_saved_journal`) for its own instance: released entries included where the store keeps them, retracted ones left out |
+| MessagesModule | LLM/Message | Message history in a session, in memory or as JSONL session files (`session_dir`); `session_id` can switch sessions while running, and replies return to the session of their flow; emits a prompt-ready window on user/tool arrivals, bounded by `max_context_tokens`/`max_messages`/`max_message_tokens`; `summarize_model` folds evicted history into a rolling LLM summary instead of deleting it; `prune_file` controls whether trimmed history is also deleted from the file |
 | MessagesForPromptModule | LLM/Message | Trim a session-less message stream to a max_tokens/max_size budget |
-
-## Default models
-
-Chat defaults to `openai/gpt-6-luna`, Responses to `openai/gpt-6.1-terra`, and
-Embeddings to `openai/text-embedding-3-small`. Completion has no default and
-requires an explicit model for a server supporting legacy `/completions`.
-Saved patches retain their explicit models.
-
-Chat supplies `reasoning_effort: "none"` for Luna tool requests only at the
-official OpenAI base URL, after merging options and applying thinking config.
-An explicit incompatible effort is an error. Never apply this service-specific
-rule to LM Studio or other compatible endpoints, even under the `openai` ID.
 
 ## models.json (connection settings)
 
@@ -86,10 +69,10 @@ variables: the environment is read only where `apiKey` says `${VAR}`
   Arc<Provider> }`. `ProviderKind` is the API spoken; custom providers pick it
   with `api` (`openai-completions` / `anthropic-messages`).
 - **Clients**: `openai_client::get_client` / `claude_client::get_client` take
-  the `ModularAgent` and a `&Provider` and return a `Resource` of the client
-  core holds for the provider's connection settings (`ClientKey`: base URL and
-  expanded API key), so modules share connections. A client outlives its last
-  user by `CLIENT_IDLE` (60 s), so a module created per call reuses it. An absent
+  `&Provider` and keep one client per provider ID for the whole process
+  (`ClientCache` in a `static`), so modules share connections and a module
+  created per call reuses them. Entries are never replaced, which is safe
+  because the settings behind a provider ID cannot change in-process. An absent
   key sends no auth header. ResponsesModule drops `previous_response_id` when
   the provider changes, since response IDs are server-local.
 - **Tests** never read the user's files: under `cfg(test)` `current()` returns
@@ -98,36 +81,6 @@ variables: the environment is read only where `apiKey` says `${VAR}`
   `ModelIdentifier` directly from `test_support::config_from_json` (bypassing
   `parse`'s feature check, so they run in every feature combination); routing
   tests use `ModelIdentifier::parse_with`.
-
-## Chat Completions endpoint
-
-`chat_completions.rs` serves a patch as an OpenAI-compatible model, so a chat UI that
-takes an OpenAI endpoint can use the patch as its engine. The client keeps the
-conversation and sends all of it with every request; `Messages` is not involved.
-
-- **Routes**: `GET /v1/models` and `POST /v1/chat/completions`, registered with core's
-  `HttpRoutes`. The hosts serve them next to `/mcp`, behind the same bearer token and
-  `Host` check, so a client holding the key can call `/mcp` as well.
-- **State**: one `Server` per `ModularAgent` (`ma.resource`): the published models
-  (name → Listener's module id) and the requests under way (flow id → sender).
-- **Request**: converted to `Message`s and sent out of the Listener's `messages` port
-  with `send_module_out`, in a new flow that carries a cancel token. No instance key is
-  set, so `messages` must not lead into a frame that asks for one.
-- **Reply**: the Reply module looks the request up by `ctx.id()`. A streaming
-  assistant message is sent as what it adds to the one before (by message id), a
-  finished one that calls tools keeps the response open, and the first finished one
-  without tool calls ends it (the rule `Messages.retract` uses). `Value::Error` — from
-  `Chat`'s `err` port — and a final `stop_reason` of `error` / `aborted` end it with an
-  error: HTTP 500 before the first chunk, an `error` event after it.
-- **Ending early**: a client that disconnects drops the request's guard, which cancels
-  the flow; stopping the Listener drops its requests' senders; the host's shutdown token
-  ends the open responses. There is no server-side timeout. Requests for one model
-  queue at the first module that holds a value for the length of a response (`Chat`).
-- **Not read**: `tools`, sampling parameters and every other request field but `model`,
-  `messages`, `stream` and `stream_options.include_usage`. Thinking is not sent. Images
-  are accepted as `data:` URLs only.
-- **Tests**: `tests/chat_completions.rs` drives the Router a host serves
-  (`http_router`) with `tower::ServiceExt::oneshot`, a stand-in for `Chat` in between.
 
 ## Model Capabilities
 
@@ -172,10 +125,6 @@ OpenAI Responses API を使用するModule。Chat Completions APIとの違い:
 - セマンティックなストリーミングイベント
 - 推論モデル(GPT-5等)でのパフォーマンス向上
 
-最後の応答 id と、それを発行したプロバイダーは `Saved` フィールド (`last_response`) に持つ。
-パッチを止めて動かしても、ワークスペースではアプリを再起動しても会話が続く。消えるのは
-`reset` ポートとプロバイダーの変更だけ。
-
 ### Ports
 
 | Port | Direction | Purpose |
@@ -189,9 +138,9 @@ OpenAI Responses API を使用するModule。Chat Completions APIとの違い:
 
 | Config | Type | Default | Description |
 | ------ | ---- | ------- | ----------- |
-| model | string | openai/gpt-6.1-terra | Model name |
+| model | string | openai/gpt-5-mini | Model name |
 | stream | boolean | false | Enable streaming |
-| use_conversation_state | boolean | false | Use server-side conversation state |
+| use_conversation_state | boolean | true | Use server-side conversation state |
 | tools | text | - | Tool patterns (regex, newline-separated) |
 | options | object | - | Additional request options (JSON) |
 | max_tokens | integer | 0 | Max output tokens (0: API default). Maps to `max_output_tokens` |
@@ -217,7 +166,7 @@ All LLM modules use a `provider/model-name` prefix to route to the correct provi
 
 | Prefix | Provider | Example |
 | ------ | -------- | ------- |
-| `openai/` | OpenAI | `openai/gpt-6.1-terra` |
+| `openai/` | OpenAI | `openai/gpt-5-mini` |
 | `claude/` | Claude (Anthropic) | `claude/claude-sonnet-4-5-20250514` |
 | `<id>/` | Custom provider from `models.json` | `lmstudio/qwen3-30b-a3b` |
 

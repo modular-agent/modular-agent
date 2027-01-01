@@ -45,7 +45,6 @@ A workspace is any directory with a `.modular_agent/` in it: `ma serve` runs fro
     patches/          # patch JSON files; a "/" in a patch name is a subfolder
     mcp.json          # MCP servers whose tools LLM modules can call (optional)
     models.json       # LLM providers: endpoints, API keys, model limits (optional)
-    saved/            # values modules keep across restarts (written while patches run)
   data/               # conventional place for files patches write
 ```
 
@@ -72,7 +71,6 @@ A workspace is any directory with a `.modular_agent/` in it: `ma serve` runs fro
 - `auto_start_patches` is read only from the workspace's own `settings.json`, because the names refer to the `patches/` next to that file. The user's list is used only when the home directory is the workspace, and `--settings` cannot set it.
 - `models.json` configures the LLM modules ([format](../../crates/modular-agent-llm/README.md#modelsjson)). `~/.modular_agent/models.json` is read as well; a provider defined in the workspace's file replaces the one with the same ID there. `${VAR}` in `apiKey` is the only way the environment reaches it — `OPENAI_API_KEY` and the like are not read on their own.
 - `mcp.json` lists MCP servers in the Claude Desktop format (`mcpServers`, each with `command` / `args` / `env` or `url` / `headers`). `ma` starts them before any patch and registers their tools as `<server>__<tool>`, with characters the LLM APIs reject replaced by `_` (a server `files` with a tool `read_file` gives `files__read_file`, which an LLM module's `tools` pattern such as `files__.*` selects). A server that fails to start stops `ma` from starting; the servers stop when `ma` exits.
-- `saved/` holds the values modules keep across restarts, such as the conversation a Responses module continues, one file per value under the patch's name. Several `ma` processes can run on one workspace as long as they do not run the same instance of the same patch. Deleting a patch's folder there makes its modules start from their initial values; a patch given to `ma run` as a file path has no name and saves nothing.
 - Relative paths in patches (for example `data/journal.jsonl`) resolve against the workspace.
 
 [examples/workspace](../../examples/workspace) is a small workspace to try both commands with.
@@ -145,13 +143,12 @@ Ports and configs are those each module has when built from the file. A module w
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `--listen` | off | Serve `/healthz`, `/mcp` and `/v1` on this address (e.g. `127.0.0.1:8080`) |
-| `--allowed-host` | none | Extra `Host` header accepted by `/mcp` and `/v1` when clients reach them by a name other than loopback (repeatable) |
+| `--listen` | off | Serve `/healthz` and `/mcp` on this address (e.g. `127.0.0.1:8080`) |
+| `--allowed-host` | none | Extra `Host` header accepted by `/mcp` when clients reach it by a name other than loopback (repeatable) |
 | `--shutdown-timeout` | `5s` | Time allowed for patches to stop on shutdown |
 
 - `/healthz` answers 200 once the patches are running and 503 before that.
 - `/mcp` is the built-in MCP server, for agents such as Claude Code. Listening beyond loopback requires the `MA_TOKEN` environment variable, and `/mcp` then requires `Authorization: Bearer <MA_TOKEN>`. The token is read from the environment so it never appears in a process listing.
-- `/v1` is the OpenAI-compatible Chat Completions endpoint of the patches that have a Chat Completions Listener (in builds with the LLM modules), for chat UIs; see the [LLM modules README](../../crates/modular-agent-llm/README.md#serving-a-patch-to-a-chat-ui-chat-completions-endpoint). `MA_TOKEN` is its API key as well.
 
 ### Logs
 
@@ -161,15 +158,7 @@ Logs go to stderr; stdout carries only `ma run`'s output. `--log-format json` wr
 {"timestamp":"2026-10-04T03:52:57.365Z","severity":"INFO","message":"heartbeat 1","target":"modular_agent::patch","patch":"heartbeat","module":"3"}
 ```
 
-`RUST_LOG` sets the filter; the default is `warn,modular_agent::=info,modular_agent::trace=off`. Patch and module lifecycle, errors and outputs are logged under `modular_agent::events` (outputs at debug level), and the records of Log nodes placed in a patch under `modular_agent::patch`.
-
-To follow a run value by value, turn on the execution trace:
-
-```bash
-RUST_LOG=warn,modular_agent::=info,modular_agent::trace=debug ma run my-patch
-```
-
-It logs each value a module takes and emits, tool calls and LLM requests under `modular_agent::trace`, with the patch, node and instance they belong to — including the calls of a Custom Tool, whose instance is gone once the call returns. `modular_agent::trace=info` leaves out the values.
+`RUST_LOG` sets the filter; the default is `warn,modular_agent::=info`. Patch and module lifecycle, errors and outputs are logged under `modular_agent::events` (outputs at debug level), and the records of Log nodes placed in a patch under `modular_agent::patch`.
 
 ## Container
 

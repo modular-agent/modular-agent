@@ -1,26 +1,9 @@
 //! Helpers for building small patches in delivery tests.
 
 use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
-use modular_agent_core::{
-    ConnectionSpec, EdgePolicy, FrameSpec, ModularAgent, ModuleContext, Value,
-};
+use modular_agent_core::{ConnectionSpec, EdgePolicy, ModularAgent, ModuleContext, Value};
 
 use super::modules::{PORT_IN, PORT_OUT, SlowForwardModule};
-
-pub async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting until {what}"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-}
-
-pub fn instance_count(net: &Net) -> usize {
-    net.ma.get_patch_instances(&net.patch_id).unwrap().len()
-}
 
 #[derive(Clone)]
 pub struct Net {
@@ -47,23 +30,6 @@ impl Net {
             .add_module(self.patch_id.clone(), spec)
             .await
             .unwrap()
-    }
-
-    /// Adds a frame that reads its key at `key` (empty: no key) and puts
-    /// `modules` into it. Returns the frame's id.
-    pub async fn frame(&self, key: &str, modules: &[&str]) -> String {
-        let spec = FrameSpec {
-            key: key.to_string(),
-            ..Default::default()
-        };
-        let id = self.ma.add_frame(&self.patch_id, spec).await.unwrap();
-        for module in modules {
-            self.ma
-                .set_module_frame(&self.patch_id, module, Some(id.clone()))
-                .await
-                .unwrap();
-        }
-        id
     }
 
     /// A module nothing feeds: tests emit from it with [`Net::emit`], the

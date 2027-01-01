@@ -16,20 +16,15 @@
   import { getConfigWidget } from "./custom-ui/registry";
   import MarkdownInput from "./markdown-input.svelte";
   import Messages from "./messages.svelte";
-  import PortLight from "./port-light.svelte";
 
   type Props = {
     name: string;
     value: any;
     configSpec: ModuleConfigSpec | undefined;
-    // Shows the value without an input for it, whatever the config spec says.
-    readonly?: boolean;
-    // Seq of the last value that arrived over a connection into this config.
-    lightSeq?: number;
     updateConfig: (key: string, value: any) => void;
   };
 
-  let { name, value, configSpec, readonly = false, lightSeq, updateConfig }: Props = $props();
+  let { name, value, configSpec, updateConfig }: Props = $props();
 
   // While the input is focused, the value prop is frozen at its focus-time
   // value so external config updates (wire deliveries, MCP edits, other
@@ -103,7 +98,7 @@
   }
 
   const CONFIG_HANDLE_STYLE =
-    "width: 10px; height: 10px; background-color: #fff; border: 2px solid #fff;";
+    "width: 10px; height: 10px; background-color: #000; border: 2px solid #fff;";
 
   const displayRenderers: Record<string, Snippet<[any]>> = {
     undefined: displayEmpty,
@@ -245,10 +240,6 @@
   {#if configSpec?.hide_title !== true}
     <h3 class="flex-none">{configSpec?.title || name}</h3>
   {/if}
-  {@render displayValue(v, configSpec)}
-{/snippet}
-
-{#snippet displayValue(v: any, configSpec: ModuleConfigSpec | undefined)}
   {@const ty = inferTypeForDisplay(configSpec, v)}
   {#if v instanceof Array && ty !== "object" && ty !== "message"}
     <div class="flex-none flex flex-col gap-2">
@@ -272,7 +263,7 @@
 {#snippet inputInteger(key: string, v: number)}
   <Input
     type="number"
-    class="nodrag flex-none bg-module-input shadow-none"
+    class="nodrag flex-none shadow-none"
     value={focused ? frozen : v}
     onfocus={() => {
       frozen = v;
@@ -307,7 +298,7 @@
 
 {#snippet inputNumber(key: string, v: number)}
   <Input
-    class="nodrag flex-none bg-module-input shadow-none"
+    class="nodrag flex-none shadow-none"
     type="text"
     value={focused ? frozen : v}
     onfocus={() => {
@@ -343,7 +334,7 @@
 
 {#snippet inputString(key: string, v: string)}
   <Input
-    class="nodrag flex-none bg-module-input shadow-none"
+    class="nodrag flex-none shadow-none"
     spellcheck="false"
     type="text"
     value={focused ? frozen : v}
@@ -373,7 +364,7 @@
 
 {#snippet inputPassword(key: string, v: string)}
   <Input
-    class="nodrag flex-none bg-module-input shadow-none"
+    class="nodrag flex-none shadow-none"
     type="password"
     value={focused ? frozen : v}
     onfocus={() => {
@@ -402,7 +393,7 @@
 
 {#snippet inputText(key: string, v: string)}
   <Textarea
-    class="nodrag nowheel flex-1 bg-module-input shadow-none"
+    class="nodrag nowheel flex-1 shadow-none"
     spellcheck="false"
     value={focused ? frozen : v}
     onfocus={() => {
@@ -436,7 +427,7 @@
 
 {#snippet inputObject(key: string, v: any)}
   <Textarea
-    class="nodrag nowheel flex-1 bg-module-input shadow-none"
+    class="nodrag nowheel flex-1 shadow-none"
     spellcheck="false"
     aria-invalid={draft !== undefined}
     value={draft ?? JSON.stringify(focused ? frozen : v, null, 2)}
@@ -467,7 +458,7 @@
 
 {#snippet inputDefault(key: string, v: any)}
   <Textarea
-    class="nodrag nowheel flex-1 bg-module-input shadow-none"
+    class="nodrag nowheel flex-1 shadow-none"
     spellcheck="false"
     value={JSON.stringify(v, null, 2)}
     disabled
@@ -493,18 +484,12 @@
         type="target"
         position={Position.Left}
         style={`top: 50%; left: 2px; ${CONFIG_HANDLE_STYLE}`}
-      >
-        <PortLight seq={lightSeq} />
-      </Handle>
+      />
     {/if}
   </div>
   {@const Widget = configSpec && getConfigWidget(ty)}
   {#if Widget && configSpec}
-    <Widget configKey={name} {value} {configSpec} {readonly} {updateConfig} />
-  {:else if readonly && ty === "unit"}
-    <Button class="nodrag flex-none" variant="outline" disabled />
-  {:else if readonly}
-    {@render displayValue(value, configSpec)}
+    <Widget configKey={name} {value} {configSpec} readonly={false} {updateConfig} />
   {:else}
     {@const renderInput = inputRenderers[ty ?? "default"] ?? inputRenderers.default}
     {@render renderInput(name, value)}

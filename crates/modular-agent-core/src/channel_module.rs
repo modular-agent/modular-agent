@@ -68,8 +68,6 @@ use modular_agent_macros::modular_agent;
 
 use crate::channel::ChannelKey;
 use crate::context::ModuleContext;
-#[cfg(feature = "structured-execution")]
-use crate::error::Error;
 use crate::error::Result;
 use crate::modular_agent::ModularAgent;
 use crate::module::{AsModule, Module, ModuleData, ModuleStatus};
@@ -89,17 +87,6 @@ fn configured_name(spec: &ModuleSpec) -> Option<String> {
         .and_then(|c| c.get_string(CONFIG_NAME).ok())
 }
 
-/// The channel `name` a Local In / Out uses: its patch's, or its instance's
-/// own when the module is a copy made for an instance.
-fn local_channel(module: &impl Module, name: &str) -> ChannelKey {
-    match (module.instance_frame(), module.instance()) {
-        (Some(frame_id), Some(instance)) => {
-            ChannelKey::instance(module.patch_id(), frame_id, instance.clone(), name)
-        }
-        _ => ChannelKey::patch(module.patch_id(), name),
-    }
-}
-
 /// Writes the values it receives to a process-wide channel.
 ///
 /// The value becomes the channel's current value, goes to every
@@ -112,7 +99,7 @@ fn local_channel(module: &impl Module, name: &str) -> ChannelKey {
 #[modular_agent(
     kind = "Channel",
     title = "->ExtOut",
-    shared,
+    always_shared,
     category = CATEGORY,
     inputs = [PORT_VALUE],
     string_config(
@@ -134,20 +121,6 @@ impl ExternalChannelOutModule {
 
 #[async_trait]
 impl AsModule for ExternalChannelOutModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "ExternalChannelOutModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let channel = Self::channel_of(&spec);
         Ok(Self {
@@ -181,7 +154,7 @@ impl AsModule for ExternalChannelOutModule {
 #[modular_agent(
     kind = "Channel",
     title = "ExtIn->",
-    shared,
+    always_shared,
     category = CATEGORY,
     outputs = [PORT_VALUE],
     string_config(
@@ -253,8 +226,6 @@ impl AsModule for ExternalChannelInModule {
 ///
 /// Like [`ExternalChannelOutModule`], but only the modules of the same patch
 /// share the channel: the same name in another patch is another channel.
-/// Where the patch runs as several instances, each instance has the channel
-/// to itself, unless the node is set to be shared.
 ///
 /// # Configuration
 ///
@@ -275,20 +246,6 @@ struct LocalChannelOutModule {
 
 #[async_trait]
 impl AsModule for LocalChannelOutModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "LocalChannelOutModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let name = configured_name(&spec);
         Ok(Self {
@@ -306,7 +263,7 @@ impl AsModule for LocalChannelOutModule {
         let Some(name) = self.name.as_deref().filter(|name| !name.is_empty()) else {
             return Ok(());
         };
-        let channel = local_channel(self, name);
+        let channel = ChannelKey::patch(self.patch_id(), name);
         self.ma().write_channel(&channel, ctx, value).await;
         Ok(())
     }
@@ -316,8 +273,6 @@ impl AsModule for LocalChannelOutModule {
 ///
 /// Like [`ExternalChannelInModule`], but only the modules of the same patch
 /// share the channel: the same name in another patch is another channel.
-/// Where the patch runs as several instances, each instance has the channel
-/// to itself, unless the node is set to be shared.
 ///
 /// # Configuration
 ///
@@ -338,7 +293,7 @@ struct LocalChannelInModule {
 
 impl LocalChannelInModule {
     fn channel_of(&self) -> Option<ChannelKey> {
-        configured_name(&self.data.spec).map(|name| local_channel(self, &name))
+        configured_name(&self.data.spec).map(|name| ChannelKey::patch(self.patch_id(), name))
     }
 }
 

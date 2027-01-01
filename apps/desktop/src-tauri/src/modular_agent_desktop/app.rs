@@ -157,26 +157,13 @@ impl ModularAgentApp {
             if let Some(id) = &live_id
                 && let Err(re) = self.ma.rename_patch(id, name.to_string()).await
             {
-                tracing::error!(
+                log::error!(
                     "Failed to roll back core rename of patch {}: {}",
                     new_name,
                     re
                 );
             }
             return Err(e);
-        }
-
-        // Core moves the saved values of a patch it has loaded. One that is
-        // not loaded is renamed here alone, so its values are moved here too.
-        if live_id.is_none()
-            && let Err(e) = self.ma.rename_saved(name, new_name)
-        {
-            tracing::warn!(
-                "Failed to move saved values: {} -> {}: {}",
-                name,
-                new_name,
-                e
-            );
         }
 
         // Update auto_start_patches
@@ -294,25 +281,7 @@ impl ModularAgentApp {
         for (old_name, id) in &affected {
             let new_name = format!("{}{}", new_prefix, &old_name[old_prefix.len()..]);
             if let Err(e) = self.ma.rename_patch(id, new_name).await {
-                tracing::warn!("rename_folder: rename_patch({}) failed: {}", id, e);
-            }
-        }
-
-        // The patches of the folder that are not loaded: core has moved the
-        // saved values of the loaded ones along with their names.
-        for rest in patch_names_under(&new_dir) {
-            let old_name = format!("{old_prefix}{rest}");
-            if affected.iter().any(|(name, _)| *name == old_name) {
-                continue;
-            }
-            let new_name = format!("{new_prefix}{rest}");
-            if let Err(e) = self.ma.rename_saved(&old_name, &new_name) {
-                tracing::warn!(
-                    "Failed to move saved values: {} -> {}: {}",
-                    old_name,
-                    new_name,
-                    e
-                );
+                log::warn!("rename_folder: rename_patch({}) failed: {}", id, e);
             }
         }
 
@@ -468,7 +437,7 @@ impl ModularAgentApp {
         // Remove from core (stops modules, removes from core's patches map).
         // Ignore "not found" errors — patch may have already been removed.
         if let Err(e) = self.ma.remove_patch(patch_id).await {
-            tracing::warn!("close_patch: remove_patch({}) failed: {}", patch_id, e);
+            log::warn!("close_patch: remove_patch({}) failed: {}", patch_id, e);
         }
 
         Ok(true)
@@ -500,10 +469,10 @@ async fn start_mcp_services(app: &AppHandle) -> Result<()> {
         return Ok(());
     }
 
-    let tools = register_tools_from_mcp_json(app.ma(), mcp_path).await?;
-    tracing::info!("Registered {} tools:", tools.len());
+    let tools = register_tools_from_mcp_json(mcp_path).await?;
+    log::info!("Registered {} tools:", tools.len());
     for tool in tools {
-        tracing::info!("  - {}", tool);
+        log::info!("  - {}", tool);
     }
 
     Ok(())
@@ -513,7 +482,7 @@ async fn run_auto_start_patches(app: &AppHandle) {
     // Cloned out of the lock: the guard cannot be held across awaits.
     let workspace = app.state::<Mutex<Workspace>>().lock().clone();
     for (name, e) in workspace.auto_start(app.ma()).await {
-        tracing::error!("Failed to auto-start patch {}: {}", name, e);
+        log::error!("Failed to auto-start patch {}: {}", name, e);
     }
 }
 
@@ -721,7 +690,7 @@ pub(crate) async fn reopen_on_switch() {
             .spawn()
     });
     if let Err(e) = started {
-        tracing::error!("Failed to reopen on {}: {}", dir.display(), e);
+        log::error!("Failed to reopen on {}: {}", dir.display(), e);
     }
 }
 
@@ -795,30 +764,6 @@ fn get_dir_entries(path: &str) -> Result<Vec<String>> {
     Ok(entries)
 }
 
-/// Names of the patch files under `dir` at any depth, relative to it.
-fn patch_names_under(dir: &std::path::Path) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut pending = vec![(dir.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for path in entries.flatten().map(|entry| entry.path()) {
-            if path.is_dir() {
-                if let Some(folder) = path.file_name() {
-                    let prefix = format!("{prefix}{}/", folder.to_string_lossy());
-                    pending.push((path, prefix));
-                }
-            } else if path.extension().unwrap_or_default() == "json"
-                && let Some(stem) = path.file_stem()
-            {
-                names.push(format!("{prefix}{}", stem.to_string_lossy()));
-            }
-        }
-    }
-    names
-}
-
 /// Remove empty directories walking up from `start_dir` toward `patches_root`.
 fn cleanup_empty_ancestors(
     app: &AppHandle,
@@ -835,7 +780,7 @@ fn cleanup_empty_ancestors(
             break;
         }
         if let Err(e) = std::fs::remove_dir(&dir) {
-            tracing::warn!("Failed to remove empty directory {:?}: {}", dir, e);
+            log::warn!("Failed to remove empty directory {:?}: {}", dir, e);
             break;
         }
         // Emit list changed for the parent of the deleted directory

@@ -12,7 +12,6 @@ use std::sync::atomic::Ordering;
 use crate::context::ModuleContext;
 use crate::edge::{EdgePolicy, EdgeQueue};
 use crate::error::{Error, Result};
-use crate::instance::InstanceId;
 use crate::modular_agent::ModularAgent;
 use crate::value::Value;
 
@@ -24,14 +23,6 @@ pub enum ChannelScope {
     Global,
     /// One channel per name in the patch with this id.
     Patch(String),
-    /// One channel per name in one instance of a frame of a patch: what a
-    /// Local In / Out copied for the instance uses, so instances do not
-    /// hear each other.
-    Instance {
-        patch_id: String,
-        frame_id: String,
-        instance: InstanceId,
-    },
 }
 
 /// Identifies a channel: a name within a scope.
@@ -57,24 +48,6 @@ impl ChannelKey {
             name: name.into(),
         }
     }
-
-    /// The channel `name` of one instance of the frame `frame_id` of the
-    /// patch `patch_id`.
-    pub fn instance(
-        patch_id: impl Into<String>,
-        frame_id: impl Into<String>,
-        instance: InstanceId,
-        name: impl Into<String>,
-    ) -> Self {
-        Self {
-            scope: ChannelScope::Instance {
-                patch_id: patch_id.into(),
-                frame_id: frame_id.into(),
-                instance,
-            },
-            name: name.into(),
-        }
-    }
 }
 
 impl fmt::Display for ChannelKey {
@@ -82,15 +55,6 @@ impl fmt::Display for ChannelKey {
         match &self.scope {
             ChannelScope::Global => write!(f, "{}", self.name),
             ChannelScope::Patch(patch_id) => write!(f, "{} (patch {})", self.name, patch_id),
-            ChannelScope::Instance {
-                patch_id,
-                frame_id,
-                instance,
-            } => write!(
-                f,
-                "{} (patch {}, frame {}, instance {})",
-                self.name, patch_id, frame_id, instance.value
-            ),
         }
     }
 }
@@ -130,13 +94,6 @@ impl ModularAgent {
     /// # }
     /// ```
     pub async fn write_channel(&self, channel: &ChannelKey, ctx: ModuleContext, value: Value) {
-        #[cfg(feature = "structured-execution")]
-        if let Some(scope) = ctx.execution() {
-            scope.fail(crate::Error::ExecutionContract(
-                "typed executions cannot write legacy channels".into(),
-            ));
-            return;
-        }
         let subscribers: Vec<(String, Arc<EdgeQueue>)> = {
             let mut channels = self.channels.lock();
             let cell = channels.entry(channel.clone()).or_default();
@@ -241,28 +198,10 @@ impl ModularAgent {
         }
     }
 
-    /// Forgets the channels of a patch and of its instances, values
-    /// included.
+    /// Forgets the channels of a patch, values included.
     pub(crate) fn remove_patch_channels(&self, patch_id: &str) {
-        self.channels.lock().retain(|key, _| match &key.scope {
-            ChannelScope::Global => true,
-            ChannelScope::Patch(id) | ChannelScope::Instance { patch_id: id, .. } => id != patch_id,
-        });
-    }
-
-    /// Forgets the channels of one instance of a frame, values included.
-    pub(crate) fn remove_instance_channels(
-        &self,
-        patch_id: &str,
-        frame_id: &str,
-        instance: &InstanceId,
-    ) {
-        self.channels.lock().retain(|key, _| {
-            !matches!(
-                &key.scope,
-                ChannelScope::Instance { patch_id: id, frame_id: frame, instance: other }
-                    if id == patch_id && frame == frame_id && other == instance
-            )
-        });
+        self.channels
+            .lock()
+            .retain(|key, _| !matches!(&key.scope, ChannelScope::Patch(id) if id == patch_id));
     }
 }

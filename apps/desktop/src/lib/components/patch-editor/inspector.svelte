@@ -1,13 +1,10 @@
 <script lang="ts">
-  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-
   import { onMount, onDestroy } from "svelte";
   import { cubicOut } from "svelte/easing";
   import { Tween } from "svelte/motion";
 
   import BookOpenIcon from "@lucide/svelte/icons/book-open";
   import XIcon from "@lucide/svelte/icons/x";
-  import { toast } from "svelte-sonner";
 
   import { ScrollArea } from "$lib/components/ui/scroll-area/index.js";
   import * as Tabs from "$lib/components/ui/tabs/index.js";
@@ -117,16 +114,6 @@
   function updateConfig(key: string, value: any) {
     inspector.onUpdateConfig?.(key, value);
   }
-
-  async function copyNodeId(id: string) {
-    try {
-      await writeText(id);
-      toast.success("Copied node id");
-    } catch (e) {
-      toast.error("Failed to copy");
-      console.error("Failed to copy:", e);
-    }
-  }
 </script>
 
 <svelte:window onresize={handleWindowResize} />
@@ -161,31 +148,19 @@
         {#if inspector.moduleDef?.category}
           <div class="text-xs text-muted-foreground">{inspector.moduleDef.category}</div>
         {/if}
-        <div class="flex items-baseline justify-between gap-2">
-          <div class="min-w-0 text-lg font-medium">{inspector.displayTitle}</div>
-          {#if hasDesc}
-            <button
-              class="shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label="Reference"
-              title="Reference"
-              onclick={() =>
-                editor.openRefCard(
-                  inspector.defName,
-                  inspector.displayTitle,
-                  inspector.moduleDef?.description ?? "",
-                )}
-            >
-              <BookOpenIcon size={12} />
-            </button>
-          {/if}
-        </div>
-        {#if inspector.patchNodeId}
+        <div class="text-lg font-medium">{inspector.displayTitle}</div>
+        {#if hasDesc}
           <button
-            class="absolute top-0 right-0 font-mono text-xs text-muted-foreground hover:text-foreground"
-            title="Copy node id"
-            onclick={() => copyNodeId(inspector.patchNodeId!)}
+            class="absolute top-0 right-0 flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            onclick={() =>
+              editor.openRefCard(
+                inspector.defName,
+                inspector.displayTitle,
+                inspector.moduleDef?.description ?? "",
+              )}
           >
-            {inspector.patchNodeId}
+            <BookOpenIcon size={12} />
+            Ref
           </button>
         {/if}
       </div>

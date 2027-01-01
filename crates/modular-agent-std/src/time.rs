@@ -20,7 +20,6 @@ const PORT_VALUE: &str = "value";
 const PORT_UNIT: &str = "unit";
 
 const CONFIG_DELAY: &str = "delay";
-const CONFIG_DELAY_PATH: &str = "delay_path";
 const CONFIG_CAPACITY: &str = "capacity";
 const CONFIG_INTERVAL: &str = "interval";
 const CONFIG_SCHEDULE: &str = "schedule";
@@ -30,72 +29,20 @@ const CAPACITY_DEFAULT: i64 = 10;
 const INTERVAL_DEFAULT: &str = "10s";
 const THROTTLE_INTERVAL_DEFAULT: &str = "1s";
 
-/// Delays output by a specified time.
-///
-/// Each managed Stream snapshots its settings when it starts. Independent streams
-/// can wait concurrently; exceeding the Stream capacity fails the execution.
-/// # Ports
-/// - Input `value`: A Value or Stream of values to delay.
-/// - Output `value`: Delayed values and, for Streams, an explicit completion.
-/// # Configuration
-/// - `delay`: Fixed nonnegative delay in milliseconds (default 1000).
-/// - `delay_path`: Optional input field selecting an integer delay in milliseconds.
-/// - `capacity`: Maximum simultaneous waiting streams (default 10).
+// Delay Module
 #[modular_agent(
     title = "Delay",
+    description = "Delays output by a specified time",
     category = CATEGORY,
     inputs = [PORT_VALUE],
     outputs = [PORT_VALUE],
     integer_config(name = CONFIG_DELAY, default = DELAY_MS_DEFAULT, title = "delay (ms)"),
-    string_config(name = CONFIG_DELAY_PATH, default = "", description = "Optional input field containing a nonnegative delay in milliseconds", detail),
     integer_config(name = CONFIG_CAPACITY, default = CAPACITY_DEFAULT),
     hint(color=2),
 )]
 struct DelayModule {
     data: ModuleData,
     num_waiting_data: Arc<Mutex<i64>>,
-    #[cfg(feature = "structured-execution")]
-    stream_workers: Arc<
-        Mutex<
-            std::collections::HashMap<
-                modular_agent_core::StreamId,
-                modular_agent_core::ExecutionHandle,
-            >,
-        >,
-    >,
-}
-
-fn item_delay(value: &Value, path: &str, fixed: i64) -> Result<Duration> {
-    let ms = if path.is_empty() {
-        fixed
-    } else {
-        crate::data::get_nested_value(value, &path.split('.').collect::<Vec<_>>())
-            .and_then(|v| v.as_i64())
-            .ok_or_else(|| Error::InvalidValue(format!("{path} must contain an integer delay")))?
-    };
-    if ms < 0 {
-        return Err(Error::InvalidValue("delay must be nonnegative".into()));
-    }
-    Ok(Duration::from_millis(ms as u64))
-}
-
-#[cfg(feature = "structured-execution")]
-struct DelayWorker {
-    workers: Arc<
-        Mutex<
-            std::collections::HashMap<
-                modular_agent_core::StreamId,
-                modular_agent_core::ExecutionHandle,
-            >,
-        >,
-    >,
-    stream: modular_agent_core::StreamId,
-}
-#[cfg(feature = "structured-execution")]
-impl Drop for DelayWorker {
-    fn drop(&mut self) {
-        self.workers.lock().unwrap().remove(&self.stream);
-    }
 }
 
 #[async_trait]
@@ -104,123 +51,12 @@ impl AsModule for DelayModule {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
             num_waiting_data: Arc::new(Mutex::new(0)),
-            #[cfg(feature = "structured-execution")]
-            stream_workers: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
-    }
-
-    #[cfg(feature = "structured-execution")]
-    async fn stop(&mut self) -> Result<()> {
-        let handles = self
-            .stream_workers
-            .lock()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for handle in &handles {
-            handle.cancel();
-        }
-        for handle in handles {
-            handle.wait().await;
-        }
-        Ok(())
-    }
-
-    fn allows_stream_adapter(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        ctx: ModuleContext,
-        _: String,
-        input: modular_agent_core::StreamInput,
-    ) -> Result<()> {
-        use modular_agent_core::{ExecutionLocal, StreamInput, StreamNotification};
-        let scope = ctx
-            .execution()
-            .ok_or_else(|| Error::ExecutionContract("missing execution".into()))?
-            .clone();
-        let key = ExecutionLocal::<tokio::sync::mpsc::Sender<(ModuleContext, StreamInput)>>::new(
-            self.id(),
-            format!("delay:{}", input.stream_id.0),
-        );
-        let sender = match key.with(&scope, |s| s.cloned())? {
-            Some(sender) => sender,
-            None => {
-                let config = self.configs()?;
-                let capacity = config.get_integer_or(CONFIG_CAPACITY, CAPACITY_DEFAULT);
-                if capacity <= 0 {
-                    return Err(Error::InvalidConfig("capacity must be positive".into()));
-                }
-                let delay = config.get_integer_or(CONFIG_DELAY, DELAY_MS_DEFAULT);
-                let path = config.get_string_or_default(CONFIG_DELAY_PATH);
-                {
-                    let mut workers = self.stream_workers.lock().unwrap();
-                    if workers.len() >= capacity as usize {
-                        return Err(Error::ExecutionContract(
-                            "Delay stream capacity exceeded".into(),
-                        ));
-                    }
-                    workers.insert(input.stream_id, scope.handle());
-                }
-                let guard = DelayWorker {
-                    workers: self.stream_workers.clone(),
-                    stream: input.stream_id,
-                };
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<(ModuleContext, StreamInput)>(1);
-                let (ma, id) = (self.ma().clone(), self.id().to_owned());
-                scope.spawn_task(async move {
-                    let _guard = guard;
-                    while let Some((ctx, input)) = rx.recv().await {
-                        let end = matches!(&input.notification, StreamNotification::End(_));
-                        let item = if let StreamNotification::Item(value) = &input.notification {
-                            tokio::time::sleep(item_delay(value, &path, delay)?).await;
-                            Some(value.clone())
-                        } else {
-                            None
-                        };
-                        crate::streams::forward(
-                            &ma,
-                            &id,
-                            ctx.clone(),
-                            input,
-                            vec![(PORT_VALUE, item)],
-                        )
-                        .await?;
-                        if end {
-                            return Ok(());
-                        }
-                    }
-                    Err(Error::ExecutionContract(
-                        "Delay input closed without an end".into(),
-                    ))
-                })?;
-                key.insert(&scope, tx.clone())?;
-                tx
-            }
-        };
-        let end = matches!(&input.notification, StreamNotification::End(_));
-        sender
-            .send((ctx, input))
-            .await
-            .map_err(|_| Error::ExecutionClosed)?;
-        if end {
-            key.take(&scope)?;
-        }
-        Ok(())
     }
 
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
         let config = self.configs()?;
         let delay_ms = config.get_integer_or(CONFIG_DELAY, DELAY_MS_DEFAULT);
-        let delay = item_delay(
-            &value,
-            &config.get_string_or_default(CONFIG_DELAY_PATH),
-            delay_ms,
-        )?;
         let capacity = config.get_integer_or(CONFIG_CAPACITY, CAPACITY_DEFAULT);
 
         // To avoid generating too many timers
@@ -233,7 +69,7 @@ impl AsModule for DelayModule {
             *num_waiting_data += 1;
         }
 
-        tokio::time::sleep(delay).await;
+        tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
 
         self.output(ctx.clone(), port, value.clone()).await?;
 
@@ -315,24 +151,6 @@ impl IntervalTimerModule {
 
 #[async_trait]
 impl AsModule for IntervalTimerModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    fn allows_stream_adapter(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: modular_agent_core::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "IntervalTimerModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let interval = spec
             .configs
@@ -373,25 +191,11 @@ impl AsModule for IntervalTimerModule {
 }
 
 // OnStart
-/// Outputs a unit signal once when the patch starts.
-///
-/// The signal is sent once every module of the patch can take input, so it
-/// reaches the modules it is connected to wherever they are in the patch. A
-/// module that is still starting up gets it when its startup is done.
-///
-/// Starting this module by itself in a running patch sends the signal again.
-///
-/// # Ports
-/// - Output `unit`: The unit signal
-///
-/// # Configuration
-/// - `delay`: Milliseconds to wait before sending the signal (default: 0).
-///   Stopping the patch during the wait cancels the signal.
 #[modular_agent(
     title = "On Start",
     category = CATEGORY,
     outputs = [PORT_UNIT],
-    integer_config(name = CONFIG_DELAY, default = 0, title = "delay (ms)"),
+    integer_config(name = CONFIG_DELAY, default = DELAY_MS_DEFAULT, title = "delay (ms)"),
     hint(color=2),
 )]
 struct OnStartModule {
@@ -406,15 +210,30 @@ impl AsModule for OnStartModule {
         })
     }
 
-    async fn patch_started(&mut self) -> Result<()> {
-        let delay_ms = self.configs()?.get_integer_or(CONFIG_DELAY, 0);
-        if delay_ms > 0 {
-            // Waited here and not in a spawned task, so that stopping the
-            // module drops the wait along with the signal.
+    async fn start(&mut self) -> Result<()> {
+        let config = self.configs()?;
+        let delay_ms = config.get_integer_or(CONFIG_DELAY, DELAY_MS_DEFAULT);
+
+        let ma = self.ma().clone();
+        let module_id = self.id().to_string();
+
+        self.runtime()?.spawn(async move {
             tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
-        }
-        self.output(ModuleContext::new(), PORT_UNIT, Value::unit())
-            .await
+
+            if let Err(e) = ma
+                .send_module_out(
+                    module_id,
+                    ModuleContext::new(),
+                    PORT_UNIT.to_string(),
+                    Value::unit(),
+                )
+                .await
+            {
+                log::error!("Failed to send delayed output: {}", e);
+            }
+        });
+
+        Ok(())
     }
 }
 
@@ -536,24 +355,6 @@ impl ScheduleTimerModule {
 
 #[async_trait]
 impl AsModule for ScheduleTimerModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    fn allows_stream_adapter(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: modular_agent_core::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "ScheduleTimerModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let schedule_str = spec
             .configs
@@ -685,24 +486,6 @@ impl ThrottleTimeModule {
 
 #[async_trait]
 impl AsModule for ThrottleTimeModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    fn allows_stream_adapter(&self) -> bool {
-        false
-    }
-
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: modular_agent_core::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "ThrottleTimeModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let interval = spec
             .configs

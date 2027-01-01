@@ -6,46 +6,24 @@ import { getContext, setContext, untrack } from "svelte";
 import type { useSvelteFlow } from "@xyflow/svelte";
 import { toast } from "svelte-sonner";
 import {
-  getInstanceSpec,
   getModuleSpec,
   getModuleStatuses,
   getPatchInfo,
-  getPatchInstances,
   getPatchSpec,
   setModuleConfigs,
-  setModuleFrame,
   startPatch as startPatchAPI,
   stopPatch as stopPatchAPI,
-  updateFrameSpec,
   updateModuleSpec,
   updatePatchSpec,
   type ModuleSpec,
   type ConnectionSpec,
-  type InstanceId,
-  type InstanceInfo,
 } from "tauri-plugin-modular-agent-api";
 
 import { goto } from "$app/navigation";
 
 import { coreSettingsStore } from "$lib/core-settings-store.svelte";
 import {
-  canvasPosition,
-  frameAt,
-  frameNodeId,
-  framesFirst,
-  isFrameNode,
-  frameRect,
-  placeNode,
-  rectContains,
-  withFrameRect,
-  FRAME_DEFAULT_HEIGHT,
-  FRAME_DEFAULT_WIDTH,
-  type Point,
-  type Rect,
-} from "$lib/frames";
-import {
   edgeToConnectionSpec,
-  defaultNodeSize,
   getModuleDefinitions,
   getEdgeColor,
   getCoreSettings,
@@ -60,33 +38,27 @@ import {
 import { sharedModuleStatuses, sharedPatchEvents } from "$lib/shared.svelte";
 import { tabStore } from "$lib/tab-store.svelte";
 import { titlebarState } from "$lib/titlebar-state.svelte";
-import type { CanvasNode, PatchFlow, PatchNode, PatchEdge } from "$lib/types";
+import type { PatchFlow, PatchNode, PatchEdge } from "$lib/types";
 
-import { computeAutoLayout } from "./auto-layout";
 import {
-  AutoLayoutCommand,
-  AddFrameCommand,
   AddModuleCommand,
   DeleteCommand,
   CutCommand,
   AddConnectionCommand,
   MoveNodesCommand,
-  ResizeFrameCommand,
   ResizeNodeCommand,
   PasteCommand,
   UpdateConfigCommand,
+  UpdateTitleCommand,
   UpdateExtensionCommand,
-  UpdateFrameCommand,
   BatchUpdateExtensionCommand,
   ToggleDisabledCommand,
   ToggleShowErrCommand,
   getOrCreateHistory,
-  type FrameChange,
   type NodePositionDelta,
 } from "./history.svelte";
 import { InspectorState, EXTENSION_KEYS } from "./inspector-state.svelte";
-import { composeFlow, findInstance, keepShown, restoreNodes, withoutSelection } from "./instances";
-import { edgeKey, reconcileFlow } from "./merge";
+import { reconcileFlow } from "./merge";
 
 async function withErrorToast<T>(fn: () => Promise<T>, message: string): Promise<T | undefined> {
   try {
@@ -146,8 +118,7 @@ export class EditorState {
 
   // Reactive state
   running = $state(false);
-  // The modules, and ahead of them the frames (see framesFirst)
-  nodes = $state.raw<CanvasNode[]>([]);
+  nodes = $state.raw<PatchNode[]>([]);
   edges = $state.raw<PatchEdge[]>([]);
   openNodeContextMenu = $state(false);
   nodeContextMenuX = $state(0);
@@ -155,8 +126,6 @@ export class EditorState {
   openPaneContextMenu = $state(false);
   paneContextMenuX = $state(0);
   paneContextMenuY = $state(0);
-  // The frame the pane's menu was opened on, if any
-  paneContextMenuFrame = $state<string | null>(null);
   openModuleList = $state(false);
   moduleListX = $state(0);
   moduleListY = $state(0);
@@ -203,26 +172,11 @@ export class EditorState {
   // Derived
   patch_id = $derived.by(() => this.props.patch_id());
   name = $derived.by(() => this.props.flow().name);
-  selectedCount = $derived(this.nodes.filter((n) => n.selected && !isFrameNode(n)).length);
+  selectedCount = $derived(this.nodes.filter((n) => n.selected).length);
   dirty = $derived.by(() => this.history.dirty);
 
-  // The instances of the patch's frames, as core lists them.
-  instances = $state.raw<InstanceInfo[]>([]);
-  // The instance each frame shows, by frame id. A frame that is not listed
-  // shows the primary one: the modules of the patch's spec, which are the
-  // only ones that can be edited.
-  shownInstances = $state.raw<Record<string, InstanceId>>({});
-  readonly = $derived(Object.keys(this.shownInstances).length > 0);
-
-  // The primary instance's nodes and edges while a frame shows another one
-  private primaryFlow: { nodes: CanvasNode[]; edges: PatchEdge[] } | null = null;
-  // Generation token: a switch started later wins over one still fetching.
-  private viewGen = 0;
-  private instancesRefreshing = false;
-  private instancesOutdated = false;
-
-  // Drag state for undo: where the dragged nodes were on the canvas
-  private dragStartPositions: Map<string, Point> | null = null;
+  // Drag state for undo
+  private dragStartPositions: Map<string, { x: number; y: number }> | null = null;
 
   // Paste cascade: clipboard text and the delta applied by the previous paste,
   // so pasting the same content again steps away instead of stacking.
@@ -233,8 +187,6 @@ export class EditorState {
   private lastStructureSeq = 0;
   // Last consumed run-state seq, so a replayed record doesn't undo a local toggle
   private lastRunningSeq = 0;
-  // Last consumed external-save seq
-  private lastSavedSeq = 0;
   private externalMergeTimer: ReturnType<typeof setTimeout> | null = null;
   // Generation token: only the most recently started merge/reload may apply
   // its fetched snapshot, so overlapping runs cannot finish out of order.
@@ -253,7 +205,6 @@ export class EditorState {
     this.lastStructureSeq =
       props.flow().baseStructureSeq ?? sharedPatchEvents.structureChanged[props.patch_id()] ?? 0;
     this.lastRunningSeq = sharedPatchEvents.runningChanged[props.patch_id()]?.seq ?? 0;
-    this.lastSavedSeq = sharedPatchEvents.saved[props.patch_id()] ?? 0;
 
     // Merge externally-originated structure changes into the canvas.
     // Tracks only this patch's key in the shared record.
@@ -273,14 +224,6 @@ export class EditorState {
       };
     });
 
-    // An instance is stale once the structure changed, so the instances are
-    // fetched again on either event.
-    $effect(() => {
-      void sharedPatchEvents.structureRevision[this.patch_id];
-      void sharedPatchEvents.instancesChanged[this.patch_id];
-      untrack(() => void this.refreshInstances());
-    });
-
     // Adopt run-state changes made outside this window (MCP, auto-start, tray).
     // Our own start/stop carries origin "desktop" and never reaches here.
     $effect(() => {
@@ -289,17 +232,6 @@ export class EditorState {
         if (!entry || entry.seq <= this.lastRunningSeq) return;
         this.lastRunningSeq = entry.seq;
         this.running = entry.running;
-      });
-    });
-
-    // A save made outside this window (MCP) wrote what the backend holds, and
-    // every local edit is in the backend as soon as it is made.
-    $effect(() => {
-      const seq = sharedPatchEvents.saved[this.patch_id] ?? 0;
-      untrack(() => {
-        if (seq <= this.lastSavedSeq) return;
-        this.lastSavedSeq = seq;
-        this.history.markSaved();
       });
     });
 
@@ -331,17 +263,13 @@ export class EditorState {
     // Sync nodes/edges from flow data. Keyed off the arrays' identities, not
     // the flow object's: a name-only flow update (e.g. a rename) keeps the
     // same arrays and must not roll the canvas back to load-time state.
-    let lastSyncedFlowNodes: CanvasNode[] | null = null;
+    let lastSyncedFlowNodes: PatchNode[] | null = null;
     let lastSyncedFlowEdges: PatchEdge[] | null = null;
     $effect.pre(() => {
       const flow = this.props.flow();
       if (flow.nodes === lastSyncedFlowNodes && flow.edges === lastSyncedFlowEdges) return;
       lastSyncedFlowNodes = flow.nodes;
       lastSyncedFlowEdges = flow.edges;
-      if (this.primaryFlow) {
-        this.primaryFlow = { nodes: [...flow.nodes], edges: [...flow.edges] };
-        return;
-      }
       this.nodes = [...flow.nodes];
       this.edges = [...flow.edges];
     });
@@ -400,7 +328,7 @@ export class EditorState {
     this.inspector.onUpdateConfig = (key: string, value: any) => {
       const nodeId = this.inspector.nodeId;
       if (!nodeId) return;
-      const node = this.moduleNode(nodeId);
+      const node = this.nodes.find((n) => n.id === nodeId);
       if (!node) return;
       const oldValue = node.data.configs?.[key];
       this.updateNodeConfig(nodeId, key, oldValue, value);
@@ -409,7 +337,7 @@ export class EditorState {
     this.inspector.onUpdateExtension = (key: string, value: any) => {
       const nodeId = this.inspector.nodeId;
       if (!nodeId) return;
-      const node = this.moduleNode(nodeId);
+      const node = this.nodes.find((n) => n.id === nodeId);
       if (!node) return;
       const oldValue = node.data[key] ?? null;
       if (oldValue === value) return;
@@ -421,9 +349,7 @@ export class EditorState {
       const nodes = this.nodes; // tracked: triggers on any node change
       untrack(() => {
         const selected = nodes.filter((n) => n.selected);
-        // A frame has nothing the inspector shows.
-        const only = selected.length === 1 ? selected[0] : null;
-        const node = only && !isFrameNode(only) ? only : null;
+        const node = selected.length === 1 ? selected[0] : null;
 
         // Early exit: no selection and nothing changed
         if (!node) {
@@ -443,7 +369,6 @@ export class EditorState {
         const data = node.data;
         this.inspector.selectedCount = selected.length;
         this.inspector.nodeId = node.id;
-        this.inspector.patchNodeId = data.node_id ?? null;
         this.inspector.defName = data.def_name;
         this.inspector.title = data.title ?? null;
         this.inspector.disabled = data.disabled ?? false;
@@ -509,118 +434,13 @@ export class EditorState {
     return this.props.svelteFlow;
   }
 
-  // --- Instances ---
-
-  /**
-   * Makes a frame show one of its instances, or the primary one for null.
-   * The other frames go on showing what they show. While any frame shows an
-   * instance the canvas is read-only: an edit changes the patch, which is
-   * what the primary instance runs.
-   */
-  async selectInstance(frame: string, id: InstanceId | null) {
-    const selection = { ...this.shownInstances };
-    if (id) selection[frame] = id;
-    else delete selection[frame];
-    const gen = ++this.viewGen;
-    await withErrorToast(() => this.showInstances(selection, gen), "Failed to show instance");
-  }
-
-  private async showInstances(selection: Record<string, InstanceId>, gen: number) {
-    const frames = Object.entries(selection);
-    if (frames.length === 0) {
-      this.showPrimary();
-      return;
-    }
-    const info = { id: this.patch_id, name: this.name, running: this.running };
-    // The patch as it is now: the modules around the copies follow it.
-    const spec = await getPatchSpec(this.patch_id);
-    const shown = await Promise.all(
-      frames.map(async ([frame, id]) => {
-        const flow = patchToFlow(info, await getInstanceSpec(this.patch_id, frame, id));
-        return { frame, nodes: flow.nodes, edges: flow.edges };
-      }),
-    );
-    if (gen !== this.viewGen || !this.isTabOpen() || !spec) return;
-
-    if (this.primaryFlow === null) {
-      this.primaryFlow = { nodes: this.nodes, edges: this.edges };
-      this.nodes = withoutSelection(this.nodes);
-      this.edges = withoutSelection(this.edges);
-    }
-    // A frame that goes back to the primary instance shows its modules as
-    // they were set aside.
-    const patch = patchToFlow(info, spec);
-    const aside = withoutSelection(this.primaryFlow.nodes);
-    const target = composeFlow(
-      { nodes: keepShown(aside, patch.nodes, (node) => node.id), edges: patch.edges },
-      shown,
-    );
-    // A node already on the canvas stays as it is, with what it displays: a
-    // module outside the frame is the same module in every instance, and
-    // nothing edits a copy.
-    this.nodes = keepShown(this.nodes, target.nodes, (node) => node.id);
-    this.edges = keepShown(this.edges, target.edges, edgeKey);
-    this.shownInstances = selection;
-  }
-
-  private showPrimary() {
-    const primary = this.primaryFlow;
-    if (!primary) return;
-    this.primaryFlow = null;
-    this.nodes = restoreNodes(primary.nodes, this.nodes);
-    this.edges = primary.edges;
-    this.shownInstances = {};
-    // Changes from outside this window were not merged in the meantime.
-    void this.applyExternalChanges();
-  }
-
-  /**
-   * Fetches the instances again. Requests arriving while one is under way
-   * are folded into a single further round.
-   */
-  private async refreshInstances() {
-    if (this.instancesRefreshing) {
-      this.instancesOutdated = true;
-      return;
-    }
-    this.instancesRefreshing = true;
-    try {
-      do {
-        this.instancesOutdated = false;
-        await withErrorLog(() => this.fetchInstances(), "Failed to fetch instances");
-      } while (this.instancesOutdated);
-    } finally {
-      this.instancesRefreshing = false;
-    }
-  }
-
-  private async fetchInstances() {
-    if (!this.isTabOpen()) return;
-    const instances = await getPatchInstances(this.patch_id);
-    this.instances = instances;
-
-    const selection = { ...this.shownInstances };
-    for (const [frame, id] of Object.entries(selection)) {
-      if (findInstance(instances, { frame, id })) continue;
-      // Released: stopping the patch releases every instance.
-      delete selection[frame];
-      toast.info(`Instance "${id.value}" was released`);
-    }
-    if (!this.readonly) return;
-    const released = Object.keys(selection).length < Object.keys(this.shownInstances).length;
-    // The modules around the copies follow the patch.
-    await this.showInstances(selection, released ? ++this.viewGen : this.viewGen);
-  }
-
   // --- Undo/Redo ---
 
   async undo() {
-    if (this.readonly) return;
     await this.history.undo(this);
   }
 
   async redo() {
-    if (this.readonly) return;
     await this.history.redo(this);
   }
 
@@ -687,7 +507,7 @@ export class EditorState {
   }
 
   async exportSelected() {
-    const selectedNodes = this.selectedModules();
+    const [selectedNodes] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0) return;
 
     await withErrorToast(async () => {
@@ -722,7 +542,6 @@ export class EditorState {
   // --- Node/Edge operations ---
 
   async addModule(moduleName: string, position?: { x: number; y: number }) {
-    if (this.readonly) return;
     const flowPos =
       position !== undefined
         ? this.svelteFlow.screenToFlowPosition(position)
@@ -732,6 +551,26 @@ export class EditorState {
           });
     const cmd = new AddModuleCommand(this.patch_id, moduleName, flowPos);
     await withErrorToast(() => this.history.executeAndPush(this, cmd), "Failed to add module");
+  }
+
+  async handleOnDelete({
+    nodes: deletedNodes,
+    edges: deletedEdges,
+  }: {
+    nodes?: PatchNode[];
+    edges?: PatchEdge[];
+  }) {
+    const dn = deletedNodes ?? [];
+    const de = deletedEdges ?? [];
+    if (dn.length === 0 && de.length === 0) return;
+
+    // SvelteFlow already removed items from arrays. Create command for backend sync + undo.
+    const cmd = new DeleteCommand(this.patch_id, dn, de);
+    // Execute backend deletion, then push to history
+    await withErrorToast(async () => {
+      await cmd.execute(this);
+      this.history.push(cmd);
+    }, "Failed to delete");
   }
 
   async handleOnConnect(connection: {
@@ -753,43 +592,31 @@ export class EditorState {
 
     const cmd = new AddConnectionCommand(this.patch_id, edge);
     // Backend call only (edge already in UI). Push without execute.
-    // addConnection resolves to nothing, so success needs a value of its own.
-    const added = await withErrorToast(
+    const result = await withErrorToast(
       () =>
-        import("tauri-plugin-modular-agent-api")
-          .then((m) => m.addConnection(this.patch_id, edgeToConnectionSpec(edge)))
-          .then(() => true),
+        import("tauri-plugin-modular-agent-api").then((m) =>
+          m.addConnection(this.patch_id, edgeToConnectionSpec(edge)),
+        ),
       "Failed to add connection",
     );
-    if (added) {
+    if (result !== undefined) {
       this.history.push(cmd);
-    } else {
-      this.edges = this.edges.filter((candidate) => candidate.id !== edge.id);
     }
   }
 
   // --- Selection helpers ---
 
-  selectedNodesAndEdges(): [CanvasNode[], PatchEdge[]] {
+  selectedNodesAndEdges(): [PatchNode[], PatchEdge[]] {
     const selectedNodes = this.nodes.filter((node) => node.selected);
     const selectedEdges = this.edges.filter((edge) => edge.selected);
     return [selectedNodes, selectedEdges];
-  }
-
-  private selectedModules(): PatchNode[] {
-    return this.nodes.filter((node): node is PatchNode => !!node.selected && !isFrameNode(node));
-  }
-
-  private moduleNode(id: string): PatchNode | undefined {
-    const node = this.nodes.find((n) => n.id === id);
-    return node && !isFrameNode(node) ? node : undefined;
   }
 
   private async collectSelectedData(): Promise<{
     modules: ModuleSpec[];
     connections: ConnectionSpec[];
   }> {
-    const selectedNodes = this.selectedModules();
+    const [selectedNodes] = this.selectedNodesAndEdges();
     const nodeIds = new Set(selectedNodes.map((n) => n.id));
 
     const edgesBetweenSelected = this.edges.filter(
@@ -825,10 +652,7 @@ export class EditorState {
   }
 
   async cutNodesAndEdges() {
-    if (this.readonly) return;
-    // What is cut is what is copied: a frame is not, so it stays.
-    const selectedNodes = this.selectedModules();
-    const selectedEdges = this.edges.filter((edge) => edge.selected);
+    const [selectedNodes, selectedEdges] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0 && selectedEdges.length === 0) {
       return;
     }
@@ -849,12 +673,12 @@ export class EditorState {
       (e) => selectedEdgeIds.has(e.id) || nodeIds.has(e.source) || nodeIds.has(e.target),
     );
 
-    const cmd = new CutCommand(this.patch_id, this.nodes, selectedNodes, allAffectedEdges);
+    const cmd = new CutCommand(this.patch_id, selectedNodes, allAffectedEdges);
     await withErrorToast(() => this.history.executeAndPush(this, cmd), "Failed to cut");
   }
 
   async deleteSelectedNodesAndEdges() {
-    if (this.readonly || this.history.executing) return;
+    if (this.history.executing) return;
     const [selectedNodes, selectedEdges] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0 && selectedEdges.length === 0) return;
 
@@ -865,12 +689,13 @@ export class EditorState {
       (e) => selectedEdgeIds.has(e.id) || nodeIds.has(e.source) || nodeIds.has(e.target),
     );
 
-    const cmd = new DeleteCommand(this.patch_id, this.nodes, selectedNodes, allAffectedEdges);
+    const cmd = new DeleteCommand(this.patch_id, selectedNodes, allAffectedEdges);
     await withErrorToast(() => this.history.executeAndPush(this, cmd), "Failed to delete");
   }
 
   async copyNodesAndEdges() {
-    if (this.selectedModules().length === 0 && !this.edges.some((edge) => edge.selected)) {
+    const [selectedNodes, selectedEdges] = this.selectedNodesAndEdges();
+    if (selectedNodes.length === 0 && selectedEdges.length === 0) {
       return;
     }
 
@@ -887,7 +712,6 @@ export class EditorState {
    *   the original position and falls back to the viewport center.
    */
   async pasteNodesAndEdges(canvasRect: DOMRect, screenPos?: { x: number; y: number }) {
-    if (this.readonly) return;
     const [copiedModules, copiedConnections, text] = await this.readCopied();
     if (copiedModules.length === 0) {
       return;
@@ -898,17 +722,11 @@ export class EditorState {
     this.lastPasteDelta = delta;
 
     // Offset before the backend call so the stored spec matches the canvas.
-    const positioned = copiedModules.map(({ frame: _copiedFrom, ...spec }) => {
-      const x = (spec.x ?? 0) + delta.x;
-      const y = (spec.y ?? 0) + delta.y;
-      // A node pasted onto a frame is in it, as one dropped there is. The
-      // frame it was copied from may not even be in this patch.
-      const frame = this.frameFor(spec.def_name, {
-        x: x + (spec.width ?? 0) / 2,
-        y: y + (spec.height ?? 0) / 2,
-      });
-      return { ...spec, x, y, ...(frame ? { frame } : {}) };
-    });
+    const positioned = copiedModules.map((spec) => ({
+      ...spec,
+      x: (spec.x ?? 0) + delta.x,
+      y: (spec.y ?? 0) + delta.y,
+    }));
 
     const cmd = new PasteCommand(this.patch_id, positioned, copiedConnections);
     await withErrorToast(() => this.history.executeAndPush(this, cmd), "Failed to paste");
@@ -971,7 +789,6 @@ export class EditorState {
   }
 
   selectAllNodesAndEdges() {
-    if (this.readonly) return;
     const { updateNode, updateEdge } = this.svelteFlow;
     this.nodes.forEach((node) => {
       updateNode(node.id, { selected: true });
@@ -984,7 +801,7 @@ export class EditorState {
   // --- Enable/Disable/ToggleErr ---
 
   async enable() {
-    const selectedNodes = this.selectedModules();
+    const [selectedNodes] = this.selectedNodesAndEdges();
     const targets = selectedNodes.filter((n) => n.data.disabled);
     if (targets.length === 0) return;
 
@@ -997,7 +814,7 @@ export class EditorState {
   }
 
   async disable() {
-    const selectedNodes = this.selectedModules();
+    const [selectedNodes] = this.selectedNodesAndEdges();
     const targets = selectedNodes.filter((n) => !n.data.disabled);
     if (targets.length === 0) return;
 
@@ -1010,7 +827,7 @@ export class EditorState {
   }
 
   async toggleErr() {
-    const selectedNodes = this.selectedModules();
+    const [selectedNodes] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0) return;
 
     const deltas = selectedNodes.map((n) => ({
@@ -1027,7 +844,7 @@ export class EditorState {
   // --- Batch color operations (context menu) ---
 
   async setSelectedNodesColor(color: number | null) {
-    const selectedNodes = this.selectedModules();
+    const [selectedNodes] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0) return;
     const deltas = selectedNodes
       .map((n) => ({
@@ -1042,7 +859,7 @@ export class EditorState {
   }
 
   async applyColorToPorts() {
-    const selectedNodes = this.selectedModules();
+    const [selectedNodes] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0) return;
     const moduleDefs = getModuleDefinitions();
     const deltas = selectedNodes
@@ -1072,7 +889,7 @@ export class EditorState {
   }
 
   async clearPortColors() {
-    const selectedNodes = this.selectedModules();
+    const [selectedNodes] = this.selectedNodesAndEdges();
     if (selectedNodes.length === 0) return;
     const deltas = selectedNodes
       .filter((n) => n.data.port_colors != null)
@@ -1087,223 +904,76 @@ export class EditorState {
 
   // --- Node drag/move handlers ---
 
-  handleNodeDragStart(nodes: CanvasNode[]) {
-    // free_size nodes and frames are not tied to the grid: suspend the
-    // canvas-wide snapGrid while every dragged node is one of them (xyflow has
-    // no per-node opt-out).
+  handleNodeDragStart(nodes: PatchNode[]) {
+    // free_size nodes are not tied to the grid: suspend the canvas-wide snapGrid
+    // while every dragged node is free_size (xyflow has no per-node opt-out).
     const defs = getModuleDefinitions();
     this.draggingFreeSize =
-      nodes.length > 0 &&
-      nodes.every((n) => isFrameNode(n) || defs[n.data.def_name]?.hints?.free_size === true);
-    this.dragStartPositions = new Map(nodes.map((n) => [n.id, canvasPosition(n, this.nodes)]));
+      nodes.length > 0 && nodes.every((n) => defs[n.data.def_name]?.hints?.free_size === true);
+    this.dragStartPositions = new Map(
+      nodes.map((n) => [n.id, { x: n.position.x, y: n.position.y }]),
+    );
   }
 
-  /**
-   * `draggedNodes` is every node the drag moved, not only the one under the
-   * pointer: dragging one node of a selection moves the others with it. The
-   * modules in a dragged frame are not among them; they move with the frame.
-   *
-   * A module dropped on a frame goes into it, and one dropped outside its
-   * frame leaves it: what counts is where the middle of the node is. A frame
-   * dropped on modules takes them in (see frameChanges).
-   */
-  async handleNodeDragStop(draggedNodes: CanvasNode[]) {
+  async handleNodeDragStop(targetNode: PatchNode | null) {
+    this.draggingFreeSize = false;
+    // targetNode === null means the drag came from the selection overlay
+    // (NodeSelection). XYDrag fires onselectiondragstop right after this call —
+    // leave dragStartPositions for handleSelectionDragStop to consume and clear.
+    if (!targetNode) return;
+    const startPositions = this.dragStartPositions;
+    this.dragStartPositions = null;
+
+    // Build deltas from stored start positions
+    const deltas: NodePositionDelta[] = [];
+    if (startPositions) {
+      const oldPos = startPositions.get(targetNode.id);
+      if (oldPos && (oldPos.x !== targetNode.position.x || oldPos.y !== targetNode.position.y)) {
+        deltas.push({
+          id: targetNode.id,
+          oldPosition: oldPos,
+          newPosition: { x: targetNode.position.x, y: targetNode.position.y },
+        });
+      }
+    }
+
+    // Persist to backend
+    await withErrorLog(
+      () => updateModuleSpec(targetNode.id, { x: targetNode.position.x, y: targetNode.position.y }),
+      "Failed to update node position",
+    );
+
+    if (deltas.length > 0) {
+      // Push only (SvelteFlow already moved the node). Don't re-execute.
+      this.history.push(new MoveNodesCommand(deltas));
+    }
+  }
+
+  async handleSelectionDragStop(draggedNodes: PatchNode[]) {
     this.draggingFreeSize = false;
     const startPositions = this.dragStartPositions;
     this.dragStartPositions = null;
     const deltas: NodePositionDelta[] = [];
 
-    // Frames first: a module is judged against where the frames are now.
-    for (const { id } of framesFirst(draggedNodes)) {
-      const node = this.nodes.find((n) => n.id === id);
-      if (!node) continue;
-      const position = canvasPosition(node, this.nodes);
-      const membership: Pick<NodePositionDelta, "oldFrame" | "newFrame"> = {};
-      if (!isFrameNode(node)) {
-        const oldFrame = node.data.frame ?? null;
-        const newFrame = this.frameFor(node.data.def_name, this.middleOf(node));
-        if (newFrame !== oldFrame) Object.assign(membership, { oldFrame, newFrame });
-      }
-
-      const oldPosition = startPositions?.get(id) ?? position;
-      if (
-        oldPosition.x !== position.x ||
-        oldPosition.y !== position.y ||
-        membership.newFrame !== undefined
-      ) {
-        deltas.push({ id, oldPosition, newPosition: position, ...membership });
+    for (const node of draggedNodes) {
+      const oldPos = startPositions?.get(node.id);
+      if (oldPos && (oldPos.x !== node.position.x || oldPos.y !== node.position.y)) {
+        deltas.push({
+          id: node.id,
+          oldPosition: oldPos,
+          newPosition: { x: node.position.x, y: node.position.y },
+        });
       }
       try {
-        await this.moveNodeTo(id, position, membership.newFrame);
-        if (isFrameNode(node)) {
-          for (const change of this.frameChanges(node.data.id)) {
-            const at = this.nodes.find((n) => n.id === change.id);
-            if (!at) continue;
-            const where = canvasPosition(at, this.nodes);
-            deltas.push({ ...change, oldPosition: where, newPosition: where });
-            await this.setNodeFrame(change.id, change.newFrame);
-          }
-        }
+        await updateModuleSpec(node.id, { x: node.position.x, y: node.position.y });
       } catch (e) {
-        console.error("Failed to update node position:", id, e);
+        console.error("Failed to update node position:", node.id, e);
       }
     }
 
     if (deltas.length > 0) {
-      // Push only (SvelteFlow already moved the nodes). Don't re-execute.
       this.history.push(new MoveNodesCommand(deltas));
     }
-  }
-
-  /**
-   * Puts a node at a canvas position and stores it. A module also goes into
-   * the frame given, or out of its frame for null; undefined leaves it in the
-   * one it is in. A frame takes the modules in it along.
-   */
-  async moveNodeTo(id: string, position: Point, frame?: string | null) {
-    const node = this.nodes.find((n) => n.id === id);
-    if (!node) return;
-
-    if (isFrameNode(node)) {
-      if (node.position.x !== position.x || node.position.y !== position.y) {
-        const moved = { ...node, position: { x: position.x, y: position.y } };
-        this.nodes = this.nodes.map((n) => (n === node ? moved : n));
-      }
-      await updateFrameSpec(this.patch_id, node.data.id, { x: position.x, y: position.y });
-      // A spec stores where its module is on the canvas, which has changed
-      // for the modules in the frame.
-      for (const member of this.nodes.filter((n) => n.parentId === id)) {
-        await updateModuleSpec(member.id, canvasPosition(member, this.nodes));
-      }
-      return;
-    }
-
-    const current = node.data.frame ?? null;
-    const target = frame === undefined ? current : frame;
-    const placed = placeNode(node, position, target, this.nodes);
-    if (
-      placed.parentId !== node.parentId ||
-      placed.position.x !== node.position.x ||
-      placed.position.y !== node.position.y
-    ) {
-      this.nodes = this.nodes.map((n) => (n === node ? placed : n));
-    }
-    await updateModuleSpec(id, { x: position.x, y: position.y });
-    if (target !== current) await setModuleFrame(this.patch_id, id, target);
-  }
-
-  /** Puts a module into a frame, or into none, where it is on the canvas. */
-  async setNodeFrame(id: string, frame: string | null) {
-    const node = this.nodes.find((n) => n.id === id);
-    if (node) await this.moveNodeTo(id, canvasPosition(node, this.nodes), frame);
-  }
-
-  // --- Frames ---
-
-  private middleOf(node: CanvasNode): Point {
-    const position = canvasPosition(node, this.nodes);
-    return {
-      x: position.x + (node.measured?.width ?? node.width ?? 0) / 2,
-      y: position.y + (node.measured?.height ?? node.height ?? 0) / 2,
-    };
-  }
-
-  /**
-   * The frame a module of a type is in when it is put at a canvas point:
-   * the one drawn there, and none for a shared type, which exists once in
-   * its patch.
-   */
-  frameFor(defName: string, point: Point): string | null {
-    if (getModuleDefinitions()[defName]?.shared) return null;
-    return frameAt(this.nodes, point);
-  }
-
-  /**
-   * The modules a frame's rectangle has taken in or let go, so that what is
-   * drawn in a frame is what is in it: a module in no frame whose middle is
-   * in the rectangle goes in, and one of the frame's whose middle is outside
-   * goes out, into the frame it is on if any. A module in another frame
-   * stays there.
-   */
-  frameChanges(frameId: string): FrameChange[] {
-    const frame = this.nodes.find((n) => n.id === frameNodeId(frameId));
-    if (!frame || !isFrameNode(frame)) return [];
-    const rect = frameRect(frame);
-    const changes: FrameChange[] = [];
-    for (const node of this.nodes) {
-      if (isFrameNode(node)) continue;
-      const current = node.data.frame ?? null;
-      const middle = this.middleOf(node);
-      const target = this.frameFor(node.data.def_name, middle);
-      if (current === null && target === frameId) {
-        changes.push({ id: node.id, oldFrame: null, newFrame: frameId });
-      } else if (current === frameId && !rectContains(rect, middle)) {
-        changes.push({ id: node.id, oldFrame: frameId, newFrame: target });
-      }
-    }
-    return changes;
-  }
-
-  async addFrame(screenPosition: Point) {
-    if (this.readonly) return;
-    const { x, y } = this.svelteFlow.screenToFlowPosition(screenPosition, { snapToGrid: false });
-    const cmd = new AddFrameCommand(this.patch_id, {
-      id: "",
-      x,
-      y,
-      width: FRAME_DEFAULT_WIDTH,
-      height: FRAME_DEFAULT_HEIGHT,
-    });
-    await withErrorToast(() => this.history.executeAndPush(this, cmd), "Failed to add frame");
-  }
-
-  /** Removes a frame. The modules in it stay, in no frame. */
-  async deleteFrame(frameId: string) {
-    if (this.readonly) return;
-    const frame = this.nodes.find((n) => n.id === frameNodeId(frameId));
-    if (!frame) return;
-    const cmd = new DeleteCommand(this.patch_id, this.nodes, [frame], []);
-    await withErrorToast(() => this.history.executeAndPush(this, cmd), "Failed to delete frame");
-  }
-
-  // The toast carries the id: the menu this is called from does not show it.
-  async copyFrameId(frameId: string) {
-    try {
-      await writeText(frameId);
-      toast.success(`Copied frame id: ${frameId}`);
-    } catch (e) {
-      toast.error("Failed to copy");
-      console.error("Failed to copy:", e);
-    }
-  }
-
-  /** Sets `key` or an extension (`title`) of a frame. */
-  async updateFrame(frameId: string, key: string, oldValue: unknown, newValue: unknown) {
-    if (this.readonly || oldValue === newValue) return;
-    const cmd = new UpdateFrameCommand(frameId, key, oldValue, newValue);
-    await withErrorToast(() => this.history.executeAndPush(this, cmd), "Failed to update frame");
-  }
-
-  async setFrameField(frameId: string, key: string, value: unknown) {
-    this.svelteFlow.updateNodeData(frameNodeId(frameId), { [key]: value ?? undefined });
-    await updateFrameSpec(this.patch_id, frameId, { [key]: value ?? null });
-  }
-
-  /** Puts a frame at a rectangle. The modules in it stay where they are. */
-  async setFrameRect(frameId: string, rect: Rect) {
-    this.nodes = withFrameRect(this.nodes, frameId, rect);
-    await updateFrameSpec(this.patch_id, frameId, rect);
-  }
-
-  async handleFrameResizeEnd(frameId: string, oldRect: Rect, newRect: Rect) {
-    if (this.readonly) return;
-    // SvelteFlow already resized the frame and kept its modules in place.
-    const changes = this.frameChanges(frameId);
-    await withErrorLog(async () => {
-      await updateFrameSpec(this.patch_id, frameId, newRect);
-      for (const change of changes) await this.setNodeFrame(change.id, change.newFrame);
-    }, "Failed to update frame size");
-    this.history.push(new ResizeFrameCommand(frameId, oldRect, newRect, changes));
   }
 
   async handleOnMoveEnd(viewport: { x: number; y: number; zoom: number }) {
@@ -1322,7 +992,6 @@ export class EditorState {
     newWidth: number,
     newHeight: number,
   ) {
-    if (this.readonly) return;
     const cmd = new ResizeNodeCommand(nodeId, oldWidth, oldHeight, newWidth, newHeight);
     // SvelteFlow already resized the node. Backend persist + push.
     await withErrorLog(
@@ -1332,13 +1001,10 @@ export class EditorState {
     this.history.push(cmd);
   }
 
-  // --- Config/Extension updates (for undo support) ---
+  // --- Config/Title updates (for undo support) ---
 
   async updateNodeConfig(nodeId: string, key: string, oldValue: unknown, newValue: unknown) {
-    // Also what keeps a control on a copy (a button, an input) from sending
-    // into an instance: test input goes to the primary one.
-    if (this.readonly) return;
-    const node = this.moduleNode(nodeId);
+    const node = this.nodes.find((n) => n.id === nodeId);
     if (!node) return;
 
     const oldConfigs = { ...node.data.configs };
@@ -1358,8 +1024,13 @@ export class EditorState {
     this.history.pushCoalescing(cmd);
   }
 
+  updateNodeTitle(nodeId: string, oldTitle: string | null, newTitle: string | null) {
+    this.svelteFlow.updateNodeData(nodeId, { title: newTitle });
+    const cmd = new UpdateTitleCommand(nodeId, oldTitle, newTitle);
+    this.history.push(cmd);
+  }
+
   async updateNodeExtension(nodeId: string, key: string, oldValue: any, newValue: any) {
-    if (this.readonly) return;
     this.svelteFlow.updateNodeData(nodeId, { [key]: newValue ?? undefined });
     if (key === "port_colors") this.refreshEdgeColorsForNode(nodeId, newValue);
     await withErrorLog(
@@ -1378,7 +1049,7 @@ export class EditorState {
     const portColors =
       portColorsOverride !== undefined
         ? portColorsOverride
-        : (this.moduleNode(nodeId)?.data.port_colors ?? null);
+        : (this.nodes.find((n) => n.id === nodeId)?.data.port_colors ?? null);
     let changed = false;
     const newEdges = this.edges.map((edge) => {
       if (edge.source !== nodeId) return edge;
@@ -1422,8 +1093,7 @@ export class EditorState {
    * the host's flow record — that would roll the canvas back to load-time state.
    */
   private async applyExternalChanges() {
-    // The canvas shows an instance: showPrimary() merges on the way back.
-    if (this.readonly || !this.isTabOpen()) return;
+    if (!this.isTabOpen()) return;
     const gen = ++this.mergeGen;
     const mutationSeq = this.history.mutationSeq;
     try {
@@ -1433,7 +1103,7 @@ export class EditorState {
       if (gen !== this.mergeGen) return;
       // Tab may have been closed during IPC (e.g. external patch removal)
       if (!this.isTabOpen()) return;
-      if (!info || !spec || this.readonly) return;
+      if (!info || !spec) return;
       // A local edit started or completed during IPC: the fetched snapshot
       // may predate it, so discard it and re-arm instead of applying.
       if (
@@ -1452,12 +1122,8 @@ export class EditorState {
         this.nodes = result.nodes;
         this.edges = result.edges;
         this.history.purgeInvalidated(result.removedModuleIds, result.removedConnKeys);
-        // Backend content diverged from the last save, unless an external
-        // save came after the change: this merge then only catches up with
-        // what that save wrote.
-        const saved = sharedPatchEvents.saved[this.patch_id] ?? 0;
-        const changed = sharedPatchEvents.structureChanged[this.patch_id] ?? 0;
-        if (saved <= changed) this.history.savedIndex = -1;
+        // Backend content diverged from the last save
+        this.history.savedIndex = -1;
       }
       this.running = target.running;
     } catch (e) {
@@ -1475,7 +1141,7 @@ export class EditorState {
       const spec = await getPatchSpec(this.patch_id);
       if (gen !== this.mergeGen) return;
       if (!this.isTabOpen()) return;
-      if (!info || !spec || this.readonly) return;
+      if (!info || !spec) return;
 
       const flow = patchToFlow(info, spec);
       this.nodes = [...flow.nodes];
@@ -1491,7 +1157,6 @@ export class EditorState {
   // --- Context menu ---
 
   showNodeContextMenu(x: number, y: number) {
-    if (this.readonly) return;
     this.openPaneContextMenu = false;
     this.openModuleList = false;
     this.nodeContextMenuX = x;
@@ -1504,15 +1169,10 @@ export class EditorState {
   }
 
   showPaneContextMenu(x: number, y: number) {
-    if (this.readonly) return;
     this.openNodeContextMenu = false;
     this.openModuleList = false;
     this.paneContextMenuX = x;
     this.paneContextMenuY = y;
-    this.paneContextMenuFrame = frameAt(
-      this.nodes,
-      this.svelteFlow.screenToFlowPosition({ x, y }, { snapToGrid: false }),
-    );
     this.openPaneContextMenu = true;
   }
 
@@ -1521,7 +1181,6 @@ export class EditorState {
   }
 
   showModuleList(x: number, y: number) {
-    if (this.readonly) return;
     this.hideNodeContextMenu();
     this.hidePaneContextMenu();
     this.moduleListOriginX = x;
@@ -1576,69 +1235,8 @@ export class EditorState {
 
   // --- Alignment ---
 
-  canAutoLayout(scope: "all" | "selection"): boolean {
-    return (
-      !this.readonly &&
-      !this.history.executing &&
-      this.nodes.some((n) => scope === "all" || n.selected)
-    );
-  }
-
-  async autoLayout(scope: "all" | "selection") {
-    if (!this.canAutoLayout(scope)) return;
-    const defs = getModuleDefinitions();
-    const modules = this.nodes.filter((n): n is PatchNode => !isFrameNode(n));
-    const frames = this.nodes.filter(isFrameNode);
-    const result = computeAutoLayout(
-      modules.map((n) => {
-        const fallback = defaultNodeSize(n.data.def_name, this.snapGridSize);
-        return {
-          id: n.id,
-          ...canvasPosition(n, this.nodes),
-          width: n.measured?.width ?? n.width ?? fallback.width,
-          height: n.measured?.height ?? n.height ?? fallback.height,
-          frame: n.data.frame ?? undefined,
-          selected: n.selected,
-          freeSize: defs[n.data.def_name]?.hints?.free_size === true,
-        };
-      }),
-      frames.map((n) => ({ id: n.data.id, ...frameRect(n), selected: n.selected })),
-      this.edges,
-      scope,
-      this.snapGridSize,
-    );
-    const deltas = modules
-      .map((n) => ({
-        id: n.id,
-        oldPosition: canvasPosition(n, this.nodes),
-        newPosition: result.positions.get(n.id)!,
-        // Remember membership for pruning when an external edit deletes a frame.
-        frame: n.data.frame ?? null,
-      }))
-      .filter((d) => d.oldPosition.x !== d.newPosition.x || d.oldPosition.y !== d.newPosition.y);
-    const frameDeltas = frames
-      .map((n) => ({
-        id: n.data.id,
-        oldRect: frameRect(n),
-        newRect: result.frames.get(n.data.id)!,
-      }))
-      .filter((d) =>
-        (Object.keys(d.oldRect) as (keyof Rect)[]).some((k) => d.oldRect[k] !== d.newRect[k]),
-      );
-    if (!deltas.length && !frameDeltas.length) return;
-    await withErrorToast(
-      () => this.history.executeAndPush(this, new AutoLayoutCommand(deltas, frameDeltas)),
-      "Failed to auto layout nodes",
-    );
-  }
-
-  /** The selected modules, each with its position on the canvas. */
-  private selectedModulesOnCanvas(): PatchNode[] {
-    return this.selectedModules().map((n) => ({ ...n, position: canvasPosition(n, this.nodes) }));
-  }
-
   async alignNodes(direction: "left" | "center" | "right" | "top" | "middle" | "bottom") {
-    const selectedNodes = this.selectedModulesOnCanvas();
+    const selectedNodes = this.nodes.filter((n) => n.selected);
     if (selectedNodes.length < 2) return;
 
     // Capture old positions
@@ -1724,7 +1322,7 @@ export class EditorState {
   }
 
   async distributeNodes(direction: "horizontal" | "vertical") {
-    const selectedNodes = this.selectedModulesOnCanvas();
+    const selectedNodes = this.nodes.filter((n) => n.selected);
     if (selectedNodes.length < 3) return;
 
     // Capture old positions

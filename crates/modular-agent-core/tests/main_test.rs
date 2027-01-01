@@ -12,17 +12,13 @@ mod suites {
     mod delivery_test;
     mod event_test;
     mod external_test;
-    mod frame_test;
-    mod instance_test;
     mod modular_agent_test;
     mod node_id_test;
     mod patch_name_test;
     mod patch_test;
     mod run_tool_calls_test;
-    mod saved_test;
     mod shutdown_test;
     mod start_failure_test;
-    mod trace_test;
     mod var_disabled_test;
     mod var_test;
     mod workspace_test;

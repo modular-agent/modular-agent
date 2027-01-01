@@ -136,7 +136,7 @@ src-tauri/src/                # Rust backend
 
 ### Frontend ↔ Backend
 
-The frontend calls Rust commands through Tauri's `invoke()` (wrapped in `src/lib/modular_agent.ts`), which reach the engine via `tauri-plugin-modular-agent`. On the way back, `observer.rs` subscribes to engine `ModularAgentEvent`s and relays them as Tauri events: `ma:module_config_updated`, `ma:module_error`, `ma:module_in`, `ma:module_out`, `ma:module_spec_updated` for per-module activity, and `ma:patch_list_changed`, `ma:patch_structure_changed`, `ma:patch_removed`, `ma:patch_renamed`, `ma:patch_running_changed` for patch lifecycle. Every payload carries an `origin` (`"desktop"`, `"mcp"`, …) so the frontend can tell its own echoes from external edits.
+The frontend calls Rust commands through Tauri's `invoke()` (wrapped in `src/lib/modular_agent.ts`), which reach the engine via `tauri-plugin-modular-agent`. On the way back, `observer.rs` subscribes to engine `ModularAgentEvent`s and relays them as Tauri events: `ma:module_config_updated`, `ma:module_error`, `ma:module_in`, `ma:module_spec_updated` for per-module activity, and `ma:patch_list_changed`, `ma:patch_structure_changed`, `ma:patch_removed`, `ma:patch_renamed`, `ma:patch_running_changed` for patch lifecycle. Every payload carries an `origin` (`"desktop"`, `"mcp"`, …) so the frontend can tell its own echoes from external edits.
 
 ### Editor Internals
 
@@ -174,7 +174,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
     --header "Authorization: Bearer <token>"
 ```
 
-The server binds `127.0.0.1` only, and edits made over MCP appear on the open canvas live. While it is enabled, the same port and token also serve `/v1`, the [Chat Completions endpoint](../../crates/modular-agent-llm/README.md#serving-a-patch-to-a-chat-ui-chat-completions-endpoint) of the patches that have a Chat Completions Listener. See the [core README](../../crates/modular-agent-core/README.md#external-agent-editing-mcp-server) for the tool list and semantics.
+The server binds `127.0.0.1` only, and edits made over MCP appear on the open canvas live. See the [core README](../../crates/modular-agent-core/README.md#external-agent-editing-mcp-server) for the tool list and semantics.
 
 ## Custom Node UIs
 

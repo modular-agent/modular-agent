@@ -50,14 +50,14 @@ impl InstanceListener {
     pub(crate) fn serve(self, app: AppHandle) {
         let task = tauri::async_runtime::spawn(async move {
             let result = platform::serve(self.0, || {
-                tracing::info!("show main window");
+                log::info!("show main window");
                 window::show_main(&app).unwrap_or_else(|e| {
-                    tracing::error!("Failed to show main window: {}", e);
+                    log::error!("Failed to show main window: {}", e);
                 });
             })
             .await;
             if let Err(e) = result {
-                tracing::error!("Instance listener stopped: {}", e);
+                log::error!("Instance listener stopped: {}", e);
             }
         });
         *SERVING.lock() = Some(task);

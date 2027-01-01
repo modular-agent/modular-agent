@@ -24,9 +24,8 @@ export type ModuleDefinition = {
   configs?: ModuleConfigSpecs | null;
   global_configs?: ModuleGlobalConfigs | null;
   hints?: Record<string, any>;
-  // A node of the type exists once in its patch and cannot be put into a
-  // frame.
-  shared?: boolean;
+  // Absent means "per_instance".
+  sharing?: "per_instance" | "shared" | "always_shared";
 };
 
 export type ModuleConfigSpecs = Record<string, ModuleConfigSpec>;
@@ -47,17 +46,8 @@ export type ModuleConfigSpec = {
 export type PatchSpec = {
   modules: ModuleSpec[];
   connections: ConnectionSpec[];
-  frames?: FrameSpec[];
   viewport: Viewport | null;
 };
-
-// A region of a patch. Where it is drawn (x, y, width, height, title) is in
-// the extensions; which modules are in it is each module's `frame`.
-export type FrameSpec = {
-  id: string;
-  parent?: string | null;
-  key?: string;
-} & Record<string, any>;
 
 export type ModuleConfigsMap = Record<string, ModuleConfigs>;
 
@@ -78,8 +68,8 @@ export type ModuleSpec = {
   configs?: ModuleConfigs | null;
   config_specs?: ModuleConfigSpecs | null;
   disabled?: boolean | null;
-  // Id of the frame the node is directly in.
-  frame?: string | null;
+  // Absent or null follows the definition's `sharing`.
+  shared?: boolean | null;
 } & ModuleSpecExtensions;
 
 export type EdgePolicy = "wait" | "drop_new" | "drop_old";
@@ -100,23 +90,6 @@ export type Viewport = {
   x: number;
   y: number;
   zoom: number;
-};
-
-// Identifies an instance within its patch. "persistent": named by a key
-// value. "scoped": made for one call and released after it.
-export type InstanceId = {
-  lifetime: "persistent" | "scoped";
-  value: string;
-};
-
-export type InstanceInfo = {
-  // Id of the frame the instance is of.
-  frame: string;
-  id: InstanceId;
-  // The patch's structure has changed since the instance was made.
-  stale: boolean;
-  // Node id -> id of the module that stands for the node in this instance.
-  modules: Record<string, string>;
 };
 
 // patch
@@ -173,59 +146,6 @@ export async function getPatchInfo(id: string): Promise<PatchInfo | null> {
 
 export async function getPatchInfos(): Promise<PatchInfo[]> {
   return await invoke<any>("plugin:modular-agent|get_patch_infos", {});
-}
-
-// instances
-
-/** The instances of a patch's frames, frame by frame, oldest first. */
-export async function getPatchInstances(patchId: string): Promise<InstanceInfo[]> {
-  return await invoke<InstanceInfo[]>("plugin:modular-agent|get_patch_instances", { patchId });
-}
-
-/**
- * What an instance of a frame runs, as a patch spec: its copies, under their
- * own module ids, and the modules the patch has outside the frame now.
- */
-export async function getInstanceSpec(
-  patchId: string,
-  frameId: string,
-  instance: InstanceId,
-): Promise<PatchSpec> {
-  return await invoke<PatchSpec>("plugin:modular-agent|get_instance_spec", {
-    patchId,
-    frameId,
-    instance,
-  });
-}
-
-// frames
-
-/** Adds a frame to a patch and returns its id; a frame without an id gets a new one. */
-export async function addFrame(patchId: string, frame: FrameSpec): Promise<string> {
-  return await invoke<string>("plugin:modular-agent|add_frame", { patchId, frame });
-}
-
-/** Updates a frame's `key` and extensions; a null value removes an extension. */
-export async function updateFrameSpec(
-  patchId: string,
-  frameId: string,
-  value: Partial<FrameSpec>,
-): Promise<void> {
-  await invoke<void>("plugin:modular-agent|update_frame_spec", { patchId, frameId, value });
-}
-
-/** Removes a frame. The modules in it stay in the patch, in no frame. */
-export async function removeFrame(patchId: string, frameId: string): Promise<void> {
-  await invoke<void>("plugin:modular-agent|remove_frame", { patchId, frameId });
-}
-
-/** Puts a module into a frame, or with null into none. */
-export async function setModuleFrame(
-  patchId: string,
-  moduleId: string,
-  frame: string | null,
-): Promise<void> {
-  await invoke<void>("plugin:modular-agent|set_module_frame", { patchId, moduleId, frame });
 }
 
 // module

@@ -5,9 +5,6 @@ use std::time::Duration;
 
 use modular_agent_core::Error;
 use modular_agent_core::Result;
-use modular_agent_core::trace::TARGET;
-
-use crate::provider::ModelIdentifier;
 
 /// Upper bound for a single backoff sleep so a huge `Retry-After` value cannot
 /// stall a turn indefinitely.
@@ -43,21 +40,15 @@ impl RetryPolicy {
     /// For streaming calls, wrap only stream establishment with this: once a
     /// chunk has been emitted downstream it cannot be rolled back, so
     /// mid-stream failures must propagate instead of being retried.
-    ///
-    /// `model_id` is where the request goes, which a retry is reported with.
-    pub(crate) async fn run<T, F, Fut>(&self, model_id: &ModelIdentifier, f: F) -> Result<T>
+    pub(crate) async fn run<T, F, Fut>(&self, f: F) -> Result<T>
     where
         F: Fn() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
         let timeout = self.timeout;
-        with_retry(
-            self.max_retries,
-            self.base_delay,
-            &model_id.config.id,
-            &model_id.model_name,
-            || with_timeout(timeout, f()),
-        )
+        with_retry(self.max_retries, self.base_delay, || {
+            with_timeout(timeout, f())
+        })
         .await
     }
 }
@@ -66,13 +57,7 @@ impl RetryPolicy {
 /// `max_retries` retries. A server-provided `Retry-After` takes precedence
 /// over the computed backoff; either delay is clipped at 60s. Returns the
 /// last error when retries are exhausted.
-pub(crate) async fn with_retry<T, F, Fut>(
-    max_retries: u32,
-    base: Duration,
-    provider: &str,
-    model: &str,
-    f: F,
-) -> Result<T>
+pub(crate) async fn with_retry<T, F, Fut>(max_retries: u32, base: Duration, f: F) -> Result<T>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = Result<T>>,
@@ -88,9 +73,8 @@ where
                     } => *d,
                     _ => base.saturating_mul(2u32.saturating_pow(attempt)),
                 };
-                attempt += 1;
-                tracing::warn!(target: TARGET, provider, model, attempt, error = %e, "retrying");
                 tokio::time::sleep(delay.min(MAX_DELAY)).await;
+                attempt += 1;
             }
             other => return other,
         }
@@ -143,7 +127,7 @@ mod tests {
     #[tokio::test]
     async fn test_with_retry_retries_then_succeeds() {
         let attempts = AtomicU32::new(0);
-        let result = with_retry(3, Duration::from_millis(1), "p", "m", || async {
+        let result = with_retry(3, Duration::from_millis(1), || async {
             if attempts.fetch_add(1, Ordering::SeqCst) < 2 {
                 Err(Error::Overloaded("busy".into()))
             } else {
@@ -160,7 +144,7 @@ mod tests {
         let attempts = AtomicU32::new(0);
         let start = std::time::Instant::now();
         // Base delay is huge; if retry_after were ignored the test would stall.
-        let result = with_retry(2, Duration::from_secs(30), "p", "m", || async {
+        let result = with_retry(2, Duration::from_secs(30), || async {
             if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                 Err(rate_limited(Some(Duration::from_millis(10))))
             } else {
@@ -176,7 +160,7 @@ mod tests {
     #[tokio::test]
     async fn test_with_retry_exhausts_and_returns_last_error() {
         let attempts = AtomicU32::new(0);
-        let result: Result<()> = with_retry(2, Duration::from_millis(1), "p", "m", || async {
+        let result: Result<()> = with_retry(2, Duration::from_millis(1), || async {
             attempts.fetch_add(1, Ordering::SeqCst);
             Err(Error::Timeout("deadline".into()))
         })
@@ -189,7 +173,7 @@ mod tests {
     #[tokio::test]
     async fn test_with_retry_non_retryable_returns_immediately() {
         let attempts = AtomicU32::new(0);
-        let result: Result<()> = with_retry(5, Duration::from_millis(1), "p", "m", || async {
+        let result: Result<()> = with_retry(5, Duration::from_millis(1), || async {
             attempts.fetch_add(1, Ordering::SeqCst);
             Err(Error::InvalidConfig("bad key".into()))
         })

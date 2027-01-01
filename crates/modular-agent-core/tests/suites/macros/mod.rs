@@ -6,4 +6,3 @@ mod hints;
 mod input_policy;
 mod sharing;
 mod string_literal_names;
-mod type_alias;

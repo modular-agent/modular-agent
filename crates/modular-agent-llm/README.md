@@ -6,53 +6,23 @@ LLM integration library providing chat, completion, embeddings, and responses mo
 
 - **ChatModule** - Multi-provider chat with streaming and tool support (OpenAI/Claude)
 - **ResponsesModule** - OpenAI Responses API with server-side conversation state
-- **CompletionModule** - Legacy text completion (explicit model required)
+- **CompletionModule** - Text completion (OpenAI)
 - **EmbeddingsModule** - Vector embeddings (OpenAI)
-- **Chat Completions Listener / Reply** - Serve a patch as an OpenAI-compatible model, for chat UIs and OpenAI clients
 - **Message Modules** - Message accumulation and formatting utilities
 - **Doc Modules** - Text processing (NFKC normalization, chunking)
-
-## Default models
-
-| Module | Default model |
-| --- | --- |
-| Chat | `openai/gpt-6-luna` |
-| Responses | `openai/gpt-6.1-terra` |
-| Embeddings | `openai/text-embedding-3-small` |
-| Completion | Empty; set a model explicitly |
-
-Saved patches keep their explicit model settings. These defaults apply to new nodes.
-
-The built-in capability table also includes `openai/gpt-6.2-astra` and
-`openai/gpt-6.2-sol`, with model limits, pricing, and thinking levels from `low`
-through `max`. They reject `none` reasoning; `thinking_level: "minimal"` is
-clamped to `low`. Use Responses for tool calling with these models.
-
-On the official OpenAI endpoint, Luna's Chat tool calls require
-`reasoning_effort: "none"`. When tools are present, Chat supplies this value if
-unspecified; a conflicting explicit effort produces a configuration error.
-Use `thinking_level: "minimal"` (maps to `none`) or Responses for tools with
-reasoning. This adjustment does not apply to local or other compatible endpoints,
-including an overridden `openai` base URL.
-
-Completion retains the legacy `/completions` API for compatible servers such as
-LM Studio. Configure a provider in `models.json` and select its model explicitly
-(e.g. `lmstudio/gemma-4-26b-a4b-it-qat`). The server must support `/completions`;
-Chat support alone is insufficient. An empty model is a configuration error.
-For current OpenAI models, use Chat or Responses instead.
 
 ## Installation
 
 ```toml
 [dependencies]
-modular-agent-llm = "0.36"
+modular-agent-llm = "0.35"
 ```
 
 ## Model Prefix
 
 Use `provider/model-name` format to select the provider:
 
-- `openai/gpt-6.1-terra` - OpenAI
+- `openai/gpt-5-mini` - OpenAI
 - `claude/claude-sonnet-4-5-20250514` - Claude (Anthropic)
 - `lmstudio/qwen3-30b-a3b` - a provider defined in `models.json`
 
@@ -166,7 +136,6 @@ and an entry for a built-in model overrides it field by field.
 - `openai` (default) - OpenAI API support
 - `claude` (default) - Claude (Anthropic) API support
 - `image` (default) - Image support in messages
-- `chat-completions-server` (default) - Chat Completions Listener / Reply and the `/v1` endpoint
 
 ## Structured Output
 
@@ -192,7 +161,7 @@ unconstrained without an error.
 
 The ResponsesModule uses OpenAI's new Responses API, which provides:
 
-- Server-side conversation state via `previous_response_id`. The module saves the id of its last response, so the conversation goes on after the patch is stopped and started and, in a workspace, after the application restarts; the `reset` port and a change of provider start a new one
+- Server-side conversation state via `previous_response_id`
 - Semantic streaming events
 - Better performance with reasoning models (GPT-5, etc.)
 
@@ -200,9 +169,9 @@ The ResponsesModule uses OpenAI's new Responses API, which provides:
 
 | Config | Default | Description |
 | ------ | ------- | ----------- |
-| model | openai/gpt-6.1-terra | Model name |
+| model | openai/gpt-5-mini | Model name |
 | stream | false | Enable streaming |
-| use_conversation_state | false | Use server-side conversation state |
+| use_conversation_state | true | Use server-side conversation state |
 | tools | - | Tool patterns (regex, newline-separated) |
 | options | - | Additional request options (JSON) |
 
@@ -210,50 +179,6 @@ The ResponsesModule uses OpenAI's new Responses API, which provides:
 
 - **Input**: `message` (Message/array), `reset` (reset conversation state)
 - **Output**: `message` (assistant response), `response` (raw API response)
-
-## Serving a patch to a chat UI (Chat Completions endpoint)
-
-A patch can be the engine behind a chat UI: anything that takes an OpenAI-compatible
-endpoint can talk to it. `Chat Completions Listener` publishes the patch as a model, and
-`Chat Completions Reply` returns the response.
-
-```text
-Chat Completions Listener.messages → Chat.message
-Chat.message → Chat Completions Reply.message
-Chat.err     → Chat Completions Reply.message
-```
-
-Set the Listener's `model` to the name the UI should show, turn `stream` on in `Chat`,
-and add whatever the patch needs in between (a system message, tools, retrieval). The
-`err` connection turns a failed request into an error response; without it the request
-waits until the client gives up.
-
-The endpoint is served by the application's HTTP server: `ma serve --listen <addr:port>`,
-or the desktop app with Settings → MCP Server enabled. Point the client at
-`http://<host>:<port>/v1` and use the server's bearer token as the API key (`MA_TOKEN`
-for `ma`, the token shown in the settings for the desktop app).
-
-```bash
-curl http://127.0.0.1:8080/v1/chat/completions \
-    -H "Authorization: Bearer $MA_TOKEN" -H "Content-Type: application/json" \
-    -d '{"model": "my-patch", "stream": true, "messages": [{"role": "user", "content": "Hello"}]}'
-```
-
-- `GET /v1/models` lists the models of the running Listeners; `POST /v1/chat/completions`
-  answers as one completion or, with `stream: true`, as server-sent events.
-- The client keeps the conversation and sends all of it with every request, so the patch
-  needs no `Messages` module.
-- Of a request, `model`, `messages`, `stream` and `stream_options.include_usage` are
-  read. Sampling parameters and tools are set on the modules of the patch. Images are
-  accepted as `data:` URLs.
-- The response is the text of the assistant messages; thinking is not sent. A message
-  that calls tools keeps the response open, and the message after the tool results ends it.
-- A client that disconnects cancels its request in the patch.
-- Requests for one model are answered one after another: a module takes one value at a
-  time, so a request waits while `Chat` answers the one before it.
-- The key is the one that guards `/mcp`: a client that holds it can also edit patches.
-  Give it only to a chat UI you trust with that.
-- Connections from `messages` must not lead into a frame that reads a key.
 
 ## License
 

@@ -6,16 +6,6 @@ use modular_agent_core::{
 
 use crate::provider::{CacheRetention, ModelIdentifier, ProviderKind};
 use crate::retry::RetryPolicy;
-#[cfg_attr(
-    not(any(feature = "openai", feature = "claude")),
-    allow(unused_imports)
-)]
-use crate::trace::{record_response, request_span};
-#[cfg_attr(
-    not(any(feature = "openai", feature = "claude")),
-    allow(unused_imports)
-)]
-use tracing::Instrument;
 
 #[cfg(feature = "openai")]
 use crate::openai_client;
@@ -45,24 +35,18 @@ const CONFIG_TIMEOUT_SECS: &str = "timeout_secs";
 const CONFIG_TOOLS: &str = "tools";
 const CONFIG_TOP_P: &str = "top_p";
 
-const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-6-luna";
+const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-5-nano";
 
 /// Chat Module that routes to different LLM providers based on model prefix.
 ///
 /// # Model Format
-/// - `openai/gpt-6-luna` - Uses OpenAI API
+/// - `openai/gpt-5-mini` - Uses OpenAI API
 /// - `claude/claude-sonnet-4-5-20250514` - Uses Claude API
 /// - `lmstudio/qwen3-30b-a3b` - Uses a provider defined in `models.json`
 /// - `openai/qwen/qwen3-vl-8b` - Slashes after the prefix are preserved in model name
 ///
 /// Endpoints, API keys and per-model limits come from `models.json`
 /// (`~/.modular_agent/models.json`, then the workspace's).
-///
-/// On the official OpenAI endpoint, Luna tool calls require
-/// `reasoning_effort: "none"`. This is supplied when unspecified; an explicit
-/// incompatible effort is an error. Set `thinking_level` to `minimal`, or use
-/// Responses for tools with reasoning. Compatible endpoints keep their own
-/// reasoning settings without this adjustment.
 ///
 /// # Ports
 /// - Input `message`: User/tool message (or message array) to send to the model
@@ -84,7 +68,7 @@ const DEFAULT_CONFIG_MODEL: &str = "openai/gpt-6-luna";
 ///   requests several
 ///
 /// # Configuration
-/// - `model`: Provider-prefixed model name (default: "openai/gpt-6-luna")
+/// - `model`: Provider-prefixed model name (default: "openai/gpt-5-nano")
 /// - `stream`: Enable streaming mode
 /// - `emit_partial_messages`: Re-send accumulated partial messages on the
 ///   `message` port while streaming. When false, only the final message is
@@ -258,11 +242,6 @@ impl AsModule for ChatModule {
             caps.image_input == Some(false),
         );
 
-        #[cfg_attr(
-            not(any(feature = "openai", feature = "claude")),
-            allow(unused_variables)
-        )]
-        let span = request_span(&model_id, use_stream);
         // Route to appropriate provider
         match model_id.provider {
             #[cfg(feature = "claude")]
@@ -282,7 +261,6 @@ impl AsModule for ChatModule {
                     retry,
                     cache_retention,
                 )
-                .instrument(span)
                 .await
             }
             #[cfg(feature = "openai")]
@@ -302,7 +280,6 @@ impl AsModule for ChatModule {
                     retry,
                     cache_retention,
                 )
-                .instrument(span)
                 .await
             }
             #[allow(unreachable_patterns)]
@@ -340,7 +317,7 @@ impl ChatModule {
         let prompt_cache_key = (cache_retention != CacheRetention::None)
             .then(|| openai_client::prompt_cache_key(self.patch_id(), self.id()));
 
-        let client = openai_client::get_client(self.ma(), &model_id.config).await?;
+        let client = openai_client::get_client(&model_id.config)?;
         let model_name = model_id.model_name.as_str();
 
         let tools_json: Vec<serde_json::Value> = if config_tools.is_empty() {
@@ -385,7 +362,6 @@ impl ChatModule {
             request["top_p"] = top_p.into();
         }
         apply_openai_thinking(&mut request, &thinking);
-        apply_luna_tool_effort(&mut request, model_id.config.base_url())?;
         // Set after merge_options so user options cannot strip the key.
         if let Some(key) = prompt_cache_key {
             request["prompt_cache_key"] = key.into();
@@ -399,7 +375,7 @@ impl ChatModule {
             // after this point must propagate instead of being retried.
             let stream = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(model_id, || client.post_stream(&url, &request)),
+                retry.run(|| client.post_stream(&url, &request)),
             )
             .await?;
 
@@ -419,7 +395,7 @@ impl ChatModule {
             let url = client.chat_completions_url();
             let res: openai_client::ChatCompletionResponse = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(model_id, || client.post_json(&url, &request)),
+                retry.run(|| client.post_json(&url, &request)),
             )
             .await?;
 
@@ -432,7 +408,6 @@ impl ChatModule {
                     .as_deref()
                     .map(openai_client::normalize_finish_reason);
                 message.usage = usage;
-                record_response(&message);
 
                 self.output(
                     ctx.clone(),
@@ -687,7 +662,6 @@ impl ChatModule {
             .as_deref()
             .map(openai_client::normalize_finish_reason);
         message.usage = usage;
-        record_response(message);
         self.output(
             ctx.clone(),
             PORT_MESSAGE.to_string(),
@@ -726,7 +700,7 @@ impl ChatModule {
     ) -> Result<()> {
         use modular_agent_core::tool::list_tool_infos_patterns;
 
-        let client = claude_client::get_client(self.ma(), &model_id.config).await?;
+        let client = claude_client::get_client(&model_id.config)?;
         let model_name = model_id.model_name.as_str();
 
         // Convert messages (separate system)
@@ -821,7 +795,7 @@ impl ChatModule {
             // after this point must propagate instead of being retried.
             let stream = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(model_id, || client.create_message_stream(&request)),
+                retry.run(|| client.create_message_stream(&request)),
             )
             .await?;
 
@@ -839,13 +813,12 @@ impl ChatModule {
         } else {
             let response = request_or_cancelled(
                 ctx.cancel_token(),
-                retry.run(model_id, || client.create_message(&request)),
+                retry.run(|| client.create_message(&request)),
             )
             .await?;
 
             let mut message = claude_client::message_from_claude_response(&response);
             message.id = Some(id.clone());
-            record_response(&message);
 
             self.output(
                 ctx.clone(),
@@ -1099,7 +1072,6 @@ impl ChatModule {
                     message.streaming = false;
                     message.stop_reason = stop_reason.clone();
                     message.usage = usage;
-                    record_response(message);
                     message.content = crate::content::content_from_blocks(&blocks);
                     if !tool_calls.is_empty() {
                         message.tool_calls = Some(tool_calls.clone().into());
@@ -1219,31 +1191,6 @@ fn apply_claude_thinking(
     }
 }
 
-// Apply this after options and thinking config: the final model/tools/effort
-// are what the server sees. API dialect alone does not identify OpenAI's service.
-#[cfg(feature = "openai")]
-fn apply_luna_tool_effort(request: &mut serde_json::Value, base_url: &str) -> Result<()> {
-    if base_url.trim_end_matches('/') != crate::provider::DEFAULT_OPENAI_API_BASE
-        || request.get("model").and_then(|v| v.as_str()) != Some("gpt-6-luna")
-        || !request
-            .get("tools")
-            .and_then(|v| v.as_array())
-            .is_some_and(|v| !v.is_empty())
-    {
-        return Ok(());
-    }
-    match request.get("reasoning_effort") {
-        None | Some(serde_json::Value::Null) => {
-            request["reasoning_effort"] = "none".into();
-            Ok(())
-        }
-        Some(effort) if effort.as_str() == Some("none") => Ok(()),
-        _ => Err(Error::InvalidConfig(
-            "GPT-6 Luna tools in OpenAI Chat Completions require reasoning_effort=none. Set thinking_level=minimal, set options.reasoning_effort to none, or use Responses for tools with reasoning.".into(),
-        )),
-    }
-}
-
 /// Send the clamped thinking level as the Chat Completions `reasoning_effort`
 /// parameter. Registry entries without a provider-side value cannot be
 /// expressed on OpenAI and are skipped.
@@ -1334,55 +1281,9 @@ pub(crate) fn stream_error_final(mut message: Message, error: &Error) -> Option<
 #[cfg(any(feature = "openai", feature = "claude"))]
 mod tests {
     use super::*;
+
     use modular_agent_core::ConnectionSpec;
-    use modular_agent_core::test_utils::{
-        ProbeReceiver, TestProbeModule, TraceCapture, TraceEntry, probe_receiver,
-    };
-
-    #[cfg(feature = "openai")]
-    #[test]
-    fn luna_tools_only_adjust_official_openai_requests() {
-        use serde_json::json;
-        let base = crate::provider::DEFAULT_OPENAI_API_BASE;
-        let request = json!({"model": "gpt-6-luna", "tools": [{"type": "function"}]});
-        for effort in [None, Some(serde_json::Value::Null), Some(json!("none"))] {
-            let mut req = request.clone();
-            if let Some(effort) = effort {
-                req["reasoning_effort"] = effort;
-            }
-            apply_luna_tool_effort(&mut req, base).unwrap();
-            assert_eq!(req["reasoning_effort"], "none");
-        }
-        let mut conflict = request.clone();
-        conflict["reasoning_effort"] = json!("high");
-        assert!(apply_luna_tool_effort(&mut conflict, base).is_err());
-
-        // Both custom provider IDs and a replaced built-in base URL resolve
-        // to the configured endpoint; neither inherits the official rule.
-        for provider in ["lmstudio", "openai"] {
-            let mut config =
-                json!({"providers": {provider: {"baseUrl": "http://localhost:1234/v1"}}});
-            if provider != "openai" {
-                config["providers"][provider]["api"] = json!("openai-completions");
-            }
-            let config = crate::models_config::test_support::config_from_json(&config.to_string());
-            let endpoint = config.provider(provider).unwrap().base_url();
-            for original in [&request, &conflict] {
-                let mut req = original.clone();
-                apply_luna_tool_effort(&mut req, endpoint).unwrap();
-                assert_eq!(&req, original);
-            }
-        }
-        for mut req in [
-            json!({"model": "gpt-6-luna"}),
-            json!({"model": "gpt-6-luna", "tools": []}),
-            json!({"model": "other", "tools": [{}]}),
-        ] {
-            let original = req.clone();
-            apply_luna_tool_effort(&mut req, base).unwrap();
-            assert_eq!(req, original);
-        }
-    }
+    use modular_agent_core::test_utils::{ProbeReceiver, TestProbeModule, probe_receiver};
 
     /// Build a running patch with a ChatModule whose `source_port` feeds a
     /// probe, so stream-loop emits can be observed end to end.
@@ -1423,133 +1324,6 @@ mod tests {
         setup_chat_probe_on(PORT_MESSAGE).await
     }
 
-    /// The token counts recorded on a request's span, in the order of the
-    /// fields of `Usage`.
-    fn recorded_tokens(span: &TraceEntry) -> [Option<&str>; 4] {
-        [
-            "input_tokens",
-            "output_tokens",
-            "cache_read_tokens",
-            "cache_write_tokens",
-        ]
-        .map(|name| span.field(name))
-    }
-
-    /// Has a Chat module with `configs` process one user message.
-    #[cfg(feature = "openai")]
-    async fn chat_once(configs: Vec<(&str, Value)>) -> Result<()> {
-        let ma = ModularAgent::init().unwrap();
-        ma.ready().await.unwrap();
-        let patch_id = ma.new_patch().unwrap();
-        let mut spec = ma
-            .get_module_definition(ChatModule::DEF_NAME)
-            .unwrap()
-            .to_spec();
-        for (key, value) in configs {
-            spec.configs.as_mut().unwrap().set(key.into(), value);
-        }
-        let chat_id = ma.add_module(patch_id.clone(), spec).await.unwrap();
-        ma.start_patch(&patch_id).await.unwrap();
-
-        let module = ma.get_module(&chat_id).unwrap();
-        let processed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            module
-                .lock()
-                .await
-                .process(
-                    ModuleContext::new(),
-                    PORT_MESSAGE.into(),
-                    Message::user("hi".to_string()).into(),
-                )
-                .await
-        })
-        .await
-        .unwrap();
-        ma.quit();
-        processed
-    }
-
-    #[cfg(feature = "openai")]
-    #[tokio::test]
-    async fn a_request_is_traced_with_how_its_response_ended() {
-        let (capture, _guard) = TraceCapture::install();
-        let (url, _requests) = crate::test_support::spawn_mock_openai(vec![Ok("hello")]).await;
-        let model = crate::test_support::mock_openai_model(&url);
-
-        chat_once(vec![(CONFIG_MODEL, Value::string(model.clone()))])
-            .await
-            .unwrap();
-
-        let spans = capture.entries("llm.request");
-        assert_eq!(spans.len(), 1);
-        let (provider, model_name) = model.split_once('/').unwrap();
-        assert_eq!(spans[0].field("provider"), Some(provider));
-        assert_eq!(spans[0].field("model"), Some(model_name));
-        assert_eq!(spans[0].field("stream"), Some("false"));
-        assert_eq!(spans[0].field("stop_reason"), Some("stop"));
-        assert_eq!(
-            recorded_tokens(&spans[0]),
-            [Some("8"), Some("3"), Some("4"), Some("0")]
-        );
-        assert!(capture.entries("retrying").is_empty());
-    }
-
-    #[cfg(feature = "openai")]
-    #[tokio::test]
-    async fn a_retry_is_traced_inside_its_request() {
-        let (capture, _guard) = TraceCapture::install();
-        let (url, _requests) =
-            crate::test_support::spawn_mock_openai(vec![Err(()), Ok("hello")]).await;
-        let model = crate::test_support::mock_openai_model(&url);
-
-        chat_once(vec![
-            (CONFIG_MODEL, Value::string(model.clone())),
-            (CONFIG_MAX_RETRIES, Value::integer(1)),
-            (CONFIG_RETRY_BASE_DELAY_MS, Value::integer(1)),
-        ])
-        .await
-        .unwrap();
-
-        let retries = capture.entries("retrying");
-        assert_eq!(retries.len(), 1);
-        assert_eq!(retries[0].field("attempt"), Some("1"));
-        assert!(
-            retries[0].field("error").unwrap().contains("500"),
-            "{retries:?}"
-        );
-        // From the span the retry happened in.
-        assert_eq!(retries[0].field("stream"), Some("false"));
-
-        // Both attempts are one request, which ends with the second's response.
-        let spans = capture.entries("llm.request");
-        assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].field("stop_reason"), Some("stop"));
-    }
-
-    #[cfg(feature = "openai")]
-    #[tokio::test]
-    async fn a_retry_names_its_model_without_its_request_span() {
-        let (capture, _guard) = TraceCapture::install_with_max_level(tracing::Level::WARN);
-        let (url, _requests) =
-            crate::test_support::spawn_mock_openai(vec![Err(()), Ok("hello")]).await;
-        let model = crate::test_support::mock_openai_model(&url);
-
-        chat_once(vec![
-            (CONFIG_MODEL, Value::string(model.clone())),
-            (CONFIG_MAX_RETRIES, Value::integer(1)),
-            (CONFIG_RETRY_BASE_DELAY_MS, Value::integer(1)),
-        ])
-        .await
-        .unwrap();
-
-        assert!(capture.entries("llm.request").is_empty());
-        let retries = capture.entries("retrying");
-        assert_eq!(retries.len(), 1);
-        let (provider, model_name) = model.split_once('/').unwrap();
-        assert_eq!(retries[0].field("provider"), Some(provider));
-        assert_eq!(retries[0].field("model"), Some(model_name));
-    }
-
     fn streaming_seed_message(id: &str) -> Message {
         let mut message = Message::assistant(String::new());
         message.id = Some(id.to_string());
@@ -1574,7 +1348,6 @@ mod tests {
     #[cfg(feature = "openai")]
     #[tokio::test]
     async fn openai_stream_finish_reason_lands_on_final_message() {
-        let (capture, _guard) = TraceCapture::install();
         let (ma, chat_id, probe_rx) = setup_chat_with_probe().await;
 
         let chunks: Vec<Result<Option<String>>> = vec![
@@ -1599,13 +1372,11 @@ mod tests {
             let module = ma.get_module(&chat_id).unwrap();
             let mut guard = module.lock().await;
             let chat = guard.as_module_mut::<ChatModule>().unwrap();
-            let model_id = ModelIdentifier::parse(DEFAULT_CONFIG_MODEL).unwrap();
             chat.run_openai_stream(
                 &ModuleContext::new(),
                 futures::stream::iter(chunks),
                 &mut message,
             )
-            .instrument(request_span(&model_id, true))
             .await
             .unwrap();
         }
@@ -1622,14 +1393,6 @@ mod tests {
                 cache_read_tokens: 4,
                 cache_write_tokens: 0,
             })
-        );
-
-        let span = &capture.entries("llm.request")[0];
-        assert_eq!(span.field("stream"), Some("true"));
-        assert_eq!(span.field("stop_reason"), Some("length"));
-        assert_eq!(
-            recorded_tokens(span),
-            [Some("6"), Some("5"), Some("4"), Some("0")]
         );
 
         ma.quit();
@@ -1764,7 +1527,6 @@ mod tests {
     #[cfg(feature = "claude")]
     #[tokio::test]
     async fn claude_stream_stop_reason_lands_on_final_message() {
-        let (capture, _guard) = TraceCapture::install();
         let (ma, chat_id, probe_rx) = setup_chat_with_probe().await;
 
         let events: Vec<Result<claude_client::ClaudeStreamEvent>> = [
@@ -1786,13 +1548,11 @@ mod tests {
             let module = ma.get_module(&chat_id).unwrap();
             let mut guard = module.lock().await;
             let chat = guard.as_module_mut::<ChatModule>().unwrap();
-            let model_id = ModelIdentifier::parse("claude/claude-sonnet-4-5").unwrap();
             chat.run_claude_stream(
                 &ModuleContext::new(),
                 futures::stream::iter(events),
                 &mut message,
             )
-            .instrument(request_span(&model_id, true))
             .await
             .unwrap();
         }
@@ -1809,13 +1569,6 @@ mod tests {
                 cache_read_tokens: 7,
                 cache_write_tokens: 3,
             })
-        );
-
-        let span = &capture.entries("llm.request")[0];
-        assert_eq!(span.field("stop_reason"), Some("length"));
-        assert_eq!(
-            recorded_tokens(span),
-            [Some("25"), Some("12"), Some("7"), Some("3")]
         );
 
         ma.quit();

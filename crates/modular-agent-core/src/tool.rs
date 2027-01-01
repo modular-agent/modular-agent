@@ -16,7 +16,7 @@
 #![cfg(feature = "llm")]
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     future::Future,
     sync::{Arc, OnceLock},
     time::Duration,
@@ -28,9 +28,9 @@ use parking_lot::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AsModule, Error, FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal, InstanceId, InstanceLifetime, Message,
-    MessageContent, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
-    ModuleStatus, SharedModule, ToolCall, Value, async_trait, modular_agent,
+    AsModule, Error, Message, MessageContent, ModularAgent, Module, ModuleContext, ModuleData,
+    ModuleOutput, ModuleSpec, ModuleStatus, SharedModule, ToolCall, Value, async_trait,
+    modular_agent,
 };
 #[cfg(feature = "image")]
 use crate::{ContentBlock, value::IMAGE_BASE64_PREFIX};
@@ -38,9 +38,6 @@ use futures_util::{StreamExt, stream};
 use im::{Vector, vector};
 use regex::RegexSet;
 use tokio::sync::oneshot;
-use tracing::Instrument;
-
-use crate::trace::{TARGET, ValuePreview, instance_label};
 
 const CATEGORY: &str = "Core/Tool";
 
@@ -58,16 +55,11 @@ const CONFIG_TOOL_NAME: &str = "name";
 const CONFIG_TOOL_DESCRIPTION: &str = "description";
 const CONFIG_TOOL_PARAMETERS: &str = "parameters";
 const CONFIG_TIMEOUT_SECS: &str = "timeout_secs";
-const CONFIG_INSTANCE: &str = "instance";
 const CONFIG_MAX_ITERATIONS: &str = "max_iterations";
 const CONFIG_MAX_CONCURRENCY: &str = "max_concurrency";
 
-const INSTANCE_PER_CALL: &str = "per_call";
-const INSTANCE_INHERIT: &str = "inherit";
-const INSTANCE_NONE: &str = "none";
-
 /// Fallback timeout (seconds) when `timeout_secs` config is unset or unreadable.
-const DEFAULT_TIMEOUT_SECS: i64 = 300;
+const DEFAULT_TIMEOUT_SECS: i64 = 60;
 
 /// Fallback loop limit when `max_iterations` config is unset or unreadable.
 const DEFAULT_MAX_ITERATIONS: i64 = 25;
@@ -433,55 +425,20 @@ pub fn get_tool(name: &str) -> Option<Arc<Box<dyn Tool + Send + Sync>>> {
 ///
 /// The tool's result, or an error if the tool is not found or fails.
 pub async fn call_tool(ctx: ModuleContext, name: &str, args: Value) -> Result<Value> {
-    call_tool_traced(ctx, name, args, None).await
-}
-
-/// [`call_tool`] inside a `tool.call` span. `call_id` is the id the model
-/// gave the call, where the call comes from one.
-async fn call_tool_traced(
-    ctx: ModuleContext,
-    name: &str,
-    args: Value,
-    call_id: Option<&str>,
-) -> Result<Value> {
-    let flow = ctx.id();
-    let span = tracing::info_span!(
-        target: TARGET,
-        "tool.call",
-        tool = name,
-        call_id,
-        flow,
-        // Recorded by Custom Tool once it has made the instance of the call.
-        call_instance = tracing::field::Empty,
-    );
-    async {
-        tracing::debug!(target: TARGET, value = %ValuePreview(&args), "args");
-        let result = if ctx.is_cancelled() {
-            Err(Error::Cancelled)
-        } else {
-            let tool = {
-                let guard = registry().read();
-                guard.get_tool(name)
-            };
-            match tool {
-                Some(tool) => tool.call(ctx, args).await,
-                None => Err(Error::Other(format!("Tool '{}' not found", name))),
-            }
-        };
-        match &result {
-            Ok(value) => {
-                tracing::debug!(target: TARGET, value = %ValuePreview(value), "result")
-            }
-            // Ended from outside; the tool did not fail.
-            Err(Error::Cancelled) => tracing::debug!(target: TARGET, "cancelled"),
-            Err(e) => {
-                tracing::error!(target: TARGET, tool = name, call_id, flow, error = %e, "tool failed")
-            }
-        }
-        result
+    if ctx.is_cancelled() {
+        return Err(Error::Cancelled);
     }
-    .instrument(span)
-    .await
+
+    let tool = {
+        let guard = registry().read();
+        guard.get_tool(name)
+    };
+
+    let Some(tool) = tool else {
+        return Err(Error::Other(format!("Tool '{}' not found", name)));
+    };
+
+    tool.call(ctx, args).await
 }
 
 /// Builds an error tool-result message for a failed tool call.
@@ -664,14 +621,7 @@ async fn execute_tool_call(ctx: &ModuleContext, call: &ToolCall) -> Message {
             return error_tool_result(call, format!("Failed to parse tool call parameters: {}", e));
         }
     };
-    let called = call_tool_traced(
-        ctx.clone(),
-        call.function.name.as_str(),
-        args,
-        call.function.id.as_deref(),
-    )
-    .await;
-    match called {
+    match call_tool(ctx.clone(), call.function.name.as_str(), args).await {
         Ok(tool_resp) => {
             let mut msg = Message::tool_with_content(
                 call.function.name.clone(),
@@ -971,40 +921,14 @@ impl AsModule for ListToolsModule {
 /// When called, it forwards the arguments to the `tool_in` output port
 /// and waits for a response on the `tool_out` input port.
 ///
-/// Put the modules between `tool_in` and `tool_out` into a frame: they are
-/// then copied for each instance of the frame, and by default every call runs
-/// in an instance of its own, so calls made at the same time share no state.
-/// The instance is released once the call has its result (or has timed out
-/// or been cancelled) and nothing is under way in it any more. Without a
-/// frame the modules exist once, and every call runs in them.
-///
-/// The Custom Tool itself stays outside the frame.
-///
 /// # Configuration
 ///
 /// * `name` - The tool name (defaults to module definition name)
 /// * `description` - Human-readable description of the tool
 /// * `parameters` - JSON Schema describing the tool's parameters
 /// * `timeout_secs` - Seconds to wait for the workflow's result before timing
-///   out (default: 300). `0` waits indefinitely. On timeout the caller receives
+///   out (default: 60). `0` waits indefinitely. On timeout the caller receives
 ///   a tool result with `is_error: true` so the LLM can recover.
-/// * `instance` - The instance of the frame a call runs in (default:
-///   `per_call`):
-///   * `per_call` - An instance made for the call
-///   * `inherit` - One instance for each instance the callers run in, kept
-///     until the patch stops: the calls of one conversation share state. A
-///     caller that runs in no instance gets the modules as the editor shows
-///     them
-///   * `none` - The modules as the editor shows them, for every call
-///
-///   With `inherit` and `none`, and without a frame, one flow must not have
-///   two calls to the tool under way at once: their results cannot be told
-///   apart.
-///
-///   A frame with a `key` reads it from the arguments as from any other
-///   value: a call whose arguments hold the key runs in the instance of that
-///   name. With `per_call` such a call misses the instance made for it and
-///   times out, so leave the frame's `key` empty there.
 ///
 /// # Ports
 ///
@@ -1013,110 +937,38 @@ impl AsModule for ListToolsModule {
 #[modular_agent(
     title="Custom Tool",
     category=CATEGORY,
-    shared,
+    always_shared,
     inputs=[PORT_TOOL_OUT],
     outputs=[PORT_TOOL_IN],
     string_config(name=CONFIG_TOOL_NAME),
     text_config(name=CONFIG_TOOL_DESCRIPTION),
     object_config(name=CONFIG_TOOL_PARAMETERS),
-    integer_config(name=CONFIG_TIMEOUT_SECS, default=DEFAULT_TIMEOUT_SECS),
-    string_config(name=CONFIG_INSTANCE, default=INSTANCE_PER_CALL),
+    integer_config(name=CONFIG_TIMEOUT_SECS, default=60),
 )]
 pub struct CustomToolModule {
     data: ModuleData,
     name: String,
     description: String,
     parameters: Option<serde_json::Value>,
-    pending: PendingCalls,
+    /// Pending tool calls awaiting results, keyed by context ID.
+    pending: Arc<Mutex<HashMap<usize, oneshot::Sender<Value>>>>,
 }
-
-/// The instance of the frame beyond `tool_in` a Custom Tool runs a call in.
-#[derive(Clone, Copy)]
-enum CallInstance {
-    PerCall,
-    Inherit,
-    None,
-}
-
-impl CallInstance {
-    fn parse(value: &str) -> Result<Self> {
-        match value {
-            INSTANCE_PER_CALL => Ok(Self::PerCall),
-            INSTANCE_INHERIT => Ok(Self::Inherit),
-            INSTANCE_NONE => Ok(Self::None),
-            _ => Err(Error::InvalidConfig(format!(
-                "instance must be one of per_call, inherit, none: {value}"
-            ))),
-        }
-    }
-}
-
-/// What a result arriving on `tool_out` finds its call by.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum CallKey {
-    /// The instance made for the call. Whatever comes out of it first is the
-    /// result, in whichever flow.
-    Instance(InstanceId),
-
-    /// The id of the calling flow, for a call without an instance of its own.
-    Flow(usize),
-}
-
-/// The tool calls awaiting their results.
-type PendingCalls = Arc<Mutex<HashMap<CallKey, oneshot::Sender<Value>>>>;
 
 impl CustomToolModule {
-    /// Returns `ctx` naming the instance a call runs in when none is made
-    /// for it. `frame` is the frame beyond `tool_in`.
-    fn call_context(
-        &self,
-        instance: CallInstance,
-        frame: Option<&str>,
-        ctx: ModuleContext,
-    ) -> ModuleContext {
-        let own = |key: &crate::InstanceKey| key.patch_id() == self.patch_id();
-        match (instance, frame, ctx.key()) {
-            // The key of another patch names nothing in this one, so it is
-            // carried over as a value. Patch ids hold neither separator, which
-            // keeps a scoped instance apart from a persistent one whose value
-            // happens to be its id.
-            (CallInstance::Inherit, Some(frame), Some(key)) if !own(key) => {
-                let separator = match key.id().lifetime {
-                    InstanceLifetime::Persistent => '/',
-                    InstanceLifetime::Scoped => '#',
-                };
-                let value = format!("{}{separator}{}", key.patch_id(), key.id().value);
-                self.keyed(&ctx, frame, value)
-            }
-            // A caller in an instance of this patch would take the call
-            // there with it. Without a frame no instance is made for a
-            // call, which then runs as with `none`.
-            (CallInstance::None, _, Some(key)) | (CallInstance::PerCall, None, Some(key))
-                if own(key) =>
-            {
-                ctx.without_key()
-            }
-            _ => ctx,
-        }
+    /// Registers a tool call and returns the receiver for its result, which
+    /// is fulfilled when the result arrives on the input port.
+    ///
+    /// The caller emits the arguments on `tool_in` afterwards: registering
+    /// first means the result finds its receiver however fast it comes back.
+    fn register_tool_call(&mut self, ctx_id: usize) -> oneshot::Receiver<Value> {
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().insert(ctx_id, tx);
+        rx
     }
 }
 
 #[async_trait]
 impl AsModule for CustomToolModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "CustomToolModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         let def_name = spec.def_name.clone();
         let configs = spec.configs.clone();
@@ -1220,21 +1072,7 @@ impl AsModule for CustomToolModule {
     }
 
     async fn process(&mut self, ctx: ModuleContext, _port: String, value: Value) -> Result<()> {
-        let call_instance = ctx
-            .key()
-            .filter(|key| {
-                key.patch_id() == self.patch_id() && key.id().lifetime == InstanceLifetime::Scoped
-            })
-            .map(|key| CallKey::Instance(key.id().clone()));
-        let tx = {
-            let mut pending = self.pending.lock();
-            // A scoped instance need not be a call's own: the caller of an
-            // inherited call may run in one.
-            call_instance
-                .and_then(|call| pending.remove(&call))
-                .or_else(|| pending.remove(&CallKey::Flow(ctx.id())))
-        };
-        if let Some(tx) = tx {
+        if let Some(tx) = self.pending.lock().remove(&ctx.id()) {
             let _ = tx.send(value);
         }
         Ok(())
@@ -1263,7 +1101,7 @@ impl CustomTool {
 
     /// Executes a tool call through the wrapped module.
     ///
-    /// Waits up to the module's `timeout_secs` config (default 300) for a result;
+    /// Waits up to the module's `timeout_secs` config (default 60) for a result;
     /// `0` waits indefinitely. The timeout is read at call time so runtime config
     /// changes take effect. On timeout an `Error::Timeout` is returned, which
     /// the LLM tool-call path (`call_tools`) turns into an `is_error` tool result.
@@ -1275,98 +1113,69 @@ impl CustomTool {
             return Err(Error::Cancelled);
         }
 
+        // Register the tool call while holding the lock, then drop it before
+        // emitting the arguments and awaiting the result
+        let ctx_id = ctx.id();
         let cancel = ctx.cancel_token().cloned();
-        let (ctx, instance, frame, timeout_secs, pending, ma, module_id, patch_id) = {
-            let guard = self.module.lock().await;
-            let Some(custom_tool_module) = guard.as_module::<CustomToolModule>() else {
+        let (rx, timeout_secs, pending, ma, module_id) = {
+            let mut guard = self.module.lock().await;
+            let Some(custom_tool_module) = guard.as_module_mut::<CustomToolModule>() else {
                 return Err(Error::Other("Module is not CustomToolModule".to_string()));
             };
-            let configs = custom_tool_module.configs();
-            let timeout_secs = configs
-                .as_ref()
+            // Cancellation may have fired while waiting for the module lock.
+            // Check again immediately before pending state is registered and
+            // `tool_in` is emitted.
+            if ctx.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let timeout_secs = custom_tool_module
+                .configs()
                 .map(|c| c.get_integer_or(CONFIG_TIMEOUT_SECS, DEFAULT_TIMEOUT_SECS))
                 .unwrap_or(DEFAULT_TIMEOUT_SECS);
-            let instance = match configs {
-                Ok(c) => CallInstance::parse(&c.get_string_or(CONFIG_INSTANCE, INSTANCE_PER_CALL))?,
-                Err(_) => CallInstance::PerCall,
-            };
-            let frame = custom_tool_module
-                .ma()
-                .target_frame(custom_tool_module.id(), PORT_TOOL_IN)?;
-            (
-                custom_tool_module.call_context(instance, frame.as_deref(), ctx),
-                instance,
-                frame,
-                timeout_secs,
-                custom_tool_module.pending.clone(),
-                custom_tool_module.ma().clone(),
-                custom_tool_module.id().to_string(),
-                custom_tool_module.patch_id().to_string(),
-            )
+            let pending = custom_tool_module.pending.clone();
+            let rx = custom_tool_module.register_tool_call(ctx_id);
+            let ma = custom_tool_module.ma().clone();
+            let module_id = custom_tool_module.id().to_string();
+            (rx, timeout_secs, pending, ma, module_id)
         };
 
         // Deregister the pending sender however this future ends — including
         // being dropped mid-await: call_tools races this whole future against
         // the flow token and drops it on cancellation without polling it
-        // again, so cleanup after the await would never run. A sender left
-        // under the id of a flow would hand a late `tool_out` to the next
-        // call of that flow (an LLM retry after an error, say).
-        //
-        // Calls keyed by their flow are not told apart within it: of two
-        // under way at once (one flow reaching two Call Tool modules), the
-        // later takes the place of the earlier here. A call with an instance
-        // of its own has a key of its own.
+        // again, so cleanup after the await would never run. The pending map
+        // is keyed by context id, which is shared by every tool call in the
+        // same flow (including an LLM retry after an error), so a leftover
+        // sender would deliver a late tool_out to whichever call registers
+        // under the same id next. CustomTool registers with
+        // ExecutionMode::Sequential and call_tools never runs a Sequential
+        // call concurrently with anything, so within a flow no newer call can
+        // have registered a sender while this one is alive — the guard cannot
+        // remove a newer call's sender.
         struct PendingGuard {
-            pending: PendingCalls,
-            key: CallKey,
+            pending: Arc<Mutex<HashMap<usize, oneshot::Sender<Value>>>>,
+            ctx_id: usize,
         }
         impl Drop for PendingGuard {
             fn drop(&mut self) {
-                self.pending.lock().remove(&self.key);
+                self.pending.lock().remove(&self.ctx_id);
             }
         }
+        let _guard = PendingGuard { pending, ctx_id };
 
-        // Runs without the module lock: while a full `tool_in` connection
-        // makes this wait, the module can still take the results of earlier
-        // calls.
-        let call = async {
-            // Held for as long as the result is awaited, and let go of with
-            // this future: on the result, on a timeout and on a cancellation.
-            // The instance outlives it while values are still under way.
-            let scoped = match (instance, &frame) {
-                (CallInstance::PerCall, Some(frame)) => {
-                    Some(ma.create_scoped_instance(&patch_id, frame).await?)
-                }
-                _ => None,
-            };
-            let (ctx, key) = match &scoped {
-                Some(scoped) => {
-                    // What ties this call to the records of the modules that
-                    // run it, which carry the same instance.
-                    tracing::Span::current().record("call_instance", instance_label(scoped.id()));
-                    (scoped.enter(&ctx), CallKey::Instance(scoped.id().clone()))
-                }
-                None => {
-                    let key = CallKey::Flow(ctx.id());
-                    (ctx, key)
-                }
-            };
-            // Registered before the arguments go out, so that the result
-            // finds its receiver however fast it comes back.
-            let (tx, rx) = oneshot::channel();
-            pending.lock().insert(key.clone(), tx);
-            let _guard = PendingGuard { pending, key };
-
-            ma.send_module_out(module_id, ctx, PORT_TOOL_IN.to_string(), args)
-                .await?;
-            rx.await
-                .map_err(|_| Error::Other("tool_out dropped".to_string()))
-        };
         let wait = async {
+            let rx = async {
+                // Emitted without the module lock: while a full `tool_in`
+                // connection makes this wait, the module can still take the
+                // results of earlier calls.
+                ma.send_module_out(module_id, ctx, PORT_TOOL_IN.to_string(), args)
+                    .await?;
+                rx.await
+                    .map_err(|_| Error::Other("tool_out dropped".to_string()))
+            };
             if timeout_secs <= 0 {
-                call.await
+                rx.await
             } else {
-                match tokio::time::timeout(Duration::from_secs(timeout_secs as u64), call).await {
+                match tokio::time::timeout(Duration::from_secs(timeout_secs as u64), rx).await {
                     Ok(result) => result,
                     Err(_) => Err(Error::Timeout(format!(
                         "Tool call timed out after {} seconds",
@@ -1375,8 +1184,6 @@ impl CustomTool {
                 }
             }
         };
-        // An already-cancelled token ends this before `wait` is first
-        // polled: nothing is registered and no `tool_in` goes out.
         run_unless_cancelled(cancel.as_ref(), wait)
             .await
             .unwrap_or(Err(Error::Cancelled))
@@ -1422,38 +1229,53 @@ impl Tool for CustomTool {
 )]
 pub struct RunToolCallsModule {
     data: ModuleData,
-    /// Tool-call ids already executed in each flow, guarding against a
+    /// Tool-call ids already executed, keyed by ctx_key, guarding against a
     /// streaming turn re-delivering the same final message (e.g. Claude emits
     /// identical tool_calls on both ContentBlockStop and MessageStop).
-    executed: FlowLocal<HashSet<String>>,
+    executed: BTreeMap<String, HashSet<String>>,
+    /// Insertion order of ctx_keys, enabling oldest-first eviction once capped.
+    ctx_key_order: VecDeque<String>,
+}
+
+/// Upper bound on tracked ctx_keys; the oldest entry is evicted when exceeded.
+const MAX_TRACKED_CTX_KEYS: usize = 1024;
+
+impl RunToolCallsModule {
+    fn is_executed(&self, ctx_key: &str, id: &str) -> bool {
+        self.executed
+            .get(ctx_key)
+            .is_some_and(|ids| ids.contains(id))
+    }
+
+    fn mark_executed(&mut self, ctx_key: &str, id: String) {
+        if !self.executed.contains_key(ctx_key) {
+            if self.ctx_key_order.len() >= MAX_TRACKED_CTX_KEYS
+                && let Some(oldest) = self.ctx_key_order.pop_front()
+            {
+                self.executed.remove(&oldest);
+            }
+            self.ctx_key_order.push_back(ctx_key.to_string());
+        }
+        self.executed
+            .entry(ctx_key.to_string())
+            .or_default()
+            .insert(id);
+    }
 }
 
 #[async_trait]
 impl AsModule for RunToolCallsModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "RunToolCallsModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            // No ttl: a flow's ids must not lapse while its tools still run.
-            executed: FlowLocal::new(FLOW_LOCAL_DEFAULT_CAPACITY, None),
+            executed: BTreeMap::new(),
+            ctx_key_order: VecDeque::new(),
         })
     }
 
     async fn stop(&mut self) -> Result<()> {
         self.executed.clear();
+        self.ctx_key_order.clear();
         Ok(())
     }
 
@@ -1486,11 +1308,11 @@ impl AsModule for RunToolCallsModule {
 
         // Defensive dedup: skip calls whose id was already executed for this flow.
         // Calls without an id keep legacy behavior and always execute.
-        let mut executed = self.executed.remove(&ctx)?.unwrap_or_default();
+        let ctx_key = ctx.ctx_key()?;
         tool_calls = tool_calls
             .iter()
             .filter(|call| match &call.function.id {
-                Some(id) => !executed.contains(id),
+                Some(id) => !self.is_executed(&ctx_key, id),
                 None => true,
             })
             .cloned()
@@ -1498,13 +1320,10 @@ impl AsModule for RunToolCallsModule {
 
         // Record ids before executing: for side-effecting tools (Slack posts, DB
         // writes) skipping a retry is safer than double execution.
-        executed.extend(
-            tool_calls
-                .iter()
-                .filter_map(|call| call.function.id.clone()),
-        );
-        if !executed.is_empty() {
-            self.executed.insert(&ctx, executed)?;
+        for call in &tool_calls {
+            if let Some(id) = &call.function.id {
+                self.mark_executed(&ctx_key, id.clone());
+            }
         }
 
         // A response truncated by the token limit may carry incomplete tool-call
@@ -1571,8 +1390,8 @@ impl AsModule for RunToolCallsModule {
 /// calls — passes through unchanged.
 ///
 /// Setting `max_iterations` to zero or a negative value disables the limit.
-/// Counters are kept per flow (`ctx_key`) for the 1024 flows counted most
-/// recently, and cleared when the module stops.
+/// Counters are kept per flow (`ctx_key`), capped at 1024 flows with
+/// oldest-first eviction, and cleared when the module stops.
 ///
 /// # Configuration
 ///
@@ -1592,37 +1411,40 @@ impl AsModule for RunToolCallsModule {
 )]
 pub struct LoopControlModule {
     data: ModuleData,
-    /// Iteration count and last counted message id of each flow. The id
+    /// Iteration count and last counted message id, keyed by ctx_key. The id
     /// guards against a streaming turn re-delivering the same final message.
-    counts: FlowLocal<(u32, Option<String>)>,
+    counts: BTreeMap<String, (u32, Option<String>)>,
+    /// Insertion order of ctx_keys, enabling oldest-first eviction once capped.
+    ctx_key_order: VecDeque<String>,
+}
+
+impl LoopControlModule {
+    fn record_count(&mut self, ctx_key: &str, count: u32, id: Option<String>) {
+        if !self.counts.contains_key(ctx_key) {
+            if self.ctx_key_order.len() >= MAX_TRACKED_CTX_KEYS
+                && let Some(oldest) = self.ctx_key_order.pop_front()
+            {
+                self.counts.remove(&oldest);
+            }
+            self.ctx_key_order.push_back(ctx_key.to_string());
+        }
+        self.counts.insert(ctx_key.to_string(), (count, id));
+    }
 }
 
 #[async_trait]
 impl AsModule for LoopControlModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "LoopControlModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
-            // No ttl: a count that lapsed mid-cycle would lift the limit.
-            counts: FlowLocal::new(FLOW_LOCAL_DEFAULT_CAPACITY, None),
+            counts: BTreeMap::new(),
+            ctx_key_order: VecDeque::new(),
         })
     }
 
     async fn stop(&mut self) -> Result<()> {
         self.counts.clear();
+        self.ctx_key_order.clear();
         Ok(())
     }
 
@@ -1643,7 +1465,8 @@ impl AsModule for LoopControlModule {
         let max_iterations = self
             .configs()?
             .get_integer_or(CONFIG_MAX_ITERATIONS, DEFAULT_MAX_ITERATIONS);
-        let (count, last_counted_id) = self.counts.get(&ctx)?.cloned().unwrap_or((0, None));
+        let ctx_key = ctx.ctx_key()?;
+        let (count, last_counted_id) = self.counts.get(&ctx_key).cloned().unwrap_or((0, None));
 
         // Re-delivery of the last counted message (e.g. Claude emits the same
         // final message on both ContentBlockStop and MessageStop). Never
@@ -1660,7 +1483,7 @@ impl AsModule for LoopControlModule {
         }
 
         let count = count.saturating_add(1);
-        self.counts.insert(&ctx, (count, message_id))?;
+        self.record_count(&ctx_key, count, message_id);
 
         if max_iterations > 0 && i64::from(count) > max_iterations {
             let notice = Message::assistant(format!(
@@ -1697,20 +1520,6 @@ pub struct CallToolModule {
 
 #[async_trait]
 impl AsModule for CallToolModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "CallToolModule does not yet support managed streams".into(),
-        ))
-    }
-
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -2334,19 +2143,17 @@ mod tests {
             );
         }
 
-        async fn count_for(
-            fixture: &Fixture,
-            ctx: &ModuleContext,
-        ) -> Option<(u32, Option<String>)> {
+        async fn count_for(fixture: &Fixture, ctx_key: &str) -> Option<(u32, Option<String>)> {
             let guard = fixture.loop_module.lock().await;
             let module = guard.as_module::<LoopControlModule>().unwrap();
-            module.counts.get(ctx).unwrap().cloned()
+            module.counts.get(ctx_key).cloned()
         }
 
         #[tokio::test]
         async fn streaming_partials_are_not_double_counted() {
             let fixture = setup(25).await;
             let ctx = ModuleContext::new();
+            let ctx_key = ctx.ctx_key().unwrap();
 
             // Streaming partials re-deliver accumulated tool_calls under the
             // same id, followed by the streaming=false final message.
@@ -2361,7 +2168,7 @@ mod tests {
             }
             // Only the final message is counted.
             assert_eq!(
-                count_for(&fixture, &ctx).await,
+                count_for(&fixture, &ctx_key).await,
                 Some((1, Some("m1".to_string())))
             );
             expect_no_event(&fixture.limit).await;
@@ -2373,6 +2180,7 @@ mod tests {
         async fn same_id_final_redelivered_counts_once() {
             let fixture = setup(25).await;
             let ctx = ModuleContext::new();
+            let ctx_key = ctx.ctx_key().unwrap();
 
             send(&fixture, &ctx, assistant_tool_call_msg(Some("m1"), false)).await;
             send(&fixture, &ctx, assistant_tool_call_msg(Some("m1"), false)).await;
@@ -2383,7 +2191,7 @@ mod tests {
                 assert_eq!(value.as_message().unwrap().id.as_deref(), Some("m1"));
             }
             assert_eq!(
-                count_for(&fixture, &ctx).await,
+                count_for(&fixture, &ctx_key).await,
                 Some((1, Some("m1".to_string())))
             );
             expect_no_event(&fixture.limit).await;

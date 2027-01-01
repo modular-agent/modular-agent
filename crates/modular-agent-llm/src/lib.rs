@@ -7,8 +7,6 @@ pub mod message;
 #[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
 pub(crate) mod models_config;
 pub mod provider;
-#[cfg_attr(not(any(feature = "openai", feature = "claude")), allow(dead_code))]
-pub(crate) mod trace;
 
 // The registry itself is feature-independent, but its pub(crate) helpers
 // (resolve_entry, clamp_max_tokens) are only consumed by the provider request
@@ -21,9 +19,6 @@ pub mod capabilities;
 pub(crate) mod prepare;
 
 pub mod chat;
-
-#[cfg(feature = "chat-completions-server")]
-pub mod chat_completions;
 
 // Summarization machinery (prompt builder, provider-routed request) behind
 // the Messages modules' rolling summary. The module is feature-independent so
@@ -48,9 +43,6 @@ pub(crate) mod retry;
 
 #[cfg(feature = "openai")]
 pub mod responses;
-
-#[cfg(all(test, feature = "openai"))]
-pub(crate) mod test_support;
 
 #[cfg(any(feature = "openai", feature = "claude"))]
 pub(crate) mod http_error;

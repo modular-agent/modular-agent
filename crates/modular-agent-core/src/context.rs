@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Result};
-use crate::instance::InstanceKey;
 use crate::value::Value;
 
 /// Event-scoped context that identifies a single flow across modules and carries auxiliary metadata.
@@ -19,16 +18,6 @@ use crate::value::Value;
 /// Instances are cheap to clone and return new copies instead of mutating in place.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModuleContext {
-    #[serde(skip)]
-    #[cfg(feature = "structured-execution")]
-    origins: Option<Arc<Vec<InputOrigin>>>,
-    #[serde(skip)]
-    #[cfg(feature = "structured-execution")]
-    pub(crate) stream_output: Option<Arc<crate::managed_stream::StreamCallback>>,
-    /// Explicit execution ownership; never restored from serialized contexts.
-    #[serde(skip)]
-    #[cfg(feature = "structured-execution")]
-    execution: Option<Arc<crate::ExecutionScope>>,
     /// Unique identifier assigned when the context is created.
     id: usize,
 
@@ -55,39 +44,6 @@ pub struct ModuleContext {
     /// Set by [`with_wind_down()`](Self::with_wind_down); never serialized.
     #[serde(skip)]
     wind_down: bool,
-
-    /// The instance of a patch this flow belongs to. A dedicated field
-    /// rather than a variable: core reads it on delivery, and a module must
-    /// not be able to overwrite it as it can a variable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    key: Option<InstanceKey>,
-}
-
-/// Lightweight provenance for an input retained by a combining operator.
-/// Contains identifiers only, never capabilities that extend a lifetime.
-#[cfg(feature = "structured-execution")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InputOrigin {
-    pub port: String,
-    pub context_id: usize,
-    pub execution_id: Option<crate::ExecutionId>,
-    pub stream_id: Option<crate::StreamId>,
-}
-
-#[cfg(feature = "structured-execution")]
-impl InputOrigin {
-    pub fn new(
-        port: impl Into<String>,
-        ctx: &ModuleContext,
-        stream_id: Option<crate::StreamId>,
-    ) -> Self {
-        Self {
-            port: port.into(),
-            context_id: ctx.id(),
-            execution_id: ctx.execution().map(|s| s.id()),
-            stream_id,
-        }
-    }
 }
 
 /// Frame type for map operations.
@@ -100,63 +56,14 @@ pub const FRAME_KEY_INDEX: &str = "index";
 pub const FRAME_KEY_LENGTH: &str = "length";
 
 impl ModuleContext {
-    /// The immediate inputs used by the latest combining operator.
-    #[cfg(feature = "structured-execution")]
-    pub fn input_origins(&self) -> &[InputOrigin] {
-        self.origins
-            .as_deref()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub fn with_input_origins(&self, origins: Vec<InputOrigin>) -> Self {
-        Self {
-            origins: Some(Arc::new(origins)),
-            ..self.clone()
-        }
-    }
-    /// The explicit execution delivering this input, if it has one. Legacy
-    /// contexts have no scope. This capability is never serialized.
-    #[cfg(feature = "structured-execution")]
-    pub fn execution(&self) -> Option<&crate::ExecutionScope> {
-        self.execution.as_deref()
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub(crate) fn with_execution(&self, scope: crate::ExecutionScope) -> Self {
-        Self {
-            stream_output: None,
-            cancel: Some(Arc::new(scope.cancel_token().clone())),
-            execution: Some(Arc::new(scope)),
-            wind_down: false,
-            ..self.clone()
-        }
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub(crate) fn clear_execution(&mut self) {
-        self.stream_output = None;
-        self.execution = None;
-        self.cancel = None;
-        self.wind_down = false;
-    }
-
     /// Creates a new context with a unique identifier and no state.
     pub fn new() -> Self {
         Self {
-            #[cfg(feature = "structured-execution")]
-            origins: None,
-            #[cfg(feature = "structured-execution")]
-            stream_output: None,
-            #[cfg(feature = "structured-execution")]
-            execution: None,
             id: new_id(),
             vars: None,
             frames: None,
             cancel: None,
             wind_down: false,
-            key: None,
         }
     }
 
@@ -186,13 +93,6 @@ impl ModuleContext {
             frames: self.frames.clone(),
             cancel: self.cancel.clone(),
             wind_down: self.wind_down,
-            key: self.key.clone(),
-            #[cfg(feature = "structured-execution")]
-            execution: self.execution.clone(),
-            #[cfg(feature = "structured-execution")]
-            stream_output: self.stream_output.clone(),
-            #[cfg(feature = "structured-execution")]
-            origins: self.origins.clone(),
         }
     }
 
@@ -216,13 +116,6 @@ impl ModuleContext {
             frames: self.frames.clone(),
             cancel: Some(token.into()),
             wind_down: self.wind_down,
-            key: self.key.clone(),
-            #[cfg(feature = "structured-execution")]
-            execution: self.execution.clone(),
-            #[cfg(feature = "structured-execution")]
-            stream_output: self.stream_output.clone(),
-            #[cfg(feature = "structured-execution")]
-            origins: self.origins.clone(),
         }
     }
 
@@ -252,31 +145,6 @@ impl ModuleContext {
     /// [`with_wind_down()`](Self::with_wind_down).
     pub fn is_wind_down(&self) -> bool {
         self.wind_down
-    }
-
-    // Instance key
-
-    /// Returns the key that says which instance of a patch this flow
-    /// belongs to, if it has one.
-    pub fn key(&self) -> Option<&InstanceKey> {
-        self.key.as_ref()
-    }
-
-    /// Returns a new context carrying `key` in place of the one it had.
-    pub(crate) fn with_key(&self, key: InstanceKey) -> Self {
-        Self {
-            key: Some(key),
-            ..self.clone()
-        }
-    }
-
-    /// Returns a new context carrying no key.
-    #[cfg(feature = "llm")]
-    pub(crate) fn without_key(&self) -> Self {
-        Self {
-            key: None,
-            ..self.clone()
-        }
     }
 }
 
@@ -350,13 +218,6 @@ impl ModuleContext {
             frames: Some(frames),
             cancel: self.cancel.clone(),
             wind_down: self.wind_down,
-            key: self.key.clone(),
-            #[cfg(feature = "structured-execution")]
-            execution: self.execution.clone(),
-            #[cfg(feature = "structured-execution")]
-            stream_output: self.stream_output.clone(),
-            #[cfg(feature = "structured-execution")]
-            origins: self.origins.clone(),
         }
     }
 
@@ -458,13 +319,6 @@ impl ModuleContext {
                     frames: new_frames,
                     cancel: self.cancel.clone(),
                     wind_down: self.wind_down,
-                    key: self.key.clone(),
-                    #[cfg(feature = "structured-execution")]
-                    execution: self.execution.clone(),
-                    #[cfg(feature = "structured-execution")]
-                    stream_output: self.stream_output.clone(),
-                    #[cfg(feature = "structured-execution")]
-                    origins: self.origins.clone(),
                 },
             );
         }
