@@ -28,14 +28,14 @@ The [bundled modules](https://github.com/modular-agent/modular-agent#module-libr
 
 ```toml
 [dependencies]
-modular-agent-core = "0.35"
+modular-agent-core = "0.37"
 ```
 
 To disable default features:
 
 ```toml
 [dependencies]
-modular-agent-core = { version = "0.35", default-features = false }
+modular-agent-core = { version = "0.37", default-features = false }
 ```
 
 ## Quick Start
@@ -289,7 +289,7 @@ for (name, err) in ws.auto_start(&ma).await {
 With the `mcp-server` feature, a host application can expose its running `ModularAgent` over an MCP endpoint, so external AI agents such as Claude Code can inspect module definitions, build and edit patches, and verify running flows through natural language.
 
 ```toml
-modular-agent-core = { version = "0.35", features = ["mcp-server"] }
+modular-agent-core = { version = "0.37", features = ["mcp-server"] }
 ```
 
 ```rust
