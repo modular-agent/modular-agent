@@ -24,7 +24,7 @@ pub struct ModuleEntry {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type")]
 pub enum ModuleSource {
-    /// An in-tree crate under `crates/`, taken from `[workspace.dependencies]`.
+    /// An in-tree crate linked by path under `crates/`.
     Workspace,
     /// A module the registry does not know, at a workspace-root-relative path.
     Path { path: String },

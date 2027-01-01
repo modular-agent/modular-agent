@@ -26,8 +26,8 @@ serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "io-util", "io-std", "net", "signal", "sync"] }
 modular-agent-core = { workspace = true, features = ["mcp-server", "workspace"] }
 modular-agent-javascript = { workspace = true }
-modular-agent-llm = { workspace = true }
-modular-agent-std = { workspace = true }
+modular-agent-llm = { path = "../../crates/modular-agent-llm" }
+modular-agent-std = { path = "../../crates/modular-agent-std" }
 
 [dev-dependencies]
 getrandom = "0.4"

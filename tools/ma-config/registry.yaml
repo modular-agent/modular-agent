@@ -7,11 +7,11 @@
 # custom_modules/README.md lists what can be cloned.
 #
 # - in_tree: true       lives under crates/ in this workspace; always linked as a
-#                       plain workspace dependency, no source to choose.
+#                       relative path dependency, no source to choose.
 # - default_for:        apps that pre-select the module on a fresh configuration.
 #
-# modular-agent-core and tauri-plugin-modular-agent are in-tree and always
-# linked, so they are not listed here.
+# modular-agent-core, modular-agent-javascript and the Desktop Tauri plugin
+# are always linked by their respective apps and are not listed here.
 
 modules:
   - name: modular-agent-std

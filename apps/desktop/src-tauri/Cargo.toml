@@ -14,7 +14,9 @@ publish = false
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "modular_agent_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop builds link only the rlib. staticlib / cdylib are for Tauri mobile
+# targets and would be rebuilt on every change.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -38,8 +40,8 @@ tokio = { version = "1", features = ["full"] }
 modular-agent-core = { workspace = true, features = ["mcp-server", "workspace"] }
 modular-agent-javascript = { workspace = true }
 tauri-plugin-modular-agent = { workspace = true }
-modular-agent-llm = { workspace = true }
-modular-agent-std = { workspace = true }
+modular-agent-llm = { path = "../../../crates/modular-agent-llm" }
+modular-agent-std = { path = "../../../crates/modular-agent-std" }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"

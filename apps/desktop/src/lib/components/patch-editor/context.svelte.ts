@@ -3,9 +3,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 
 import { getContext, setContext, untrack } from "svelte";
 
-import type { useSvelteFlow } from "@xyflow/svelte";
+import type { Connection, useSvelteFlow } from "@xyflow/svelte";
 import { toast } from "svelte-sonner";
 import {
+  addConnection,
   getModuleConfigErrors,
   getModuleSpec,
   getModuleStatuses,
@@ -50,7 +51,6 @@ import {
   ResizeNodeCommand,
   PasteCommand,
   UpdateConfigCommand,
-  UpdateTitleCommand,
   UpdateExtensionCommand,
   BatchUpdateExtensionCommand,
   ToggleDisabledCommand,
@@ -593,34 +593,28 @@ export class EditorState {
     }, "Failed to delete");
   }
 
-  async handleOnConnect(connection: {
-    source: string;
-    target: string;
-    sourceHandle?: string | null;
-    targetHandle?: string | null;
-  }) {
-    // SvelteFlow already added the edge via handleBeforeConnect.
-    // Find the edge that SvelteFlow just added.
-    const edge = this.edges.find(
-      (e) =>
-        e.source === connection.source &&
-        e.target === connection.target &&
-        e.sourceHandle === connection.sourceHandle &&
-        e.targetHandle === connection.targetHandle,
+  findConnection(connection: Connection) {
+    return this.edges.find(
+      (edge) =>
+        edge.source === connection.source &&
+        edge.target === connection.target &&
+        (edge.sourceHandle ?? null) === (connection.sourceHandle ?? null) &&
+        (edge.targetHandle ?? null) === (connection.targetHandle ?? null),
     );
-    if (!edge) return;
+  }
 
-    const cmd = new AddConnectionCommand(this.patch_id, edge);
-    // Backend call only (edge already in UI). Push without execute.
-    const result = await withErrorToast(
-      () =>
-        import("tauri-plugin-modular-agent-api").then((m) =>
-          m.addConnection(this.patch_id, edgeToConnectionSpec(edge)),
-        ),
-      "Failed to add connection",
-    );
-    if (result !== undefined) {
-      this.history.push(cmd);
+  async handleOnConnect(connection: Connection) {
+    // SvelteFlow already inserted the edge. The backend returns void on success.
+    const edge = this.findConnection(connection);
+    if (!edge) return;
+    const added = await withErrorToast(async () => {
+      await addConnection(this.patch_id, edgeToConnectionSpec(edge));
+      return true;
+    }, "Failed to add connection");
+    if (added) {
+      this.history.push(new AddConnectionCommand(this.patch_id, edge));
+    } else {
+      this.edges = this.edges.filter((candidate) => candidate.id !== edge.id);
     }
   }
 
@@ -935,64 +929,28 @@ export class EditorState {
     );
   }
 
-  async handleNodeDragStop(targetNode: PatchNode | null) {
-    this.draggingFreeSize = false;
-    // targetNode === null means the drag came from the selection overlay
-    // (NodeSelection). XYDrag fires onselectiondragstop right after this call —
-    // leave dragStartPositions for handleSelectionDragStop to consume and clear.
-    if (!targetNode) return;
-    const startPositions = this.dragStartPositions;
-    this.dragStartPositions = null;
-
-    // Build deltas from stored start positions
-    const deltas: NodePositionDelta[] = [];
-    if (startPositions) {
-      const oldPos = startPositions.get(targetNode.id);
-      if (oldPos && (oldPos.x !== targetNode.position.x || oldPos.y !== targetNode.position.y)) {
-        deltas.push({
-          id: targetNode.id,
-          oldPosition: oldPos,
-          newPosition: { x: targetNode.position.x, y: targetNode.position.y },
-        });
-      }
-    }
-
-    // Persist to backend
-    await withErrorLog(
-      () => updateModuleSpec(targetNode.id, { x: targetNode.position.x, y: targetNode.position.y }),
-      "Failed to update node position",
-    );
-
-    if (deltas.length > 0) {
-      // Push only (SvelteFlow already moved the node). Don't re-execute.
-      this.history.push(new MoveNodesCommand(deltas));
-    }
-  }
-
-  async handleSelectionDragStop(draggedNodes: PatchNode[]) {
+  // Dragging one selected node moves the entire selection.
+  async handleNodeDragStop(draggedNodes: PatchNode[]) {
     this.draggingFreeSize = false;
     const startPositions = this.dragStartPositions;
-    this.dragStartPositions = null;
+    if (!startPositions) return;
     const deltas: NodePositionDelta[] = [];
-
-    for (const node of draggedNodes) {
-      const oldPos = startPositions?.get(node.id);
-      if (oldPos && (oldPos.x !== node.position.x || oldPos.y !== node.position.y)) {
-        deltas.push({
-          id: node.id,
-          oldPosition: oldPos,
-          newPosition: { x: node.position.x, y: node.position.y },
-        });
+    try {
+      for (const node of draggedNodes) {
+        const oldPosition = startPositions.get(node.id);
+        const { x, y } = node.position;
+        if (!oldPosition || (oldPosition.x === x && oldPosition.y === y)) continue;
+        try {
+          await updateModuleSpec(node.id, { x, y });
+          deltas.push({ id: node.id, oldPosition, newPosition: { x, y } });
+        } catch (e) {
+          this.svelteFlow.updateNode(node.id, { position: oldPosition });
+          toast.error("Failed to move node", { description: String(e) });
+        }
       }
-      try {
-        await updateModuleSpec(node.id, { x: node.position.x, y: node.position.y });
-      } catch (e) {
-        console.error("Failed to update node position:", node.id, e);
-      }
-    }
-
-    if (deltas.length > 0) {
-      this.history.push(new MoveNodesCommand(deltas));
+      if (deltas.length) this.history.push(new MoveNodesCommand(deltas));
+    } finally {
+      if (this.dragStartPositions === startPositions) this.dragStartPositions = null;
     }
   }
 
@@ -1021,7 +979,7 @@ export class EditorState {
     this.history.push(cmd);
   }
 
-  // --- Config/Title updates (for undo support) ---
+  // --- Config and extension updates (for undo support) ---
 
   async updateNodeConfig(nodeId: string, key: string, oldValue: unknown, newValue: unknown) {
     const node = this.nodes.find((n) => n.id === nodeId);
@@ -1044,21 +1002,12 @@ export class EditorState {
     this.history.pushCoalescing(cmd);
   }
 
-  updateNodeTitle(nodeId: string, oldTitle: string | null, newTitle: string | null) {
-    this.svelteFlow.updateNodeData(nodeId, { title: newTitle });
-    const cmd = new UpdateTitleCommand(nodeId, oldTitle, newTitle);
-    this.history.push(cmd);
-  }
-
   async updateNodeExtension(nodeId: string, key: string, oldValue: any, newValue: any) {
-    this.svelteFlow.updateNodeData(nodeId, { [key]: newValue ?? undefined });
-    if (key === "port_colors") this.refreshEdgeColorsForNode(nodeId, newValue);
-    await withErrorLog(
-      () => updateModuleSpec(nodeId, { [key]: newValue ?? null }),
-      "Failed to update node extension",
-    );
     const cmd = new UpdateExtensionCommand(nodeId, key, oldValue, newValue);
-    this.history.push(cmd);
+    await withErrorToast(async () => {
+      await cmd.execute(this);
+      this.history.push(cmd);
+    }, "Failed to update node extension");
   }
 
   /** Re-compute edge stroke colors for all edges originating from a given node. */
@@ -1141,9 +1090,11 @@ export class EditorState {
       if (result.changed) {
         this.nodes = result.nodes;
         this.edges = result.edges;
-        this.history.purgeInvalidated(result.removedModuleIds, result.removedConnKeys);
-        // Backend content diverged from the last save
-        this.history.savedIndex = -1;
+        this.history.reconcileExternalChange(
+          result.removedModuleIds,
+          result.removedConnKeys,
+          sharedPatchEvents.isStructureSaved(this.patch_id),
+        );
       }
       this.running = target.running;
     } catch (e) {

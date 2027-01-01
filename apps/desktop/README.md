@@ -94,7 +94,7 @@ Rebuild with `npm run tauri dev` or `npm run tauri build`.
 
 How it works:
 
-- The wizard updates `src-tauri/Cargo.toml` and regenerates `src-tauri/src/modules.rs` (never edit that file by hand). In-tree modules are emitted as `{ workspace = true }`; out-of-tree modules as `path = "../../../custom_modules/<name>"`, which makes each clone a member of the workspace.
+- The wizard updates `src-tauri/Cargo.toml` and regenerates `src-tauri/src/modules.rs` (never edit that file by hand). The wizard links `std` and `llm` by relative paths under `../../../crates/`. Core, JavaScript and the Tauri plugin use `workspace = true`.
 - Your selection is saved to `apps/desktop/ma-config.toml` (gitignored) and reused on later runs. `--apply` re-runs the codegen from that saved selection without the interactive wizard.
 - Each out-of-tree package describes itself in an `ma-registry.yaml` at its repository root — description, selectable Cargo features, defaults, and conflicts with other packages. The wizard checks conflicts across both apps (desktop and CLI), because the workspace resolves dependencies once for all members.
 

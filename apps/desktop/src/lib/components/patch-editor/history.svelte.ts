@@ -62,11 +62,23 @@ const COALESCE_WINDOW_MS = 500;
 export class CommandHistory {
   undoStack = $state.raw<Command[]>([]);
   redoStack = $state.raw<Command[]>([]);
-  canUndo = $derived(this.undoStack.length > 0);
-  canRedo = $derived(this.redoStack.length > 0);
   /** Index into the undo stack marking the last-saved position. -1 = unreachable (permanently dirty until next save). */
   savedIndex = $state(0);
-  dirty = $derived(this.undoStack.length !== this.savedIndex);
+
+  // A cached history outlives its editor. Getters keep reading current state
+  // after the component that would own a $derived has been destroyed.
+  get canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  get canRedo(): boolean {
+    return this.redoStack.length > 0;
+  }
+
+  get dirty(): boolean {
+    return this.undoStack.length !== this.savedIndex;
+  }
+
   executing = false;
   /**
    * Monotonic counter of local mutations (command execute/undo/redo/push).
@@ -203,17 +215,27 @@ export class CommandHistory {
    * edit, so undo/redo never tries to touch entities that no longer exist.
    * Commands without pruneExternalRemovals are unaffected.
    */
-  purgeInvalidated(removedModuleIds: Set<string>, removedConnKeys: Set<string>): void {
+  reconcileExternalChange(
+    removedModuleIds: Set<string>,
+    removedConnKeys: Set<string>,
+    alreadySaved: boolean,
+  ): void {
+    if (!alreadySaved) this.savedIndex = -1;
     if (removedModuleIds.size === 0 && removedConnKeys.size === 0) return;
     const keep = (c: Command) =>
       c.pruneExternalRemovals?.(removedModuleIds, removedConnKeys) ?? true;
-    const newUndo = this.undoStack.filter(keep);
-    const newRedo = this.redoStack.filter(keep);
-    if (newUndo.length !== this.undoStack.length || newRedo.length !== this.redoStack.length) {
-      this.undoStack = newUndo;
-      this.redoStack = newRedo;
-      this.savedIndex = -1;
-    }
+    // Pruning a command before the save point shifts it by one. Preserve
+    // later local edits, including the ability to undo them back to clean.
+    const savedIndex = this.savedIndex;
+    const filter = (commands: Command[], offset: number) =>
+      commands.filter((cmd, i) => {
+        if (keep(cmd)) return true;
+        if (offset + i < savedIndex) this.savedIndex--;
+        return false;
+      });
+    const undoLength = this.undoStack.length;
+    this.undoStack = filter(this.undoStack, 0);
+    this.redoStack = filter([...this.redoStack].reverse(), undoLength).reverse();
   }
 
   private trimUndo() {
@@ -800,34 +822,6 @@ export class UpdateConfigCommand implements Command {
   }
 }
 
-// ── UpdateTitleCommand ──
-
-export class UpdateTitleCommand implements Command {
-  readonly label = "Update Title";
-
-  constructor(
-    private nodeId: string,
-    private oldTitle: string | null,
-    private newTitle: string | null,
-  ) {}
-
-  async execute(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { title: this.newTitle });
-  }
-
-  async undo(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { title: this.oldTitle });
-  }
-
-  remapId(oldId: string, newId: string) {
-    if (this.nodeId === oldId) this.nodeId = newId;
-  }
-
-  pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
-    return !removedModuleIds.has(this.nodeId);
-  }
-}
-
 // ── UpdateExtensionCommand ──
 
 export class UpdateExtensionCommand implements Command {
@@ -840,16 +834,18 @@ export class UpdateExtensionCommand implements Command {
     public newValue: any,
   ) {}
 
-  async execute(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { [this.key]: this.newValue ?? undefined });
-    await updateModuleSpec(this.nodeId, { [this.key]: this.newValue ?? null });
-    if (this.key === "port_colors") editor.refreshEdgeColorsForNode(this.nodeId, this.newValue);
+  private async apply(editor: EditorState, value: any) {
+    await updateModuleSpec(this.nodeId, { [this.key]: value ?? null });
+    editor.props.svelteFlow.updateNodeData(this.nodeId, { [this.key]: value ?? undefined });
+    if (this.key === "port_colors") editor.refreshEdgeColorsForNode(this.nodeId, value);
   }
 
-  async undo(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { [this.key]: this.oldValue ?? undefined });
-    await updateModuleSpec(this.nodeId, { [this.key]: this.oldValue ?? null });
-    if (this.key === "port_colors") editor.refreshEdgeColorsForNode(this.nodeId, this.oldValue);
+  execute(editor: EditorState) {
+    return this.apply(editor, this.newValue);
+  }
+
+  undo(editor: EditorState) {
+    return this.apply(editor, this.oldValue);
   }
 
   remapId(oldId: string, newId: string) {
@@ -999,6 +995,10 @@ export function getOrCreateHistory(patchId: string, maxLength: number): CommandH
     historyCache.set(patchId, h);
   }
   return h;
+}
+
+export function markHistorySaved(patchId: string): void {
+  historyCache.get(patchId)?.markSaved();
 }
 
 export function removeHistory(patchId: string): void {
