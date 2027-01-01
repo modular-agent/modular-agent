@@ -19,6 +19,8 @@ const EMIT_MODULE_ERROR: &str = "ma:module_error";
 const EMIT_MODULE_IN: &str = "ma:module_in";
 const EMIT_MODULE_SPEC_UPDATED: &str = "ma:module_spec_updated";
 const EMIT_MODULE_STATUS_CHANGED: &str = "ma:module_status_changed";
+const EMIT_PATCH_ADDED: &str = "ma:patch_added";
+const EMIT_PATCH_SAVED: &str = "ma:patch_saved";
 const EMIT_PATCH_STRUCTURE_CHANGED: &str = "ma:patch_structure_changed";
 const EMIT_PATCH_LIST_CHANGED: &str = "ma:patch_list_changed";
 const EMIT_PATCH_REMOVED: &str = "ma:patch_removed";
@@ -112,18 +114,19 @@ fn handle_event(
         ModularAgentEvent::PatchStructureChanged { patch_id } => {
             emit_patch_structure_changed(app, origin, patch_id)?;
         }
-        ModularAgentEvent::PatchAdded {
-            name: Some(name), ..
-        } => {
-            // Named patches appear in the sidebar; refresh their parent folder.
-            emit_patch_list_changed(app, origin, parent_patch_path(&name))?;
+        ModularAgentEvent::PatchAdded { patch_id, name } => {
+            // Only named patches have a sidebar entry. All appear in Open Patches.
+            if let Some(name) = &name {
+                emit_patch_list_changed(app, origin.clone(), parent_patch_path(name))?;
+            }
+            emit_patch_lifecycle(app, EMIT_PATCH_ADDED, origin, patch_id, name)?;
         }
         ModularAgentEvent::PatchRemoved { patch_id, name } => {
             // Drop accumulated throttle state. The observer can't map module
             // ids to patches, so clear everything — losing state only means
             // the next event for a key emits immediately.
             throttle.lock().unwrap().clear();
-            emit_patch_removed(app, origin, patch_id, name)?;
+            emit_patch_lifecycle(app, EMIT_PATCH_REMOVED, origin, patch_id, name)?;
         }
         // Both directions land on one event: the frontend tracks a boolean, not
         // two separate signals.
@@ -148,8 +151,9 @@ fn handle_event(
             }
             emit_patch_list_changed(app, origin, new_parent)?;
         }
-        ModularAgentEvent::PatchSaved { patch_id: _, name } => {
-            emit_patch_list_changed(app, origin, parent_patch_path(&name))?;
+        ModularAgentEvent::PatchSaved { patch_id, name } => {
+            emit_patch_list_changed(app, origin.clone(), parent_patch_path(&name))?;
+            emit_patch_lifecycle(app, EMIT_PATCH_SAVED, origin, patch_id, Some(name))?;
         }
         _ => {}
     }
@@ -370,28 +374,29 @@ fn emit_patch_structure_changed(
     .context("Failed to emit patch structure changed message")
 }
 
-fn emit_patch_removed(
+fn emit_patch_lifecycle(
     app: &AppHandle,
+    event: &str,
     origin: Option<String>,
     patch_id: String,
     name: Option<String>,
 ) -> Result<()> {
     #[derive(Clone, Serialize)]
-    struct PatchRemovedMessage {
+    struct PatchLifecycleMessage {
         origin: Option<String>,
         patch_id: String,
         name: Option<String>,
     }
 
     app.emit(
-        EMIT_PATCH_REMOVED,
-        PatchRemovedMessage {
+        event,
+        PatchLifecycleMessage {
             origin,
             patch_id,
             name,
         },
     )
-    .context("Failed to emit patch removed message")
+    .with_context(|| format!("Failed to emit {event}"))
 }
 
 fn emit_patch_renamed(

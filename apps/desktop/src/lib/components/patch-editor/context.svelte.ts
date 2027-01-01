@@ -1141,9 +1141,11 @@ export class EditorState {
       if (result.changed) {
         this.nodes = result.nodes;
         this.edges = result.edges;
-        this.history.purgeInvalidated(result.removedModuleIds, result.removedConnKeys);
-        // Backend content diverged from the last save
-        this.history.savedIndex = -1;
+        this.history.reconcileExternalChange(
+          result.removedModuleIds,
+          result.removedConnKeys,
+          sharedPatchEvents.isStructureSaved(this.patch_id),
+        );
       }
       this.running = target.running;
     } catch (e) {

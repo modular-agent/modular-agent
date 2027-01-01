@@ -1,6 +1,6 @@
 import { goto } from "$app/navigation";
 
-import { removeHistory } from "$lib/components/patch-editor/history.svelte";
+import { markHistorySaved, removeHistory } from "$lib/components/patch-editor/history.svelte";
 
 export type Tab = { id: string; name: string };
 
@@ -23,6 +23,13 @@ class TabStore {
 
   setDirty(id: string, dirty: boolean) {
     this.dirtyMap[id] = dirty;
+  }
+
+  // An external save can arrive while the editor is unmounted.
+  markSaved(id: string) {
+    if (!this.tabs.some((t) => t.id === id)) return;
+    markHistorySaved(id);
+    this.setDirty(id, false);
   }
 
   closeTab(id: string) {

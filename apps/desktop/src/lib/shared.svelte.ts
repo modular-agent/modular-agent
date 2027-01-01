@@ -12,6 +12,7 @@ import type {
   ModuleStatusChangedMessage,
   PatchRemovedMessage,
   PatchRunningChangedMessage,
+  PatchSavedMessage,
   PatchStructureChangedMessage,
 } from "./types";
 
@@ -76,6 +77,23 @@ class SharedPatchEvents {
   // started from MCP, auto-start, or another window leaves the UI showing the
   // state it had when the tab was opened.
   runningChanged = $state<Record<string, { running: boolean; seq: number }>>({});
+
+  // A save can arrive before the debounced merge of the changes it wrote.
+  saved = $state<Record<string, number>>({});
+
+  onStructureChanged({ origin, patch_id }: PatchStructureChangedMessage) {
+    if (isExternalOrigin(origin)) this.structureChanged[patch_id] = ++eventSeq;
+  }
+
+  onSaved({ origin, patch_id }: PatchSavedMessage) {
+    if (!isExternalOrigin(origin)) return;
+    this.saved[patch_id] = ++eventSeq;
+    tabStore.markSaved(patch_id);
+  }
+
+  isStructureSaved(patchId: string) {
+    return (this.saved[patchId] ?? 0) > (this.structureChanged[patchId] ?? 0);
+  }
 }
 
 export const sharedPatchEvents = new SharedPatchEvents();
@@ -127,15 +145,17 @@ $effect.root(() => {
   });
 
   listen<PatchStructureChangedMessage>("ma:patch_structure_changed", (event) => {
-    if (!isExternalOrigin(event.payload.origin)) return;
-    const { patch_id } = event.payload;
-    sharedPatchEvents.structureChanged[patch_id] = ++eventSeq;
+    sharedPatchEvents.onStructureChanged(event.payload);
   });
 
   listen<PatchRunningChangedMessage>("ma:patch_running_changed", (event) => {
     if (!isExternalOrigin(event.payload.origin)) return;
     const { patch_id, running } = event.payload;
     sharedPatchEvents.runningChanged[patch_id] = { running, seq: ++eventSeq };
+  });
+
+  listen<PatchSavedMessage>("ma:patch_saved", ({ payload }) => {
+    sharedPatchEvents.onSaved(payload);
   });
 
   // Deliberately not origin-filtered: a sidebar delete goes through the plugin
