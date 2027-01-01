@@ -270,7 +270,7 @@ Module crates are linked through the generated `src-tauri/src/modules.rs`.
 - `modular-agent-std` - Standard utilities
 - `modular-agent-web`, `modular-agent-slack`, `modular-agent-sqlx`, etc.
 
-The standard modules live in `crates/` and use a workspace dependency. Other modules are
+The standard modules live in `crates/` and use relative path dependencies. Other modules are
 cloned from their own repositories into `custom_modules/` at the workspace root and linked
 from there by ma-config.
 
@@ -280,9 +280,9 @@ from there by ma-config.
 
 - Codegen generates `src-tauri/src/modules.rs` (do not edit manually) and updates `src-tauri/Cargo.toml`; `lib.rs` has `mod modules;` to link them.
 - Selected modules that ship a shared library (`native_libs` in their `ma-registry.yaml`, e.g. DuckDB) get `src-tauri/tauri.{windows,linux,macos}.conf.json`, which Tauri merges into `tauri.conf.json`: Windows / Linux as `bundle.resources` (next to the exe; `/usr/lib/<productName>/` on Linux, on the rpath set in `build.rs`), macOS as `bundle.macOS.frameworks`. The files are generated and gitignored — ma-config rewrites them every run and deletes them when the selection needs none, so platform-specific settings cannot go there. The paths point at `target/native-libs/`, where the module crate's build script copies the library; it declares `links` so that copy happens before tauri-build checks the resources.
-- core and the Tauri plugin are in-tree and always linked, so they are not selectable. In-tree modules (std) are emitted as `{ workspace = true }`; a feature override spells the path out instead, because cargo ignores a member's `default-features = false` when the workspace entry does not set it.
+- Core and JavaScript are always workspace dependencies, as is the Tauri plugin for Desktop. ma-config links std and llm by relative path. An explicit feature selection disables the crate defaults.
 - Out-of-tree modules are emitted as `path = "../../../custom_modules/<name>"` — clone them there by hand first (`custom_modules/README.md` lists the repositories), since the wizard only offers clones that exist; ma-config fails pointing at that README when a selected clone has gone missing, and with a fix-up message when a clone still depends on `modular-agent-core` from crates.io (two copies of core, no visible modules). Custom modules outside the registry keep an inline `path` of their own in `[dependencies]`.
-- Configuration is saved to `apps/desktop/ma-config.toml` (gitignored) with paths relative to the workspace root. The catalog is split: `tools/ma-config/registry.yaml` lists the in-tree modules (std) only, and each out-of-tree crate carries its own entry — description, features, conflicts, default selection — in an `ma-registry.yaml` at the root of its clone, which the wizard picks up by scanning `custom_modules/`.
+- Configuration is saved to `apps/desktop/ma-config.toml` (gitignored) with paths relative to the workspace root. The catalog is split: `tools/ma-config/registry.yaml` lists the in-tree modules (std and llm) only, and each out-of-tree crate carries its own entry — description, features, conflicts, default selection — in an `ma-registry.yaml` at the root of its clone, which the wizard picks up by scanning `custom_modules/`.
 - The selection lives only in `ma-config.toml`; the app's `Cargo.toml`, `modules.rs` and `Cargo.lock` changes are derived from it. To move a checkout with a selection to another commit, discard those changes (`git restore .`), check out, and regenerate with `ma-config <app> --apply` — don't carry them across in a stash.
 
 ## HTML Sanitization

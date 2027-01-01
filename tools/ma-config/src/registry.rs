@@ -25,8 +25,7 @@ pub struct Registry {
 pub struct KnownModule {
     pub name: String,
     pub description: String,
-    /// Lives in this workspace under `crates/`, so it is always a plain
-    /// workspace dependency with no source to choose.
+    /// Lives under `crates/` and is always linked by relative path.
     #[serde(default)]
     pub in_tree: bool,
     #[serde(default)]

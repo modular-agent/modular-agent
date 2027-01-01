@@ -94,7 +94,7 @@ cargo run --manifest-path ../../tools/ma-config/Cargo.toml -- desktop
 
 仕組み:
 
-- ウィザードは `src-tauri/Cargo.toml` を更新し、`src-tauri/src/modules.rs` を再生成します（このファイルを手で編集しないこと）。in-tree モジュールは `{ workspace = true }`、out-of-tree モジュールは `path = "../../../custom_modules/<name>"` として出力され、各 clone が workspace のメンバーになります。
+- ウィザードは `src-tauri/Cargo.toml` を更新し、`src-tauri/src/modules.rs` を再生成します（このファイルを手で編集しないこと）。`std` と `llm` は `../../../crates/` 以下の相対パスで指定し、Core、JavaScript、Tauri プラグインには `workspace = true` を使います。
 - 選択内容は `apps/desktop/ma-config.toml`（gitignored）に保存され、次回以降に再利用されます。`--apply` は対話ウィザードを経ずに、保存済みの選択からコード生成だけをやり直します。
 - 各 out-of-tree パッケージは、リポジトリルートの `ma-registry.yaml` で自身を記述します — 説明、選択可能な Cargo feature、デフォルト、他パッケージとの conflict。workspace は全メンバー分の依存を一度に解決するため、conflict チェックは両アプリ（desktop と CLI）の選択の和集合に対して行われます。
 

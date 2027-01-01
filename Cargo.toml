@@ -25,12 +25,12 @@ repository = "https://github.com/modular-agent/modular-agent"
 [workspace.dependencies]
 # In-tree crates: `path` is what the workspace builds against, `version` is what
 # a published crate records for its dependents. All in-tree crates share
-# `workspace.package.version`; keep these in step with it.
+# `workspace.package.version`. Keep these in step with it.
+# ma-config links the selectable std and llm packages by path so each app
+# can disable their default features independently of workspace inheritance.
 modular-agent-macros = { version = "0.37.0", path = "crates/modular-agent-macros" }
 modular-agent-core = { version = "0.37.0", path = "crates/modular-agent-core" }
 modular-agent-javascript = { version = "0.37.0", path = "crates/modular-agent-javascript" }
-modular-agent-std = { version = "0.37.0", path = "crates/modular-agent-std" }
-modular-agent-llm = { version = "0.37.0", path = "crates/modular-agent-llm" }
 tauri-plugin-modular-agent = { version = "0.37.0", path = "crates/tauri-plugin-modular-agent" }
 
 # Shared external dependencies. Crates whose feature sets diverge (e.g. tokio) keep their own entries.

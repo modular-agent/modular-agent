@@ -14,7 +14,7 @@ description: >-
 
 # Version bump (whole workspace)
 
-Every in-tree crate (macros, core, std, the Tauri plugin) and both apps (desktop,
+Every in-tree crate (macros, core, JavaScript, std, llm, the Tauri plugin) and both apps (desktop,
 cli) share one version. The crates take it through `version.workspace = true`, so their
 own `Cargo.toml` files never change; everything else that carries the number is listed
 below. `tools/ma-config` (outside the workspace), `apps/desktop/widget-kit` and
@@ -26,7 +26,7 @@ Paths are relative to the workspace root.
 
 | File | Field(s) |
 |------|----------|
-| `Cargo.toml` | `[workspace.package]` → `version`, and the `version` of the in-tree entries in `[workspace.dependencies]` |
+| `Cargo.toml` | `[workspace.package]` → `version`, and the `version` of the `[workspace.dependencies]` entries for macros, core, JavaScript and the Tauri plugin. The apps link std and llm by path only. |
 | `crates/tauri-plugin-modular-agent/package.json` | top-level `"version"` (npm `tauri-plugin-modular-agent-api`) |
 | `apps/desktop/package.json` | top-level `"version"` |
 | `apps/desktop/package-lock.json` | top-level `"version"`, `packages[""].version`, and `packages["../../crates/tauri-plugin-modular-agent"].version` |
@@ -58,7 +58,7 @@ Edit everything in the table except `Cargo.lock`, then run
 ```bash
 cargo metadata --no-deps --format-version 1 \
   | python -c "import json,sys;[print(p['name'],p['version']) for p in json.load(sys.stdin)['packages']]"
-grep -n 'version = "' Cargo.toml                                   # workspace.package + 5 deps -> NEW
+grep -n 'version = "' Cargo.toml                                   # workspace.package + 4 deps -> NEW
 grep -n '"version"' crates/tauri-plugin-modular-agent/package.json # -> NEW
 grep -n '"version"' apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json
 grep -n -A1 -e '"name": "modular-agent-desktop"' -e '"name": "tauri-plugin-modular-agent-api"' \
