@@ -13,14 +13,18 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::context::ModuleContext;
+use crate::sequence::StreamLink;
 use crate::value::Value;
 
 /// Queue capacity of a connection that does not set one.
 pub const DEFAULT_EDGE_CAPACITY: usize = 256;
 
 /// What a connection does with a value that arrives while its queue is full.
+/// Explicit starts and ends always wait for space and cannot be evicted.
+/// A single-value stream occupies one slot and can be dropped as a unit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgePolicy {
@@ -29,7 +33,8 @@ pub enum EdgePolicy {
     Wait,
     /// The arriving value is discarded.
     DropNew,
-    /// The oldest queued value is discarded to make room.
+    /// Replace the oldest queued value. If only boundaries are queued,
+    /// discard the arriving value.
     DropOld,
 }
 
@@ -54,9 +59,35 @@ pub(crate) enum Pushed {
     Closed,
 }
 
+/// Boundaries travel on the same FIFO as the values they delimit.
+#[derive(Debug)]
+pub(crate) enum Delivery {
+    Once(Value),
+    Start(StreamLink),
+    Item(StreamLink, Value),
+    End(StreamLink),
+}
+
+impl Delivery {
+    pub(crate) fn value(&self) -> Option<&Value> {
+        match self {
+            Self::Once(value) | Self::Item(_, value) => Some(value),
+            Self::Start(_) | Self::End(_) => None,
+        }
+    }
+
+    pub(crate) fn link(&self) -> Option<&StreamLink> {
+        match self {
+            Self::Once(_) => None,
+            Self::Start(link) | Self::Item(link, _) | Self::End(link) => Some(link),
+        }
+    }
+}
+
 struct EdgeState {
-    items: VecDeque<(ModuleContext, Value)>,
-    open: bool,
+    items: VecDeque<(ModuleContext, Delivery)>,
+    /// A writer opened before a stop must never reach a restarted consumer.
+    lifetime: Option<CancellationToken>,
 }
 
 pub(crate) struct EdgeQueue {
@@ -81,7 +112,7 @@ impl EdgeQueue {
             capacity: capacity.max(1),
             state: Mutex::new(EdgeState {
                 items: VecDeque::new(),
-                open: false,
+                lifetime: None,
             }),
             space: Notify::new(),
             wake,
@@ -99,49 +130,60 @@ impl EdgeQueue {
         (self.reported_depth.swap(depth, Ordering::Relaxed) != depth).then_some(depth)
     }
 
-    /// Queues a value without waiting. A full `Wait` queue hands it back.
-    // The error is the value itself, returned so the caller can wait and
+    pub(crate) fn stream_link(&self, owner: Option<CancellationToken>) -> Option<StreamLink> {
+        let state = self.state.lock();
+        Some(StreamLink::new(
+            state.lifetime.as_ref()?.child_token(),
+            owner,
+        ))
+    }
+
+    /// Queues a delivery without waiting. Returns it if it needs to wait.
+    // The error is the delivery itself, returned so the caller can wait and
     // push it again; boxing it would allocate on every full queue.
     #[allow(clippy::result_large_err)]
     pub(crate) fn try_push(
         &self,
         ctx: ModuleContext,
-        value: Value,
-    ) -> std::result::Result<Pushed, (ModuleContext, Value)> {
+        delivery: Delivery,
+    ) -> std::result::Result<Pushed, (ModuleContext, Delivery)> {
         let mut state = self.state.lock();
-        if !state.open {
+        if state.lifetime.is_none() || delivery.link().is_some_and(StreamLink::is_cancelled) {
             return Ok(Pushed::Closed);
         }
         let pushed = if state.items.len() < self.capacity {
             Pushed::Queued
+        } else if self.policy == EdgePolicy::Wait || delivery.value().is_none() {
+            return Err((ctx, delivery));
+        } else if self.policy == EdgePolicy::DropOld
+            && let Some(index) = state.items.iter().position(|(_, d)| d.value().is_some())
+        {
+            state.items.remove(index);
+            Pushed::DroppedOld
         } else {
-            match self.policy {
-                EdgePolicy::Wait => return Err((ctx, value)),
-                EdgePolicy::DropNew => return Ok(Pushed::DroppedNew),
-                EdgePolicy::DropOld => {
-                    state.items.pop_front();
-                    Pushed::DroppedOld
-                }
-            }
+            return Ok(Pushed::DroppedNew);
         };
-        state.items.push_back((ctx, value));
+        if let Delivery::End(link) = &delivery {
+            link.end_queued();
+        }
+        state.items.push_back((ctx, delivery));
         drop(state);
         self.wake.notify_one();
         Ok(pushed)
     }
 
-    /// Queues a value, waiting for room on a full `Wait` queue.
+    /// Queues a delivery, waiting for room when required.
     ///
     /// `on_stall` runs once if the wait lasts longer than `stall_after`; the
     /// wait itself continues until there is room or the queue closes.
     pub(crate) async fn push(
         &self,
         ctx: ModuleContext,
-        value: Value,
+        delivery: Delivery,
         stall_after: Duration,
         on_stall: impl FnOnce() + Send,
     ) -> Pushed {
-        let mut item = (ctx, value);
+        let mut item = (ctx, delivery);
         let mut on_stall = Some(on_stall);
         let mut deadline = None;
         loop {
@@ -172,22 +214,27 @@ impl EdgeQueue {
         }
     }
 
-    fn pop(&self) -> Option<(ModuleContext, Value)> {
+    fn pop(&self) -> Option<(ModuleContext, Delivery)> {
         let item = self.state.lock().items.pop_front()?;
         self.space.notify_waiters();
         Some(item)
     }
 
     fn open(&self) {
-        self.state.lock().open = true;
+        self.state
+            .lock()
+            .lifetime
+            .get_or_insert_with(CancellationToken::new);
     }
 
     /// Discards what is queued and makes waiting producers give up. Returns
-    /// the number of values discarded.
+    /// the number of deliveries discarded, including explicit boundaries.
     fn close(&self) -> usize {
         let dropped = {
             let mut state = self.state.lock();
-            state.open = false;
+            if let Some(lifetime) = state.lifetime.take() {
+                lifetime.cancel();
+            }
             state.items.drain(..).count()
         };
         self.space.notify_waiters();
@@ -276,7 +323,7 @@ impl Inlet {
     /// Yields nothing to a consumer the inlet is no longer open for: when a
     /// module is restarted, the loop being replaced must not take what was
     /// sent to its successor.
-    pub(crate) fn pop(&self, owner: u64) -> Option<(String, ModuleContext, Value)> {
+    pub(crate) fn pop(&self, owner: u64) -> Option<(String, ModuleContext, Delivery)> {
         let mut state = self.state.lock();
         if state.owner != owner {
             return None;
@@ -317,12 +364,17 @@ mod tests {
     }
 
     async fn push(edge: &EdgeQueue, n: i64) -> Pushed {
-        edge.push(ModuleContext::new(), Value::integer(n), NEVER, || {})
-            .await
+        edge.push(
+            ModuleContext::new(),
+            Delivery::Once(Value::integer(n)),
+            NEVER,
+            || {},
+        )
+        .await
     }
 
     fn pop(inlet: &Inlet) -> Option<i64> {
-        inlet.pop(OWNER).and_then(|(_, _, value)| value.as_i64())
+        inlet.pop(OWNER).and_then(|(_, _, d)| d.value()?.as_i64())
     }
 
     #[tokio::test]
@@ -361,6 +413,19 @@ mod tests {
         assert_eq!(push(&edge, 3).await, Pushed::DroppedOld);
         assert_eq!(pop(&inlet), Some(3));
         assert_eq!(pop(&inlet), None);
+    }
+
+    #[tokio::test]
+    async fn drop_policies_never_replace_a_queued_boundary() {
+        for policy in [EdgePolicy::DropNew, EdgePolicy::DropOld] {
+            let (inlet, edge) = inlet_with(policy, 1);
+            let link = edge.stream_link(None).unwrap();
+            for boundary in [Delivery::Start(link.clone()), Delivery::End(link.clone())] {
+                edge.try_push(ModuleContext::new(), boundary).unwrap();
+                assert_eq!(push(&edge, 1).await, Pushed::DroppedNew);
+                assert!(inlet.pop(OWNER).unwrap().2.value().is_none());
+            }
+        }
     }
 
     #[tokio::test]
@@ -438,13 +503,14 @@ mod tests {
     async fn try_push_hands_back_the_value_when_full() {
         let (inlet, edge) = inlet_with(EdgePolicy::Wait, 1);
         assert_eq!(
-            edge.try_push(ModuleContext::new(), Value::integer(1)).ok(),
+            edge.try_push(ModuleContext::new(), Delivery::Once(Value::integer(1)))
+                .ok(),
             Some(Pushed::Queued)
         );
         let (_, value) = edge
-            .try_push(ModuleContext::new(), Value::integer(2))
+            .try_push(ModuleContext::new(), Delivery::Once(Value::integer(2)))
             .unwrap_err();
-        assert_eq!(value.as_i64(), Some(2));
+        assert_eq!(value.value().unwrap().as_i64(), Some(2));
         assert_eq!(pop(&inlet), Some(1));
     }
 
@@ -456,7 +522,7 @@ mod tests {
 
         let blocked = edge.push(
             ModuleContext::new(),
-            Value::integer(2),
+            Delivery::Once(Value::integer(2)),
             Duration::from_millis(20),
             {
                 let stalls = stalls.clone();
@@ -513,7 +579,7 @@ mod tests {
         assert_eq!(pop(&inlet), None);
         let taken = inlet
             .pop(OWNER + 1)
-            .and_then(|(_, _, value)| value.as_i64());
+            .and_then(|(_, _, d)| d.value()?.as_i64());
         assert_eq!(taken, Some(1));
     }
 

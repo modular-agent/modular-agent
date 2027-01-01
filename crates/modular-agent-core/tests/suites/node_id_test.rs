@@ -1,14 +1,10 @@
 extern crate modular_agent_core as ma;
 
-use ma::{ConnectionSpec, ModularAgent, ModuleSpec, PatchSpec, Sharing};
+use ma::{ConnectionSpec, ModularAgent, ModuleSpec, PatchSpec};
 
 use crate::common;
 
 const COUNTER_DEF: &str = common::modules::CounterModule::DEF_NAME;
-const EXTERNAL_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
-const EXTERNAL_OUT_DEF: &str = "modular_agent_core::channel_module::ExternalChannelOutModule";
-const LOCAL_IN_DEF: &str = "modular_agent_core::channel_module::LocalChannelInModule";
-const LOCAL_OUT_DEF: &str = "modular_agent_core::channel_module::LocalChannelOutModule";
 
 fn counter(id: &str) -> ModuleSpec {
     ModuleSpec {
@@ -218,21 +214,16 @@ async fn added_modules_get_node_ids() {
 }
 
 #[tokio::test]
-async fn shared_is_saved_and_restored() {
+async fn shared_round_trips_as_an_extension() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
     let dir = tempfile::tempdir().unwrap();
 
-    let with_shared = |id: &str, shared| ModuleSpec {
-        shared,
-        ..counter(id)
-    };
+    let mut node = counter("a");
+    node.extensions
+        .insert("shared".into(), serde_json::json!(true));
     let spec = PatchSpec {
-        modules: vec![
-            with_shared("on", Some(true)),
-            with_shared("off", Some(false)),
-            with_shared("unset", None),
-        ],
+        modules: vec![node],
         ..Default::default()
     };
     let patch_id = ma.add_patch(spec).unwrap();
@@ -241,62 +232,29 @@ async fn shared_is_saved_and_restored() {
     let json = save(&ma, &patch_id, &path).await;
     let file: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(file["modules"][0]["shared"], serde_json::json!(true));
-    assert_eq!(file["modules"][1]["shared"], serde_json::json!(false));
-    assert!(file["modules"][2].get("shared").is_none());
 
     let reloaded_id = ma
         .open_patch_from_file(path.to_str().unwrap(), None)
         .await
         .unwrap();
     let reloaded = ma.get_patch_spec(&reloaded_id).await.unwrap();
-    let shared: Vec<Option<bool>> = reloaded.modules.iter().map(|m| m.shared).collect();
-    assert_eq!(shared, vec![Some(true), Some(false), None]);
-
-    // Settable through an update; null goes back to the type's default.
-    let module_id = reloaded.modules[2].id.clone();
-    ma.update_module_spec(&module_id, &serde_json::json!({ "shared": true }))
+    let module_id = &reloaded.modules[0].id;
+    assert_eq!(reloaded.modules[0].extensions["shared"], true);
+    ma.update_module_spec(module_id, &serde_json::json!({ "shared": false }))
         .await
         .unwrap();
-    let spec = ma.get_module_spec(&module_id).await.unwrap();
-    assert_eq!(spec.shared, Some(true));
-    assert!(!spec.extensions.contains_key("shared"));
-    ma.update_module_spec(&module_id, &serde_json::json!({ "shared": null }))
+    let spec = ma.get_module_spec(module_id).await.unwrap();
+    assert_eq!(spec.extensions["shared"], false);
+    ma.update_module_spec(module_id, &serde_json::json!({ "shared": null }))
         .await
         .unwrap();
-    assert_eq!(ma.get_module_spec(&module_id).await.unwrap().shared, None);
-
-    ma.quit();
-}
-
-#[tokio::test]
-async fn types_that_cannot_be_copied_are_always_shared() {
-    let ma = ModularAgent::init().unwrap();
-    ma.ready().await.unwrap();
-
-    let sharing = |def_name: &str| ma.get_module_definition(def_name).unwrap().sharing;
-    assert_eq!(sharing(EXTERNAL_IN_DEF), Sharing::AlwaysShared);
-    assert_eq!(sharing(EXTERNAL_OUT_DEF), Sharing::AlwaysShared);
-    assert_eq!(
-        sharing(ma::tool::CustomToolModule::DEF_NAME),
-        Sharing::AlwaysShared
+    assert!(
+        !ma.get_module_spec(module_id)
+            .await
+            .unwrap()
+            .extensions
+            .contains_key("shared")
     );
-    assert_eq!(sharing(LOCAL_IN_DEF), Sharing::PerInstance);
-    assert_eq!(sharing(LOCAL_OUT_DEF), Sharing::PerInstance);
-    assert_eq!(sharing(COUNTER_DEF), Sharing::PerInstance);
-
-    // A node cannot opt out: the setting is dropped on load.
-    let spec = PatchSpec {
-        modules: vec![ModuleSpec {
-            id: "in".into(),
-            def_name: EXTERNAL_IN_DEF.into(),
-            shared: Some(false),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let patch_id = ma.add_patch(spec).unwrap();
-    let loaded = ma.get_patch_spec(&patch_id).await.unwrap();
-    assert_eq!(loaded.modules[0].shared, None);
 
     ma.quit();
 }

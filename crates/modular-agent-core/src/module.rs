@@ -10,6 +10,7 @@ use crate::context::ModuleContext;
 use crate::error::{Error, Result};
 use crate::modular_agent::ModularAgent;
 use crate::runtime::runtime;
+use crate::sequence::{StreamReceiver, StreamStart};
 use crate::spec::ModuleSpec;
 use crate::value::Value;
 
@@ -134,6 +135,14 @@ pub trait Module: Send + Sync + 'static {
     /// Called once the modules started along with this one are all up.
     async fn patch_started(&mut self) -> Result<()>;
 
+    /// Opens a receiver for one input stream. See [`AsModule::open_stream`].
+    async fn open_stream(
+        &mut self,
+        _start: StreamStart,
+    ) -> Result<Option<Box<dyn StreamReceiver>>> {
+        Ok(None)
+    }
+
     /// Processes an input message.
     ///
     /// Called when the module receives a value on an input port.
@@ -234,9 +243,7 @@ pub trait HasModuleData {
 /// [`ctx.cancel_token()`](crate::ModuleContext::cancel_token) at long awaits
 /// to wind down promptly.
 ///
-/// What a module emits to close an aborted flow — the final message that
-/// replaces a dangling partial in history, the results that answer pending
-/// tool calls — has to reach the end of the graph all the same. Emit it with
+/// To deliver a final value after aborting a flow, emit it with
 /// [`ctx.with_wind_down()`](crate::ModuleContext::with_wind_down): values
 /// carrying the mark are processed, and the mark stays on whatever
 /// downstream modules emit from them. A module that receives one and starts
@@ -285,6 +292,20 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
     /// value waits in their queue.
     async fn patch_started(&mut self) -> Result<()> {
         Ok(())
+    }
+
+    /// Called once at the start of each input stream, even for an empty
+    /// stream or a single value. Return a receiver to handle its values and
+    /// successful end. Each receiver owns its state, so other streams may
+    /// open and finish on this port while this one is still in progress.
+    ///
+    /// The default (`None`) sends each value to [`process`](Self::process).
+    /// The module decides which output streams to open, if any.
+    async fn open_stream(
+        &mut self,
+        _start: StreamStart,
+    ) -> Result<Option<Box<dyn StreamReceiver>>> {
+        Ok(None)
     }
 
     /// Processes an input message.
@@ -422,24 +443,16 @@ impl<T: AsModule> Module for T {
         Ok(())
     }
 
+    async fn open_stream(&mut self, start: StreamStart) -> Result<Option<Box<dyn StreamReceiver>>> {
+        <T as AsModule>::open_stream(self, start).await
+    }
+
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
-        if let Err(e) = <T as AsModule>::process(self, ctx.clone(), port, value).await {
-            self.ma()
-                .emit_module_error(self.id().to_string(), e.to_string());
-            self.ma()
-                .send_module_out(
-                    self.id().to_string(),
-                    ctx,
-                    "err".to_string(),
-                    Value::Error(Arc::new(e.clone())),
-                )
-                .await
-                .unwrap_or_else(|e| {
-                    log::error!("Failed to send error message for {}: {}", self.id(), e);
-                });
-            return Err(e);
+        let result = <T as AsModule>::process(self, ctx.clone(), port, value).await;
+        if let Err(e) = &result {
+            report_input_error(self, ctx, e).await;
         }
-        Ok(())
+        result
     }
 
     fn get_global_configs(&self) -> Option<ModuleConfigs> {
@@ -452,6 +465,25 @@ impl<T: AsModule> Module for T {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+pub(crate) async fn report_input_error(module: &dyn Module, ctx: ModuleContext, error: &Error) {
+    let id = module.id();
+    module
+        .ma()
+        .emit_module_error(id.to_string(), error.to_string());
+    if let Err(e) = module
+        .ma()
+        .send_module_out(
+            id.to_string(),
+            ctx,
+            "err".into(),
+            Value::Error(Arc::new(error.clone())),
+        )
+        .await
+    {
+        log::error!("Failed to send error message for {id}: {e}");
     }
 }
 

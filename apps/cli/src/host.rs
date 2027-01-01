@@ -9,7 +9,6 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use axum::http::StatusCode;
 use axum::routing::get;
-use modular_agent_core::mcp::{register_tools_from_mcp_json, shutdown_all_mcp_connections};
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
 use modular_agent_core::workspace::{
     OpenOptions, Settings, SettingsSource, WarningKind, Workspace,
@@ -63,11 +62,9 @@ struct Http {
 
 impl Host {
     /// Initializes the runtime, applies the global configs in effect for the
-    /// workspace, registers the workspace's MCP tools and starts listening.
+    /// workspace and starts listening.
     /// Without `--workspace` the current directory is the workspace, so the
-    /// user's settings apply to every run. No patch runs yet, so a failure
-    /// here leaves nothing to clean up but the MCP server processes, which
-    /// are stopped before returning the error.
+    /// user's settings apply to every run.
     pub(crate) async fn start(
         workspace: Option<PathBuf>,
         overrides: Option<Settings>,
@@ -83,33 +80,16 @@ impl Host {
         let workspace = open_workspace(&ma, workspace, overrides)?;
 
         let ready = Arc::new(AtomicBool::new(false));
-        let http = async {
-            register_mcp_tools(&workspace).await?;
-            match server.listen {
-                Some(addr) => {
-                    let patches_dir = if explicit {
-                        Some(workspace.patches_dir())
-                    } else {
-                        fallback_patches_dir
-                    };
-                    Ok(Some(
-                        listen(&ma, addr, server, patches_dir, ready.clone()).await?,
-                    ))
-                }
-                None => Ok(None),
+        let http = match server.listen {
+            Some(addr) => {
+                let patches_dir = if explicit {
+                    Some(workspace.patches_dir())
+                } else {
+                    fallback_patches_dir
+                };
+                Some(listen(&ma, addr, server, patches_dir, ready.clone()).await?)
             }
-        }
-        .await;
-        let http = match http {
-            Ok(http) => http,
-            Err(e) => {
-                // rmcp kills a dropped child process from a spawned task, which
-                // the exiting runtime may never run.
-                if let Err(e) = shutdown_all_mcp_connections().await {
-                    log::error!("Failed to stop MCP servers: {e}");
-                }
-                return Err(e);
-            }
+            None => None,
         };
 
         Ok(Self {
@@ -211,22 +191,6 @@ fn apply_global_configs(ma: &ModularAgent, workspace: &Workspace) -> Result<()> 
     }
     if errors > 0 {
         bail!("{errors} setting(s) cannot be applied");
-    }
-    Ok(())
-}
-
-/// Registers the tools of the MCP servers in the workspace's `mcp.json`, if
-/// it has one.
-async fn register_mcp_tools(workspace: &Workspace) -> Result<()> {
-    let path = workspace.mcp_json_path();
-    if !path.exists() {
-        return Ok(());
-    }
-    let tools = register_tools_from_mcp_json(&path)
-        .await
-        .with_context(|| format!("Failed to register MCP tools from {}", path.display()))?;
-    for tool in &tools {
-        log::info!(target: "modular_agent::events", "registered MCP tool {tool}");
     }
     Ok(())
 }

@@ -13,7 +13,6 @@ body:
         - core (crates/modular-agent-core)
         - macros (crates/modular-agent-macros)
         - std (crates/modular-agent-std)
-        - llm (crates/modular-agent-llm)
         - tauri-plugin (crates/tauri-plugin-modular-agent)
         - ma-config (tools/ma-config)
         - Other / not sure

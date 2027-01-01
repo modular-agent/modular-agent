@@ -1,0 +1,350 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**03 Zip, Merge and CombineLatest**\n\nPress the button to alternate between the two inputs. Zip pairs items by position, Merge follows arrival order and CombineLatest pairs the latest values."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "source",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 576
+    },
+    {
+      "id": "run-sample",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 576
+    },
+    {
+      "id": "json-sample",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[1,10,2,20,3]"
+      },
+      "x": 300,
+      "y": 576
+    },
+    {
+      "id": "parse-sample",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 576
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 600,
+      "y": 864
+    },
+    {
+      "id": "split",
+      "def_name": "modular_agent_std::stream::DistributeModule",
+      "configs": {
+        "n": 2
+      },
+      "x": 1200,
+      "y": 576
+    },
+    {
+      "id": "in-left",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "left"
+      },
+      "x": 1200,
+      "y": 0
+    },
+    {
+      "id": "in-right",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "right"
+      },
+      "x": 1200,
+      "y": 1152
+    },
+    {
+      "id": "zip",
+      "def_name": "modular_agent_std::stream::ZipModule",
+      "x": 1500,
+      "y": 0
+    },
+    {
+      "id": "collect-zip",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1800,
+      "y": 0
+    },
+    {
+      "id": "show-collect-ziparray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Zip",
+      "x": 2100,
+      "y": 0,
+      "width": 480
+    },
+    {
+      "id": "tag-zip",
+      "def_name": "modular_agent_std::data::ToObjectModule",
+      "configs": {
+        "key": "zip"
+      },
+      "x": 2100,
+      "y": 288
+    },
+    {
+      "id": "merge",
+      "def_name": "modular_agent_std::stream::MergeModule",
+      "x": 1500,
+      "y": 576
+    },
+    {
+      "id": "collect-merge",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1800,
+      "y": 576
+    },
+    {
+      "id": "show-collect-mergearray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Merge",
+      "x": 2100,
+      "y": 576,
+      "width": 480
+    },
+    {
+      "id": "tag-merge",
+      "def_name": "modular_agent_std::data::ToObjectModule",
+      "configs": {
+        "key": "merge"
+      },
+      "x": 2100,
+      "y": 864
+    },
+    {
+      "id": "combinelatest",
+      "def_name": "modular_agent_std::stream::CombineLatestModule",
+      "x": 1500,
+      "y": 1152
+    },
+    {
+      "id": "collect-combinelatest",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1800,
+      "y": 1152
+    },
+    {
+      "id": "show-collect-combinelatestarray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "CombineLatest",
+      "x": 2100,
+      "y": 1152,
+      "width": 480
+    },
+    {
+      "id": "tag-combinelatest",
+      "def_name": "modular_agent_std::data::ToObjectModule",
+      "configs": {
+        "key": "combinelatest"
+      },
+      "x": 2100,
+      "y": 1440
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 2700,
+      "y": 864
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-sample",
+      "source_handle": "unit",
+      "target": "json-sample",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-sample",
+      "source_handle": "string",
+      "target": "parse-sample",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-sample",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "split",
+      "target_handle": "value"
+    },
+    {
+      "source": "split",
+      "source_handle": "0",
+      "target": "zip",
+      "target_handle": "left"
+    },
+    {
+      "source": "split",
+      "source_handle": "1",
+      "target": "zip",
+      "target_handle": "right"
+    },
+    {
+      "source": "in-left",
+      "source_handle": "value",
+      "target": "zip",
+      "target_handle": "left"
+    },
+    {
+      "source": "in-right",
+      "source_handle": "value",
+      "target": "zip",
+      "target_handle": "right"
+    },
+    {
+      "source": "zip",
+      "source_handle": "value",
+      "target": "collect-zip",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-zip",
+      "source_handle": "array",
+      "target": "show-collect-ziparray",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-zip",
+      "source_handle": "array",
+      "target": "tag-zip",
+      "target_handle": "value"
+    },
+    {
+      "source": "split",
+      "source_handle": "0",
+      "target": "merge",
+      "target_handle": "left"
+    },
+    {
+      "source": "split",
+      "source_handle": "1",
+      "target": "merge",
+      "target_handle": "right"
+    },
+    {
+      "source": "in-left",
+      "source_handle": "value",
+      "target": "merge",
+      "target_handle": "left"
+    },
+    {
+      "source": "in-right",
+      "source_handle": "value",
+      "target": "merge",
+      "target_handle": "right"
+    },
+    {
+      "source": "merge",
+      "source_handle": "value",
+      "target": "collect-merge",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-merge",
+      "source_handle": "array",
+      "target": "show-collect-mergearray",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-merge",
+      "source_handle": "array",
+      "target": "tag-merge",
+      "target_handle": "value"
+    },
+    {
+      "source": "split",
+      "source_handle": "0",
+      "target": "combinelatest",
+      "target_handle": "left"
+    },
+    {
+      "source": "split",
+      "source_handle": "1",
+      "target": "combinelatest",
+      "target_handle": "right"
+    },
+    {
+      "source": "in-left",
+      "source_handle": "value",
+      "target": "combinelatest",
+      "target_handle": "left"
+    },
+    {
+      "source": "in-right",
+      "source_handle": "value",
+      "target": "combinelatest",
+      "target_handle": "right"
+    },
+    {
+      "source": "combinelatest",
+      "source_handle": "value",
+      "target": "collect-combinelatest",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-combinelatest",
+      "source_handle": "array",
+      "target": "show-collect-combinelatestarray",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-combinelatest",
+      "source_handle": "array",
+      "target": "tag-combinelatest",
+      "target_handle": "value"
+    },
+    {
+      "source": "tag-zip",
+      "source_handle": "value",
+      "target": "out-output",
+      "target_handle": "value"
+    },
+    {
+      "source": "tag-merge",
+      "source_handle": "value",
+      "target": "out-output",
+      "target_handle": "value"
+    },
+    {
+      "source": "tag-combinelatest",
+      "source_handle": "value",
+      "target": "out-output",
+      "target_handle": "value"
+    }
+  ]
+}

@@ -22,7 +22,7 @@
 
 modular-agent-core は [Modular Agent](https://github.com/modular-agent/modular-agent) プロジェクトのオーケストレーションエンジンです。モジュールは **Patch** — JSON で定義される、接続されたモジュールのグラフ — として配線され、値はその中を非同期にストリームします。このクレートはランタイム（モジュールのライフサイクル、メッセージルーティング、パッチのロード）とモジュール定義用の `#[modular_agent]` マクロを提供します。依存関係を意図的に最小限に抑えており、CLI ツール、デスクトップアプリ、サーバーに組み込めます。
 
-モジュールの実装は別クレートにあります: 同一リポジトリ内の [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std)（ユーティリティ）と [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm)（LLM 連携）、および各自のリポジトリで増え続ける[モジュールライブラリ](https://github.com/modular-agent/modular-agent/blob/main/README_ja.md#モジュールライブラリ)群です。[Modular Agent デスクトップアプリ](https://github.com/modular-agent/modular-agent/tree/main/apps/desktop)は、このクレートの上に構築されたビジュアルエディタです。
+モジュールの実装は別クレートにあります: 同一リポジトリ内の [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std)（ユーティリティ）、および各自のリポジトリで増え続ける[モジュールライブラリ](https://github.com/modular-agent/modular-agent/blob/main/README_ja.md#モジュールライブラリ)群です。[Modular Agent デスクトップアプリ](https://github.com/modular-agent/modular-agent/tree/main/apps/desktop)は、このクレートの上に構築されたビジュアルエディタです。
 
 ## インストール
 
@@ -35,7 +35,7 @@ modular-agent-core = "0.35"
 
 ```toml
 [dependencies]
-modular-agent-core = { version = "0.35", default-features = false, features = ["llm"] }
+modular-agent-core = { version = "0.35", default-features = false }
 ```
 
 ## クイックスタート
@@ -90,8 +90,6 @@ async fn main() -> Result<(), Error> {
 **`ModuleDefinition`** は `#[modular_agent]` マクロが生成・登録する設計図です: kind、title、description、category、UI ヒント、ポート一覧、config spec（各 config キーの型とデフォルト値）。**`ModuleSpec`** はパッチ内の定義のインスタンス 1 つです: id、定義を参照する `def_name`、そのインスタンスのポートと config 値、位置などのエディタメタデータ。
 
 モジュールには id が 2 つあります。パッチファイルの `id` は**ノード id** です: 保存と読み込みをまたいで変わらず、connections はこれを参照します。読み込んだパッチに追加したモジュールには、ランダムな 16 桁の hex のノード id が付きます。手で書いた id はそのまま使われます。読み込んだパッチの `id` は**実行時 id** です: プロセス内で一意で、読み込みのたびに振り直され、ノード id は `node_id` に入ります。`PatchSpec::to_json` はファイルの形で書き出します。
-
-spec の `shared` は、そのノードをパッチの全インスタンスで共有するか、インスタンスごとに複製するかを表します。指定がなければ定義の `sharing` に従います（既定の `per_instance`、`shared`、ノードから変更できない `always_shared`）。現在パッチは 1 つのインスタンスで動くので、この指定は保存されるだけで、動作にはまだ影響しません。
 
 古い定義に対して書かれたパッチを開くと、`reconcile_spec()` が各 spec を移行します: 欠けている config キーは現在のデフォルト値で埋められ、定義に存在しなくなったキーは `_` 接頭辞にリネームされ（モジュールは `new()` の中で一度だけ読み取れるため lazy migration が可能。その後は取り除かれる）、ポートと config spec は現在の定義で上書きされます。
 
@@ -156,12 +154,11 @@ spec の `shared` は、そのノードをパッチの全インスタンスで�
 | `Array` | 値の順序付き配列 |
 | `Object` | 文字列キーの値マップ |
 | `Tensor` | `f32` テンソル。埋め込みなどに |
-| `Message` | LLM チャットメッセージ（`llm` feature） |
 | `Error` | 値として運ばれる `Error` |
 
 ### ModuleContext
 
-外部トリガごとに `ModuleContext` が 1 つ生成され、そこから生じた値とともに移動して、モジュールをまたぐ 1 つのフローをエンドツーエンドで識別します。パッチスコープの変数、ネストした map 操作の分岐系譜を追跡するフレームスタック（フレームごとに index と length）、長時間処理をキャンセルするための任意の `CancellationToken` を運びます。
+外部入力ごとに生成される `ModuleContext` は、値と一緒にモジュール間を移動します。フローを識別する ID、変数、キャンセル用の `CancellationToken`、中断後も終了通知を届けるためのフラグを保持します。
 
 ### 組み込みのチャネルモジュール
 
@@ -230,7 +227,7 @@ impl AsModule for RepeatModule {
 - config マクロ: `string_config`、`integer_config`、`number_config`、`boolean_config`、`text_config`、`object_config`、`array_config`。
 - 任意のライフサイクルメソッド: `start()`、`stop()`、一緒に起動されたモジュールがすべて入力を受け取れるようになってから呼ばれる `patch_started()`（起動時の値はここで出す）、および実行時の config 変更に反応する `configs_changed()`。
 
-参照実装: in-tree の [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) と [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm)、独立したモジュール crate の例として [SlackPostModule](https://github.com/modular-agent/modular-agent-slack/blob/main/src/modules.rs)。
+参照実装: in-tree の [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std)、独立したモジュール crate の例として [SlackPostModule](https://github.com/modular-agent/modular-agent-slack/blob/main/src/modules.rs)。
 
 ## パッチを実行する
 
@@ -282,9 +279,6 @@ for (name, err) in ws.auto_start(&ma).await {
 | ----------------- | ---------- | ----------------------------------------------------- |
 | `file`            | 有効       | Patch のファイル読み込みサポート                      |
 | `image`           | 有効       | photon-rs による画像処理                              |
-| `llm`             | 有効       | Message / ToolCall 型による LLM 連携                  |
-| `mcp`             | 有効       | Model Context Protocol 連携                           |
-| `mcp-http-client` | 無効       | リモート MCP サーバー用 streamable HTTP クライアント  |
 | `mcp-server`      | 無効       | 内蔵 MCP サーバー（`file` を含む）                    |
 | `workspace`       | 無効       | ワークスペースのディレクトリ: `.modular_agent/` 内の階層化された settings.json と patches/（`file` を含む） |
 | `test-utils`      | 無効       | テストユーティリティ                                  |
@@ -334,7 +328,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 
 たとえば次のように依頼します:
 
-> Slack チャンネルを listen して、メッセージを Chat モジュールに送り、返答をチャンネルに投稿するフローを作って
+> 外部チャネル input に書いた値を、そのまま外部チャネル output に送るパッチを作ってください。
 
 サーバーは 17 のツールを公開します:
 
@@ -343,7 +337,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 - **モジュール / 接続編集** — `add_module`、`update_module_spec`、`set_module_configs`、`remove_module`、`add_connection`、`remove_connection`
 - **実行・検証** — `start_patch`、`stop_patch`、`write_channel`、`get_module_errors`、`get_external_outputs`
 
-典型的なセッション: `list_module_definitions` でカタログを取得し、`create_patch` → `add_module` ×4（Slack Listener / Slack To Message / Chat / Slack Post）→ `add_connection` ×3 → `save_patch`。さらに `start_patch` で実行し、`write_channel` でテスト値を投入して `get_external_outputs` / `get_module_errors` をポーリングすれば、フローをエンドツーエンドで動作確認できます。両ポーリングツールは `latest_seq`（そのレスポンスで返した最後のレコードの seq）を返し、次の呼び出しで `since_seq` として渡すと新しいレコードだけを受け取れます。`dropped > 0` はイベントコレクタが broadcast ストリームに追いつけず、一部のイベントをキャプチャできなかったことを示します。なお、キャプチャバッファ自体は種別ごとに最新 200 レコードのみ保持するため、ポーリングが間に合わなかったレコードは `dropped` に反映されずに押し出されることがあります。構造変更は `ModularAgentEvent::PatchStructureChanged` を emit するため、ホスト（modular-agent-desktop など）は UI をライブ更新できます。
+典型的なセッション: `list_module_definitions` でカタログを取得し、`create_patch` → `add_module` ×2 (ExternalChannelIn, ExternalChannelOut) → `add_connection` → `save_patch`。さらに `start_patch` で実行し、`write_channel` でテスト値を投入して `get_external_outputs` / `get_module_errors` をポーリングすれば、フローをエンドツーエンドで動作確認できます。両ポーリングツールは `latest_seq`（そのレスポンスで返した最後のレコードの seq）を返し、次の呼び出しで `since_seq` として渡すと新しいレコードだけを受け取れます。`dropped > 0` はイベントコレクタが broadcast ストリームに追いつけず、一部のイベントをキャプチャできなかったことを示します。なお、キャプチャバッファ自体は種別ごとに最新 200 レコードのみ保持するため、ポーリングが間に合わなかったレコードは `dropped` に反映されずに押し出されることがあります。構造変更は `ModularAgentEvent::PatchStructureChanged` を emit するため、ホスト（modular-agent-desktop など）は UI をライブ更新できます。
 
 `mcp_router` は Router を作るだけで、listener はホストが持ち、どこで待ち受けるかもホストが決めます。`token` を設定した場合、すべてのリクエストに `Authorization: Bearer <token>` ヘッダーが必須で、ない場合は 401 で拒否されます。トークンなしでは認証がないため、loopback での待ち受けに留めてください。`Host` が loopback でも `allowed_hosts` にも無いリクエストは拒否されます（DNS rebinding 対策）。`modular-agent-desktop` では Settings → Core から `127.0.0.1` で公開し（トークンは自動生成）、`ma` では `--listen` で公開します。`ma` はトークンを `MA_TOKEN` から読み、loopback 以外での待ち受けにはこれを必須とします。
 
@@ -361,8 +355,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 
 ### In-tree モジュールライブラリ
 
-- [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) - 標準ユーティリティモジュール (50+)
-- [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) - LLM 連携（OpenAI、Claude）
+- [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) - 標準ユーティリティモジュール
 
 さらに多くのモジュールライブラリ — Web、メッセージング、メディア、データベース — が各自のリポジトリにあります。[全一覧](https://github.com/modular-agent/modular-agent/blob/main/README_ja.md#モジュールライブラリ)を参照してください。
 

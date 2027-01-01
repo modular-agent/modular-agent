@@ -3,5 +3,4 @@
 //! Each `use` pulls in the crate, causing #[modular_agent] registrations
 //! to be linked via the `inventory` crate.
 
-use modular_agent_llm as _;
 use modular_agent_std as _;

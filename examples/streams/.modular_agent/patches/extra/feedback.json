@@ -1,0 +1,229 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**07 Send an empty stream through a feedback loop**\n\nTry the buttons from top to bottom. The first gets no reply, `-1` gets `1` and `-2` gets an empty stream. The log shows each input followed by any reply."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "source",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 432
+    },
+    {
+      "id": "run-normal",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "json-normal",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[1,2]"
+      },
+      "x": 300,
+      "y": 0
+    },
+    {
+      "id": "parse-normal",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 0
+    },
+    {
+      "id": "run-one",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 288
+    },
+    {
+      "id": "json-one",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[-1]"
+      },
+      "x": 300,
+      "y": 288
+    },
+    {
+      "id": "parse-one",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 288
+    },
+    {
+      "id": "run-empty",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 576
+    },
+    {
+      "id": "json-empty",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[-2]"
+      },
+      "x": 300,
+      "y": 576
+    },
+    {
+      "id": "parse-empty",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 576
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 600,
+      "y": 864
+    },
+    {
+      "id": "collect",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1200,
+      "y": 576
+    },
+    {
+      "id": "feedback",
+      "def_name": "examples::streams::Feedback",
+      "x": 1500,
+      "y": 864
+    },
+    {
+      "id": "show-collectarray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Last completed stream",
+      "x": 1500,
+      "y": 0
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 1500,
+      "y": 288
+    },
+    {
+      "id": "log-collect",
+      "def_name": "modular_agent_std::log::LogModule",
+      "configs": {
+        "level": "info",
+        "message": "{{value}}"
+      },
+      "x": 1500,
+      "y": 576
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-normal",
+      "source_handle": "unit",
+      "target": "json-normal",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-normal",
+      "source_handle": "string",
+      "target": "parse-normal",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-normal",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "run-one",
+      "source_handle": "unit",
+      "target": "json-one",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-one",
+      "source_handle": "string",
+      "target": "parse-one",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-one",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "run-empty",
+      "source_handle": "unit",
+      "target": "json-empty",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-empty",
+      "source_handle": "string",
+      "target": "parse-empty",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-empty",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "collect",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect",
+      "source_handle": "array",
+      "target": "feedback",
+      "target_handle": "array"
+    },
+    {
+      "source": "feedback",
+      "source_handle": "value",
+      "target": "collect",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect",
+      "source_handle": "array",
+      "target": "show-collectarray",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect",
+      "source_handle": "array",
+      "target": "out-output",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect",
+      "source_handle": "array",
+      "target": "log-collect",
+      "target_handle": "value"
+    }
+  ]
+}

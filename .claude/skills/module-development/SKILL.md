@@ -86,7 +86,7 @@ All modules should have doc comments following this structure:
 - Implementation notes do not belong in doc comments — no internal type/function references, no "why the code is written this way". Put those in `//` comments or on the `impl` block side
 - Refer to configs and ports by their user-visible names (`sep`, `input`), never by the Rust constant names (`CONFIG_SEP`, `PORT_INPUT`)
 
-**Reference implementations:** `ResponsesModule` (`crates/modular-agent-llm/src/responses.rs`), `SlackPostModule` (`modular-agent-slack/src/modules.rs`)
+See `CounterModule` in `crates/modular-agent-std/src/utils.rs` and `ArrayTakeModule` in `crates/modular-agent-std/src/array.rs` for examples.
 
 ## Description i18n Policy
 
@@ -96,36 +96,6 @@ Policy only — not implemented yet. Do not restructure descriptions in anticipa
 - Translations will ship as package-bundled `locales/<lang>.json` catalogs (module name → title / description / config descriptions), resolved by core as an overlay in `get_module_definitions`. The `ModuleDefinition` data model is unchanged; untranslated keys fall back to English.
 - A catalog format (same shape as Node-RED / VS Code extensions) rather than per-module markdown files, because the translation targets include `title` and config descriptions, not just `description`.
 
-## Sharing
-
-A patch can run as several instances. By default a node is copied for each instance;
-a module type changes that with a flag:
-
-```rust
-#[modular_agent(
-    title = "Watch Directory",
-    category = CATEGORY,
-    shared,
-)]
-```
-
-The flag is about where a flow goes, not about saving resources:
-
-- `shared` — nodes are shared between instances unless the node says otherwise
-  (`ModuleSpec::shared`). For a type that starts flows from outside events (a file
-  watcher, a microphone, an event subscription): a copy per instance would handle every
-  event once per instance. A patch author who wants exactly that turns it off on the node.
-- `always_shared` — nodes are always shared. For a type whose node is itself a
-  process-wide endpoint, so that a copy has no meaning: one that registers under a
-  process-wide name (Custom Tool, External In / Out).
-- Neither, for a type that only holds something expensive or exclusive: a connection, a
-  client, a device, a model. Keep that in a process-wide cache keyed by its configuration
-  (see "DB connection caching") and let the nodes be copied; every node, in any patch,
-  then uses the one resource.
-
-The two flags are mutually exclusive. `Sharing::resolve(spec.shared)` gives the effective
-value. Patches run as a single instance today, so the flag is recorded but not acted on.
-
 ## UI Hints
 
 Use `hint(...)` to attach UI presentation metadata at the definition level:
@@ -133,7 +103,7 @@ Use `hint(...)` to attach UI presentation metadata at the definition level:
 ```rust
 #[modular_agent(
     title = "My Module",
-    category = "LLM",
+    category = "Custom",
     hint(color = 3, width = 2, height = 1),
 )]
 ```
@@ -207,7 +177,7 @@ impl AsModule for MyModule {
   `input_policy(port = PORT_INPUT, policy = drop_old, capacity = 1)`.
 - Once a flow is aborted its values are discarded before `process()` sees them. Select on
   `ctx.cancel_token()` at long awaits to stop early. What a module emits to *close* an
-  aborted flow (a final message, the result of a pending tool call) must go out with
+  aborted flow must go out with
   `ctx.with_wind_down()`, or it is discarded at the next module.
 - A stream that ends is emitted as `StreamEvent` values (`item` / `done` / `error`).
 

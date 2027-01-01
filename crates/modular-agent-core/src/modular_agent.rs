@@ -23,6 +23,7 @@ use crate::message;
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
 use crate::patch::{Patch, PatchInfo};
 use crate::registry;
+use crate::sequence::InputStreams;
 use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
 use crate::value::Value;
 
@@ -342,8 +343,7 @@ impl ModularAgent {
     /// Intended for tests and simple programs. Call [`stop_patch`](Self::stop_patch)
     /// for each running patch before calling this method.
     ///
-    /// This neither waits for spawned tasks to finish nor releases external resources
-    /// such as MCP server child processes. Production code should call
+    /// This does not wait for spawned tasks to finish. Production code should call
     /// [`shutdown`](Self::shutdown) instead.
     ///
     /// # Example
@@ -368,9 +368,7 @@ impl ModularAgent {
     /// Within `timeout`, this stops every running patch (calling each module's
     /// [`stop()`](crate::AsModule::stop)), stops the queue depth sampler, cancels
     /// event forwarders created by [`subscribe_to_event`](Self::subscribe_to_event),
-    /// and waits for all of those tasks to finish. Afterwards, whether or not the
-    /// timeout elapsed, pooled MCP server connections are closed so their child
-    /// processes do not leak.
+    /// and waits for all of those tasks to finish.
     ///
     /// Returns [`Error::ShutdownTimeout`] when the tasks did not finish in time.
     /// Events already forwarded to a `subscribe_to_event` receiver remain readable
@@ -408,11 +406,6 @@ impl ModularAgent {
             self.tasks.wait().await;
         })
         .await;
-
-        // Runs even after a timeout: leaked MCP child processes are worse than
-        // a late return, and the pool enforces its own bound on this.
-        #[cfg(feature = "mcp")]
-        crate::mcp::shutdown_all_mcp_connections().await?;
 
         result.map_err(|_| Error::ShutdownTimeout(timeout))
     }
@@ -910,10 +903,8 @@ impl ModularAgent {
             (module.patch_id().to_string(), updated)
         };
 
-        // A failure may have left the patch committed (a module can reject a
-        // value in configs_changed after storing it, as Switch does with an
-        // unparsable condition), so announce first and propagate after: a
-        // spurious refresh is harmless, an unannounced spec change is not.
+        // configs_changed can reject a value after storing it. Notify observers
+        // of the updated spec before propagating the error.
         self.emit_module_spec_updated(module_id.to_string());
 
         if is_structural_spec_patch(value) {
@@ -1541,8 +1532,7 @@ impl ModularAgent {
     /// Cancels the context's cancellation token, which every module handling
     /// the flow received via [`ModuleContext::cancel_token`]. Cancellation is
     /// cooperative for work already in flight: modules that `select!` on the
-    /// token (LLM streaming loops, [`CustomToolModule`](crate::tool::CustomToolModule)
-    /// result waits) abort promptly with [`Error::Cancelled`], while
+    /// token abort promptly with [`Error::Cancelled`], while
     /// modules that ignore it run to completion. Inputs of the flow are
     /// discarded when a module takes them from its queue, so what was queued
     /// or is still circulating in a cycle is never processed. The exception
@@ -1551,7 +1541,7 @@ impl ModularAgent {
     /// processed to the end of the graph.
     ///
     /// Returns `false` when no live flow is tracked under `ctx_id` (the flow
-    /// already finished, or never reached a module): nothing is cancelled.
+    /// already finished, or has no tracked context): nothing is cancelled.
     pub fn abort_context(&self, ctx_id: usize) -> bool {
         let token = self
             .context_tokens
@@ -1689,28 +1679,20 @@ impl ModularAgent {
                     return;
                 }
 
+                let mut streams = InputStreams::default();
                 loop {
-                    if drain_control(&mut control_rx, &module_clone, &module_id_clone, &token).await
-                    {
-                        break;
-                    }
-                    let Some((port, ctx, value)) = inlet.pop(generation) else {
-                        tokio::select! {
-                            // Control first: a loop that has been stopped
-                            // must leave without taking the wake-up, which
-                            // by then may be meant for the loop of a restart.
-                            biased;
-                            message = control_rx.recv() => {
-                                let Some(message) = message else {
-                                    break;
-                                };
-                                if apply_control(&module_clone, &module_id_clone, &token, message).await {
-                                    break;
-                                }
+                    let (port, ctx, delivery) = tokio::select! {
+                        // A stopped loop must leave without consuming a wake-up
+                        // meant for its successor.
+                        biased;
+                        message = control_rx.recv() => {
+                            let Some(message) = message else { break };
+                            if apply_control(&module_clone, &module_id_clone, &token, message).await {
+                                break;
                             }
-                            _ = inlet.ready() => {}
+                            continue;
                         }
-                        continue;
+                        input = streams.recv(&inlet, generation) => input,
                     };
                     // And again once the value is taken: a config its
                     // producer sent just before it is in the channel by now
@@ -1721,20 +1703,17 @@ impl ModularAgent {
                     }
 
                     // Attach the flow's cancellation token so
-                    // downstream awaits (tool result waits, LLM
-                    // streams) can observe per-context aborts.
-                    let ctx = if ctx.cancel_token().is_none() {
-                        ctx.with_cancel_token(ma.context_token(ctx.id()))
-                    } else {
-                        ctx
-                    };
+                    // downstream awaits can observe per-context aborts.
+                    let ctx = ctx.tracked(&ma);
                     // An aborted flow's inputs end here, except the ones
                     // their emitter marked to outlive the abort.
                     if ctx.is_cancelled() && !ctx.is_wind_down() {
                         continue;
                     }
-                    ma.emit_module_input(module_id_clone.clone(), port.clone());
-                    let fut = async { module_clone.lock().await.process(ctx, port, value).await };
+                    let fut = async {
+                        let mut module = module_clone.lock().await;
+                        streams.dispatch(module.as_mut(), ctx, port, delivery).await
+                    };
                     tokio::select! {
                         biased;
                         _ = token.cancelled() => {
@@ -2518,6 +2497,50 @@ async fn drain_control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn single_value_crosses_the_echo_connection() {
+        // Sample the queue ourselves, so ready()'s periodic sampler can't
+        // miss a short-lived value or consume either depth change.
+        let ma = ModularAgent::init().unwrap();
+        let echo = PatchSpec::from_json(include_str!("../examples/patches/echo.json")).unwrap();
+        let patch_id = ma.add_patch(echo).unwrap();
+        let spec = ma.get_patch_spec(&patch_id).await.unwrap();
+        let wire = &spec.connections[0];
+        let targets = ma.connection_targets(&wire.source, Some(&wire.source_handle));
+        let queue = targets[0].edge.as_ref().unwrap();
+        ma.start_patch(&patch_id).await.unwrap();
+        let mut events = ma.subscribe();
+
+        // Drive ExtIn directly. Sending to an empty queue doesn't yield,
+        // so ExtOut can't consume the value until we await its input.
+        let source = ma.get_module(&wire.source).unwrap();
+        let value = Value::string("A");
+        source
+            .lock()
+            .await
+            .process(ModuleContext::new(), "value".into(), value.clone())
+            .await
+            .unwrap();
+        assert_eq!(queue.depth_change(), Some(1));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(matches!(
+                events.recv().await.unwrap().event,
+                ModularAgentEvent::ModuleIn(id, port)
+                    if id == wire.target && port == wire.target_handle
+            ));
+            assert!(matches!(
+                events.recv().await.unwrap().event,
+                ModularAgentEvent::ChannelUpdated { channel, value: received }
+                    if channel == ChannelKey::global("output") && received == value
+            ));
+        })
+        .await
+        .expect("echo did not reach the output channel");
+        assert_eq!(queue.depth_change(), Some(0));
+        ma.stop_patch(&patch_id).await.unwrap();
+    }
 
     #[test]
     fn live_context_tokens_are_not_evicted_at_prune_threshold() {

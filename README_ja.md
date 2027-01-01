@@ -24,13 +24,13 @@
 
 </div>
 
-モジュラーシンセのように AI ワークフローを組み上げる — 拡張可能なモジュールをビジュアルにパッチングし、リアルタイムに動き続けるパイプラインを構築。LLM、データベース、Web スクレイピング、メッセージングなど。プライバシーファースト、クラウド不要。
+モジュールをキャンバス上でつなぎ、入力した値を加工してリアルタイムに表示できます。
 
 <div align="center">
 <img alt="Workflow Editor" width="800" src="https://raw.githubusercontent.com/modular-agent/modular-agent/main/apps/desktop/doc/images/screenshot_editor.jpg">
 </div>
 
-Modular Agent は、シンセサイザーのモジュールを配線するようにモジュールを組み合わせてエージェントを作る、デスクトップアプリ + Rust フレームワークです。キャンバスにモジュールを置き、ポート同士を接続して Run スイッチを入れると、値がグラフをリアルタイムにストリームします。パッチは一度きりのスクリプトではなく、動き続けるパイプラインです。すべての処理はローカルマシン上で実行され、LLM エンドポイントやデータベース、メッセージングサービスへは、パッチに組み込んだときだけアクセスします。
+Modular Agent は、シンセサイザーのモジュールを配線するようにモジュールを組み合わせてエージェントを作る、デスクトップアプリ + Rust フレームワークです。キャンバスにモジュールを置き、ポート同士を接続して Run スイッチを入れると、値がグラフをリアルタイムにストリームします。パッチは一度きりのスクリプトではなく、動き続けるパイプラインです。
 
 ## 仕組み
 
@@ -67,7 +67,7 @@ irm https://raw.githubusercontent.com/modular-agent/modular-agent/main/scripts/i
 
 > **Developer Preview** — ビルド済みバイナリはまだ提供されていません。docs ではソースからのビルド手順を案内しています。
 
-- **[ドキュメントサイト](https://modular-agent.github.io/docs/ja/)** — [インストール](https://modular-agent.github.io/docs/ja/getting-started/installation/)、[はじめてのパッチ](https://modular-agent.github.io/docs/ja/getting-started/first-patch/)、[Chat モジュールを使う](https://modular-agent.github.io/docs/ja/getting-started/chat-patch/)
+- **[ドキュメントサイト](https://modular-agent.github.io/docs/ja/)** — [インストール](https://modular-agent.github.io/docs/ja/getting-started/installation/)、[はじめてのパッチ](https://modular-agent.github.io/docs/ja/getting-started/first-patch/)
 - [デスクトップアプリ](apps/desktop) — ビジュアルパッチエディタ
 - [`ma` CLI](apps/cli) — コマンドラインでパッチを実行
 - [modular-agent-core](crates/modular-agent-core) — 組み込み可能なライブラリとしてのエンジン（[crates.io](https://crates.io/crates/modular-agent-core) / [docs.rs](https://docs.rs/modular-agent-core)）
@@ -84,18 +84,16 @@ irm https://raw.githubusercontent.com/modular-agent/modular-agent/main/scripts/i
 | [`crates/modular-agent-core`](crates/modular-agent-core) | `modular-agent-core` | オーケストレーションエンジン、モジュールランタイム、パッチローダ |
 | [`crates/modular-agent-macros`](crates/modular-agent-macros) | `modular-agent-macros` | `#[modular_agent]` 手続きマクロ |
 | [`crates/modular-agent-std`](crates/modular-agent-std) | `modular-agent-std` | 標準ユーティリティモジュール |
-| [`crates/modular-agent-llm`](crates/modular-agent-llm) | `modular-agent-llm` | OpenAI / Claude モジュール |
 | [`crates/tauri-plugin-modular-agent`](crates/tauri-plugin-modular-agent) | `tauri-plugin-modular-agent` | Tauri プラグインブリッジ（Rust + guest-js） |
 | [`tools/ma-config`](tools/ma-config) | `ma-config` | モジュール選択 / ビルド設定 TUI |
 
 ## モジュールライブラリ
 
-モジュールはパッケージ単位で提供されます。`std` と `llm` はこのリポジトリにあり、すべてのビルドに含まれます。それ以外は [github.com/modular-agent](https://github.com/modular-agent) 配下の各リポジトリにあり、使いたいものを `custom_modules/` に clone して ma-config ウィザードで選択します。詳細は [custom_modules/README.md](custom_modules/README.md) を参照してください。
+モジュールはパッケージ単位で提供されます。標準ビルドにはこのリポジトリの `std` が含まれます。それ以外は [github.com/modular-agent](https://github.com/modular-agent) 配下の各リポジトリにあり、使いたいものを `custom_modules/` に clone して ma-config ウィザードで選択します。詳細は [custom_modules/README.md](custom_modules/README.md) を参照してください。
 
 | カテゴリ | パッケージ | モジュール |
 |---|---|---|
-| In-tree | [modular-agent-std](crates/modular-agent-std) | 標準ユーティリティ: 配列、文字列、テンプレート、ファイル、タイマー、フィルタ（50+） |
-| In-tree | [modular-agent-llm](crates/modular-agent-llm) | LLM 連携: OpenAI、Claude |
+| In-tree | [modular-agent-std](crates/modular-agent-std) | 標準ユーティリティ: 配列、文字列、テンプレート、オブジェクト、入力、表示、ログなど（37 種類） |
 | 汎用 | [modular-agent-web](https://github.com/modular-agent/modular-agent-web) | Web/HTTP、スクレイピング、検索、YouTube |
 | 汎用 | [modular-agent-monty](https://github.com/modular-agent/modular-agent-monty) | Monty スクリプトモジュール |
 | 汎用 | [modular-agent-zapcode](https://github.com/modular-agent/modular-agent-zapcode) | ZapCode TypeScript スクリプトモジュール |

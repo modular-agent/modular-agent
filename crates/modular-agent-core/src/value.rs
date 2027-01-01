@@ -10,8 +10,6 @@ use serde::{
 };
 
 use crate::error::{Error, Result};
-#[cfg(feature = "llm")]
-use crate::llm::Message;
 
 #[cfg(feature = "image")]
 pub(crate) const IMAGE_BASE64_PREFIX: &str = "data:image/png;base64,";
@@ -77,10 +75,6 @@ pub enum Value {
     /// Tensor data for embeddings, etc.
     Tensor(Arc<Vec<f32>>),
 
-    /// LLM chat message (requires `llm` feature).
-    #[cfg(feature = "llm")]
-    Message(Arc<Message>),
-
     /// Error value for propagating errors through the workflow.
     Error(Arc<Error>),
 }
@@ -139,12 +133,6 @@ impl Value {
     /// Creates a `Tensor` value from a `Vec<f32>`.
     pub fn tensor(value: Vec<f32>) -> Self {
         Value::Tensor(Arc::new(value))
-    }
-
-    /// Creates a `Message` value.
-    #[cfg(feature = "llm")]
-    pub fn message(value: Message) -> Self {
-        Value::Message(Arc::new(value))
     }
 
     /// Creates a default `Boolean` value (`false`).
@@ -272,8 +260,6 @@ impl Value {
                     .collect();
                 serde_json::Value::Array(arr)
             }
-            #[cfg(feature = "llm")]
-            Value::Message(m) => serde_json::to_value(&**m).unwrap_or(serde_json::Value::Null),
             Value::Error(_) => serde_json::Value::Null, // Errors are not serializable
         }
     }
@@ -340,12 +326,6 @@ impl Value {
         matches!(self, Value::Tensor(_))
     }
 
-    /// Returns `true` if this is a `Message` value.
-    #[cfg(feature = "llm")]
-    pub fn is_message(&self) -> bool {
-        matches!(self, Value::Message(_))
-    }
-
     // Cast helpers
 
     /// Returns the inner boolean value if this is a `Boolean`, otherwise `None`.
@@ -405,33 +385,6 @@ impl Value {
     pub fn into_image(self) -> Option<Arc<PhotonImage>> {
         match self {
             Value::Image(img) => Some(img),
-            _ => None,
-        }
-    }
-
-    /// Returns a reference to the inner message if this is a `Message`, otherwise `None`.
-    #[cfg(feature = "llm")]
-    pub fn as_message(&self) -> Option<&Message> {
-        match self {
-            Value::Message(m) => Some(m),
-            _ => None,
-        }
-    }
-
-    /// Returns a mutable reference to the inner message if this is a `Message`, otherwise `None`.
-    #[cfg(feature = "llm")]
-    pub fn as_message_mut(&mut self) -> Option<&mut Message> {
-        match self {
-            Value::Message(m) => Some(Arc::make_mut(m)),
-            _ => None,
-        }
-    }
-
-    /// Extracts the inner `Arc<Message>` if this is a `Message`, consuming self.
-    #[cfg(feature = "llm")]
-    pub fn into_message(self) -> Option<Arc<Message>> {
-        match self {
-            Value::Message(m) => Some(m),
             _ => None,
         }
     }
@@ -536,8 +489,6 @@ impl Value {
             Value::Boolean(b) => Some(b.to_string()),
             Value::Integer(i) => Some(i.to_string()),
             Value::Number(n) => Some(n.to_string()),
-            #[cfg(feature = "llm")]
-            Value::Message(m) => Some(m.text()),
             _ => None,
         }
     }
@@ -557,33 +508,6 @@ impl Value {
                 Some(Value::Array(new_arr))
             }
             _ => self.to_string().map(Value::string),
-        }
-    }
-
-    /// Converts to a `Message`.
-    #[cfg(feature = "llm")]
-    pub fn to_message(&self) -> Option<Message> {
-        Message::try_from(self.clone()).ok()
-    }
-
-    /// Converts to `Value::Message` or `Value::Array` of messages.
-    ///
-    /// If the value is an array, it recursively converts its elements.
-    #[cfg(feature = "llm")]
-    pub fn to_message_value(&self) -> Option<Value> {
-        match self {
-            Value::Message(_) => Some(self.clone()),
-            Value::Array(arr) => {
-                if arr.iter().all(|v| v.is_message()) {
-                    return Some(self.clone());
-                }
-                let mut new_arr = Vector::new();
-                for item in arr {
-                    new_arr.push_back(item.to_message_value()?);
-                }
-                Some(Value::Array(new_arr))
-            }
-            _ => Message::try_from(self.clone()).ok().map(Value::message),
         }
     }
 
@@ -677,8 +601,7 @@ impl Value {
     }
 
     /// Looks up a named property, seeing through variants that expose
-    /// properties without being an `Object` (currently `Message`, whose
-    /// fields resolve as they serialize, `Image`, which exposes `width`
+    /// properties without being an `Object` (`Image`, which exposes `width`
     /// and `height`, and `Array`, which resolves an index key like `"0"`
     /// — see [`parse_index`] — to its element).
     /// Returns an owned value because non-`Object` variants materialize
@@ -688,8 +611,6 @@ impl Value {
         match self {
             Value::Object(o) => o.get(key).cloned(),
             Value::Array(a) => a.get(parse_index(key)?).cloned(),
-            #[cfg(feature = "llm")]
-            Value::Message(m) => m.get_prop(key),
             #[cfg(feature = "image")]
             Value::Image(i) => match key {
                 "width" => Some(Value::integer(i.get_width() as i64)),
@@ -703,8 +624,8 @@ impl Value {
     /// Sets a named property, seeing through variants that expose
     /// properties without being an `Object`: an `Object` inserts the key,
     /// an `Array` replaces the element at an in-range index key (see
-    /// [`parse_index`]). A `Message` and an `Image` are read-only through
-    /// this surface — their properties resolve via
+    /// [`parse_index`]). An `Image` is read-only through
+    /// this surface — its properties resolve via
     /// [`Value::get_prop`], but writing one is an error. Other
     /// variants — and a non-index or out-of-range key on an `Array` — are
     /// an error rather than a silent drop.
@@ -727,10 +648,6 @@ impl Value {
                     "Cannot set property `{key}` on an array; expected an index"
                 ))),
             },
-            #[cfg(feature = "llm")]
-            Value::Message(_) => Err(Error::InvalidValue(format!(
-                "Cannot set property `{key}` on a Message"
-            ))),
             #[cfg(feature = "image")]
             Value::Image(_) => Err(Error::InvalidValue(format!(
                 "Cannot set property `{key}` on an Image"
@@ -741,14 +658,11 @@ impl Value {
         }
     }
 
-    /// True when the value exposes properties by key (`Object`, `Array`,
-    /// `Message`, `Image`).
+    /// True when the value exposes properties by key (`Object`, `Array`, `Image`).
     pub fn has_props(&self) -> bool {
         match self {
             Value::Object(_) => true,
             Value::Array(_) => true,
-            #[cfg(feature = "llm")]
-            Value::Message(_) => true,
             #[cfg(feature = "image")]
             Value::Image(_) => true,
             _ => false,
@@ -822,18 +736,6 @@ impl Value {
         self.get_mut(key).and_then(|v| v.as_tensor_mut())
     }
 
-    /// Gets a message reference by key from an `Object`.
-    #[cfg(feature = "llm")]
-    pub fn get_message(&self, key: &str) -> Option<&Message> {
-        self.get(key).and_then(|v| v.as_message())
-    }
-
-    /// Gets a mutable message reference by key from an `Object`.
-    #[cfg(feature = "llm")]
-    pub fn get_message_mut(&mut self, key: &str) -> Option<&mut Message> {
-        self.get_mut(key).and_then(|v| v.as_message_mut())
-    }
-
     // Setter by key
 
     /// Sets a value by key in an `Object`.
@@ -885,8 +787,6 @@ impl PartialEq for Value {
             (Value::Array(a1), Value::Array(a2)) => a1 == a2,
             (Value::Object(o1), Value::Object(o2)) => o1 == o2,
             (Value::Tensor(t1), Value::Tensor(t2)) => t1 == t2,
-            #[cfg(feature = "llm")]
-            (Value::Message(m1), Value::Message(m2)) => m1 == m2,
             _ => false,
         }
     }
@@ -930,8 +830,6 @@ impl Serialize for Value {
                 }
                 seq.end()
             }
-            #[cfg(feature = "llm")]
-            Value::Message(m) => m.serialize(serializer),
             Value::Error(_) => serializer.serialize_none(), // Errors are not serializable
         }
     }
@@ -1121,13 +1019,6 @@ mod tests {
         let mixed_types_1 = Value::boolean(true);
         let mixed_types_2 = Value::integer(1);
         assert_ne!(mixed_types_1, mixed_types_2);
-
-        #[cfg(feature = "llm")]
-        {
-            let msg1 = Value::message(Message::user("hello".to_string()));
-            let msg2 = Value::message(Message::user("hello".to_string()));
-            assert_eq!(msg1, msg2);
-        }
     }
 
     #[test]
@@ -1174,12 +1065,6 @@ mod tests {
             assert_eq!(obj.get("key2").and_then(|v| v.as_i64()), Some(2));
         } else {
             panic!("Object was not deserialized correctly");
-        }
-
-        #[cfg(feature = "llm")]
-        {
-            let msg = Value::message(Message::user("hello".to_string()));
-            assert!(matches!(msg, Value::Message(_)));
         }
     }
 
@@ -1353,21 +1238,6 @@ mod tests {
             assert!(!img.is_object());
             assert!(img.is_image());
         }
-
-        #[cfg(feature = "llm")]
-        {
-            let msg = Value::message(Message::user("hello".to_string()));
-            assert!(!msg.is_unit());
-            assert!(!msg.is_boolean());
-            assert!(!msg.is_integer());
-            assert!(!msg.is_number());
-            assert!(!msg.is_string());
-            assert!(!msg.is_array());
-            assert!(!msg.is_object());
-            #[cfg(feature = "image")]
-            assert!(!msg.is_image());
-            assert!(msg.is_message());
-        }
     }
 
     #[test]
@@ -1469,19 +1339,6 @@ mod tests {
             assert_eq!(img.as_object(), None);
             assert!(img.as_image().is_some());
         }
-
-        #[cfg(feature = "llm")]
-        {
-            let mut msg = Value::message(Message::user("hello".to_string()));
-            assert!(msg.as_message().is_some());
-            assert_eq!(msg.as_message().unwrap().text(), "hello");
-            assert!(msg.as_message_mut().is_some());
-            if let Some(m) = msg.as_message_mut() {
-                m.content = "world".into();
-            }
-            assert_eq!(msg.as_message().unwrap().text(), "world");
-            assert!(msg.into_message().is_some());
-        }
     }
 
     #[test]
@@ -1523,12 +1380,6 @@ mod tests {
             Value::image(PhotonImage::new(vec![0u8; 4], 1, 1)),
         )
         .unwrap();
-        #[cfg(feature = "llm")]
-        obj.set(
-            "k_message".to_string(),
-            Value::message(Message::user("hello".to_string())),
-        )
-        .unwrap();
         assert_eq!(obj.get(KEY), None);
         assert_eq!(obj.get_bool("k_boolean"), Some(true));
         assert_eq!(obj.get_i64("k_integer"), Some(42));
@@ -1540,10 +1391,6 @@ mod tests {
         assert!(obj.get_object_mut("k_object").is_some());
         #[cfg(feature = "image")]
         assert!(obj.get_image("k_image").is_some());
-        #[cfg(feature = "llm")]
-        assert!(obj.get_message("k_message").is_some());
-        #[cfg(feature = "llm")]
-        assert!(obj.get_message_mut("k_message").is_some());
 
         #[cfg(feature = "image")]
         {
@@ -1560,15 +1407,6 @@ mod tests {
         });
         assert_eq!(obj.get_prop("k"), Some(Value::integer(1)));
         assert_eq!(obj.get_prop("missing"), None);
-
-        // Message: fields resolve as they serialize.
-        #[cfg(feature = "llm")]
-        {
-            let msg = Value::message(Message::user("hello".to_string()));
-            assert_eq!(msg.get_prop("role"), Some(Value::string("user")));
-            assert_eq!(msg.get_prop("content"), Some(Value::string("hello")));
-            assert_eq!(msg.get_prop("missing"), None);
-        }
 
         // Image: width and height resolve as integers.
         #[cfg(feature = "image")]
@@ -1616,18 +1454,7 @@ mod tests {
         assert_eq!(obj.get_prop("k"), Some(Value::integer(1)));
         assert!(obj.has_props());
 
-        // Message: exposes properties (so key-path writes don't clobber it
-        // with an empty Object) but rejects writes, leaving it untouched
-        #[cfg(feature = "llm")]
-        {
-            let mut msg = Value::message(Message::user("hello".to_string()));
-            assert!(msg.has_props());
-            assert!(msg.set_prop("content", Value::string("edited")).is_err());
-            assert!(msg.is_message());
-            assert_eq!(msg.get_prop("content"), Some(Value::string("hello")));
-        }
-
-        // Image: same read-only contract as Message
+        // Image: properties can only be read
         #[cfg(feature = "image")]
         {
             let mut img = Value::image(PhotonImage::new(vec![0u8; 4], 1, 1));
@@ -1726,18 +1553,6 @@ mod tests {
                 json!(
                     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAEElEQVR4AQEFAPr/AAAAAAAABQABZHiVOAAAAABJRU5ErkJggg=="
                 )
-            );
-        }
-
-        #[cfg(feature = "llm")]
-        {
-            let msg = Value::message(Message::user("hello".to_string()));
-            assert_eq!(
-                msg.to_json(),
-                json!({
-                    "role": "user",
-                    "content": "hello",
-                })
             );
         }
     }
@@ -2067,11 +1882,6 @@ mod tests {
         assert_eq!(Value::integer(42).to_string(), Some("42".to_string()));
         assert_eq!(Value::boolean(true).to_string(), Some("true".to_string()));
         assert_eq!(Value::number(2.5).to_string(), Some("2.5".to_string()));
-        #[cfg(feature = "llm")]
-        assert_eq!(
-            Value::message(Message::user("content".to_string())).to_string(),
-            Some("content".to_string())
-        );
         assert_eq!(Value::unit().to_string(), None);
 
         let str_arr = Value::array(vector![Value::integer(42), Value::boolean(false)]);

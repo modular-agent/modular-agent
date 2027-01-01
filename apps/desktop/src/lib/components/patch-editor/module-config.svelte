@@ -15,7 +15,6 @@
 
   import { getConfigWidget } from "./custom-ui/registry";
   import MarkdownInput from "./markdown-input.svelte";
-  import Messages from "./messages.svelte";
 
   type Props = {
     name: string;
@@ -112,8 +111,6 @@
     html: displayHtml,
     image: displayImage,
     object: displayObject,
-    message: displayMessages,
-    messages: displayMessages,
     markdown: displayMarkdown,
     default: displayObject,
   };
@@ -227,10 +224,6 @@
   />
 {/snippet}
 
-{#snippet displayMessages(value: any)}
-  <Messages messages={value} />
-{/snippet}
-
 {#snippet displayItem(ty: string | null, v: any)}
   {@const renderer = displayRenderers[ty ?? "default"] ?? displayRenderers.default}
   {@render renderer(v)}
@@ -241,7 +234,7 @@
     <h3 class="flex-none">{configSpec?.title || name}</h3>
   {/if}
   {@const ty = inferTypeForDisplay(configSpec, v)}
-  {#if v instanceof Array && ty !== "object" && ty !== "message"}
+  {#if v instanceof Array && ty !== "object"}
     <div class="flex-none flex flex-col gap-2">
       {#each v as item}
         {@render displayItem(ty, item)}

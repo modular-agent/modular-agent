@@ -222,7 +222,6 @@ const EDGE_COLOR_MAP: Record<string, string> = {
   // object-like
   object: "var(--color-module-4)",
   doc: "var(--color-module-4)",
-  message: "var(--color-module-4)",
   // image
   image: "var(--color-module-4)",
   // error
@@ -233,7 +232,7 @@ export function getEdgeColor(sourceHandle: string | null | undefined): string | 
   if (!sourceHandle) return null;
   let color = EDGE_COLOR_MAP[sourceHandle];
   if (color) return color;
-  // Plural fallback: "messages" -> "message", "strings" -> "string"
+  // Plural fallback: "strings" -> "string"
   if (sourceHandle.endsWith("s")) {
     color = EDGE_COLOR_MAP[sourceHandle.slice(0, -1)];
   }
@@ -313,25 +312,10 @@ export function inferTypeForDisplay(spec: ModuleConfigSpec | undefined, value: a
     if (tys.size === 1) {
       return tys.values().next().value ?? "object";
     }
-    if (tys.has("message")) {
-      return "messages";
-    }
     if (tys.has("text")) {
       return "text";
     }
     return tys.values().next().value ?? "object";
-  } else if (typeof value === "object") {
-    // A real Message always carries `role` (core serializer writes it
-    // unconditionally); `content` alone is not enough — search results,
-    // scraped pages, etc. also have a `content` field.
-    if (
-      value?.content !== undefined &&
-      (typeof value.role === "string" || typeof value.type === "string")
-    ) {
-      return "message";
-    } else {
-      return "object";
-    }
   }
   return "object";
 }

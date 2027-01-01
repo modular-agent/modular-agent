@@ -361,8 +361,8 @@ mod tests {
                     name: "modular-agent-std".into(),
                     description: "Standard modules".into(),
                     in_tree: true,
-                    available_features: vec!["image".into(), "yaml".into()],
-                    default_features: vec!["image".into(), "yaml".into()],
+                    available_features: vec!["test-utils".into()],
+                    default_features: vec![],
                     conflicts: vec![],
                     default_for: vec!["desktop".into(), "cli".into()],
                     native_libs: vec![],
@@ -442,7 +442,7 @@ mod tests {
         assert!(out.contains("modular-agent-std = { workspace = true }"));
         assert!(out.contains(
             "modular-agent-core = { workspace = true, \
-             features = [\"mcp-server\", \"mcp-http-client\", \"workspace\"] }"
+             features = [\"mcp-server\", \"workspace\"] }"
         ));
         assert!(out.contains("tauri-plugin-modular-agent = { workspace = true }"));
         // Modules dropped from the selection lose their dependency line.
@@ -455,14 +455,14 @@ mod tests {
             modules: vec![entry(
                 "modular-agent-std",
                 Some(ModuleSource::Workspace),
-                Some(vec!["yaml".into()]),
+                Some(vec!["test-utils".into()]),
             )],
         };
         let out = manifest_after("in-tree-features", AppKind::Cli, &config);
 
         assert!(out.contains(
             "modular-agent-std = { path = \"../../crates/modular-agent-std\", \
-             default-features = false, features = [\"yaml\"] }"
+             default-features = false, features = [\"test-utils\"] }"
         ));
         // The CLI does not link the Tauri plugin.
         assert!(!out.contains("tauri-plugin-modular-agent"));

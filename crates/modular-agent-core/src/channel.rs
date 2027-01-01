@@ -12,7 +12,9 @@ use std::sync::atomic::Ordering;
 use crate::context::ModuleContext;
 use crate::edge::{EdgePolicy, EdgeQueue};
 use crate::error::{Error, Result};
+use crate::message::{self, Part, Route};
 use crate::modular_agent::ModularAgent;
+use crate::sequence::SequenceWriter;
 use crate::value::Value;
 
 /// Who shares a channel.
@@ -72,6 +74,52 @@ struct Subscriber {
 }
 
 impl ModularAgent {
+    /// Opens a stream to the current subscribers. Subscribers added later
+    /// receive future streams only. Only values update the channel.
+    ///
+    /// ```rust,no_run
+    /// # use modular_agent_core::{ChannelKey, ModularAgent, ModuleContext, Result, Value};
+    /// # async fn example(ma: ModularAgent) -> Result<()> {
+    /// let mut stream = ma.open_channel_sequence(&ChannelKey::global("input"), ModuleContext::new()).await?;
+    /// stream.write(Value::integer(1)).await?;
+    /// stream.write(Value::integer(2)).await?;
+    /// stream.finish().await
+    /// # }
+    /// ```
+    pub async fn open_channel_sequence(
+        &self,
+        channel: &ChannelKey,
+        ctx: ModuleContext,
+    ) -> Result<SequenceWriter> {
+        let routes = self.channel_routes(channel, None);
+        SequenceWriter::open(self, ctx, routes, Some(channel.clone()), None).await
+    }
+
+    fn channel_routes(&self, channel: &ChannelKey, value: Option<Value>) -> Vec<Route> {
+        let mut channels = self.channels.lock();
+        let cell = if let Some(value) = value {
+            let cell = channels.entry(channel.clone()).or_default();
+            cell.value = Some(value);
+            cell
+        } else if let Some(cell) = channels.get(channel) {
+            cell
+        } else {
+            return Vec::new();
+        };
+        cell.subscribers
+            .iter()
+            .map(|s| Route::subscription(channel, &s.module_id, s.queue.clone()))
+            .collect()
+    }
+
+    pub(crate) fn set_channel_value(&self, channel: &ChannelKey, value: Value) {
+        self.channels
+            .lock()
+            .entry(channel.clone())
+            .or_default()
+            .value = Some(value);
+    }
+
     /// Writes a value to a channel.
     ///
     /// The value becomes the channel's current value and is delivered to
@@ -94,33 +142,8 @@ impl ModularAgent {
     /// # }
     /// ```
     pub async fn write_channel(&self, channel: &ChannelKey, ctx: ModuleContext, value: Value) {
-        let subscribers: Vec<(String, Arc<EdgeQueue>)> = {
-            let mut channels = self.channels.lock();
-            let cell = channels.entry(channel.clone()).or_default();
-            cell.value = Some(value.clone());
-            cell.subscribers
-                .iter()
-                .map(|s| (s.module_id.clone(), s.queue.clone()))
-                .collect()
-        };
-
-        // First pass without waiting, so one full queue does not delay the
-        // subscribers that have room.
-        let mut full = Vec::new();
-        for (module_id, queue) in subscribers {
-            if let Err((ctx, value)) = queue.try_push(ctx.clone(), value.clone()) {
-                full.push((module_id, queue, ctx, value));
-            }
-        }
-        let stall_after = self.stall_threshold();
-        for (module_id, queue, ctx, value) in full {
-            queue
-                .push(ctx, value, stall_after, || {
-                    log::warn!("Delivery stalled on channel {} -> {}", channel, module_id);
-                })
-                .await;
-        }
-
+        let routes = self.channel_routes(channel, Some(value.clone()));
+        message::deliver(self, &routes, &ctx, Part::Value(&value)).await;
         self.emit_channel_updated(channel.clone(), value);
     }
 
@@ -133,7 +156,8 @@ impl ModularAgent {
     }
 
     /// Subscribes a module to a channel: values written to it from now on
-    /// arrive at the module's `process()` on `port`, like any other input.
+    /// arrive on `port` like any other input. Already open streams keep
+    /// their original set of subscribers.
     ///
     /// Call it from the module's `start()` (or later, while it runs) and
     /// [`unsubscribe_channel`](Self::unsubscribe_channel) from `stop()`.

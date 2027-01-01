@@ -22,7 +22,7 @@ A Rust framework that composes modules into an agent with stream-based message o
 
 modular-agent-core is the orchestration engine of the [Modular Agent](https://github.com/modular-agent/modular-agent) project: modules are wired into **patches** — JSON-defined graphs of connected modules — and values stream through them asynchronously. This crate provides the runtime (module lifecycle, message routing, patch loading) and the `#[modular_agent]` macro for defining modules; it deliberately has minimal dependencies so it can be embedded into CLI tools, desktop apps, or servers.
 
-Module implementations live in separate crates: [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) (utilities) and [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) (LLM integrations) in the same repository, plus a growing set of [module libraries](https://github.com/modular-agent/modular-agent#module-libraries) in their own repositories. The [Modular Agent desktop app](https://github.com/modular-agent/modular-agent/tree/main/apps/desktop) is a visual editor built on this crate.
+Module implementations live in separate crates: [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) (utilities) in the same repository, plus a growing set of [module libraries](https://github.com/modular-agent/modular-agent#module-libraries) in their own repositories. The [Modular Agent desktop app](https://github.com/modular-agent/modular-agent/tree/main/apps/desktop) is a visual editor built on this crate.
 
 ## Installation
 
@@ -35,7 +35,7 @@ To disable default features:
 
 ```toml
 [dependencies]
-modular-agent-core = { version = "0.35", default-features = false, features = ["llm"] }
+modular-agent-core = { version = "0.35", default-features = false }
 ```
 
 ## Quick Start
@@ -90,8 +90,6 @@ async fn main() -> Result<(), Error> {
 An **`ModuleDefinition`** is the blueprint the `#[modular_agent]` macro generates and registers: kind, title, description, category, UI hints, port lists, and config specs (each config key with its type and default). An **`ModuleSpec`** is one instance of a definition inside a patch: an id, the `def_name` referencing the definition, the instance's ports and config values, and editor metadata such as position.
 
 A module has two ids. In a patch file, `id` is the **node id**: it stays the same across saves and loads, and connections refer to it. A module added to a loaded patch gets a random 16-digit hex node id; ids written by hand are kept as they are. In a loaded patch, `id` is the **runtime id**, unique in the process and assigned anew on every load, and the node id is carried in `node_id`. `PatchSpec::to_json` writes the file form.
-
-`shared` on a spec says whether the node is shared by every instance of the patch or copied for each one; when absent, the definition's `sharing` decides (`per_instance` by default, `shared`, or `always_shared`, which a node cannot override). Patches run as a single instance today, so the setting is stored but has no effect yet.
 
 When a patch written against older definitions is opened, `reconcile_spec()` migrates each spec: missing config keys are filled with the current defaults, keys that no longer exist in the definition are renamed with a `_` prefix (a module can still read them once in `new()` for lazy migration before they are stripped), and ports and config specs are overwritten from the current definition.
 
@@ -156,12 +154,11 @@ Connections normally target an input port, but a `target_handle` of the form `co
 | `Array` | Ordered array of values |
 | `Object` | String-keyed map of values |
 | `Tensor` | `f32` tensor, for embeddings etc. |
-| `Message` | LLM chat message (`llm` feature) |
 | `Error` | An `Error` carried as a value |
 
 ### ModuleContext
 
-Every external trigger creates a `ModuleContext` that travels with the values it produces, identifying one flow across modules end to end. It carries patch-scoped variables, a frame stack that tracks branching lineage through nested map operations (index and length per frame), and an optional `CancellationToken` for cancelling long-running work.
+A `ModuleContext` travels with each value. It identifies the flow started by an external input, carries variables and an optional `CancellationToken`, and can mark a final value for delivery after cancellation.
 
 ### Built-in Channel Modules
 
@@ -230,7 +227,7 @@ impl AsModule for RepeatModule {
 - Config macros: `string_config`, `integer_config`, `number_config`, `boolean_config`, `text_config`, `object_config`, `array_config`.
 - Optional lifecycle methods: `start()`, `stop()`, `patch_started()` — called once the modules started along with this one can all take input, the place to emit startup values — and `configs_changed()` for reacting to runtime config edits.
 
-Reference implementations: [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) and [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) in-tree, or [SlackPostModule](https://github.com/modular-agent/modular-agent-slack/blob/main/src/modules.rs) for a standalone module crate.
+Reference implementations: [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) in-tree, or [SlackPostModule](https://github.com/modular-agent/modular-agent-slack/blob/main/src/modules.rs) for a standalone module crate.
 
 ## Running a Patch
 
@@ -283,9 +280,6 @@ for (name, err) in ws.auto_start(&ma).await {
 | ----------------- | ------- | -------------------------------------------------------- |
 | `file`            | Yes     | File handling support for patches                        |
 | `image`           | Yes     | Image processing via photon-rs                           |
-| `llm`             | Yes     | LLM integration with Message and ToolCall types          |
-| `mcp`             | Yes     | Model Context Protocol integration                       |
-| `mcp-http-client` | No      | Streamable HTTP client transport for remote MCP servers  |
 | `mcp-server`      | No      | Built-in MCP server (implies `file`)                     |
 | `workspace`       | No      | Workspace directory: layered settings.json and patches/ in `.modular_agent/` (implies `file`) |
 | `test-utils`      | No      | Testing utilities                                        |
@@ -335,7 +329,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 
 Then ask, for example:
 
-> Create a flow that listens to a Slack channel, sends each message to a Chat module, and posts the reply back to the channel.
+> Create a patch that forwards values from the external channel input to the external channel output.
 
 The server exposes 17 tools:
 
@@ -344,7 +338,7 @@ The server exposes 17 tools:
 - **Module / connection editing** — `add_module`, `update_module_spec`, `set_module_configs`, `remove_module`, `add_connection`, `remove_connection`
 - **Run & verify** — `start_patch`, `stop_patch`, `write_channel`, `get_module_errors`, `get_external_outputs`
 
-A typical session: `list_module_definitions` to discover the catalog, then `create_patch` → `add_module` ×4 (Slack Listener, Slack To Message, Chat, Slack Post) → `add_connection` ×3 → `save_patch`. The flow can then be verified end to end: `start_patch`, feed a test value with `write_channel`, and poll `get_external_outputs` / `get_module_errors`. Both polling tools return `latest_seq` — the seq of the last record returned — which the client passes back as `since_seq` on the next call to receive only new records; `dropped > 0` means the event collector fell behind the broadcast stream and some events were never captured. Separately, the capture buffer keeps only the most recent 200 records per kind, so records not polled in time can age out without affecting `dropped`. Structure changes emit `ModularAgentEvent::PatchStructureChanged` so hosts (e.g. modular-agent-desktop) can refresh their UI live.
+A typical session: `list_module_definitions` to discover the catalog, then `create_patch` → `add_module` ×2 (ExternalChannelIn, ExternalChannelOut) → `add_connection` → `save_patch`. The flow can then be verified end to end: `start_patch`, feed a test value with `write_channel`, and poll `get_external_outputs` / `get_module_errors`. Both polling tools return `latest_seq` — the seq of the last record returned — which the client passes back as `since_seq` on the next call to receive only new records; `dropped > 0` means the event collector fell behind the broadcast stream and some events were never captured. Separately, the capture buffer keeps only the most recent 200 records per kind, so records not polled in time can age out without affecting `dropped`. Structure changes emit `ModularAgentEvent::PatchStructureChanged` so hosts (e.g. modular-agent-desktop) can refresh their UI live.
 
 `mcp_router` only builds the router; the host owns the listener and decides where it binds. When `token` is set, every request must carry an `Authorization: Bearer <token>` header and is rejected with 401 otherwise; without a token the server is unauthenticated, so keep it on loopback. Requests whose `Host` is neither loopback nor in `allowed_hosts` are rejected (DNS rebinding protection). `modular-agent-desktop` serves it on `127.0.0.1` via Settings → Core (with an auto-generated token); `ma` via `--listen`, taking the token from `MA_TOKEN`, which it requires beyond loopback.
 
@@ -362,8 +356,7 @@ A typical session: `list_module_definitions` to discover the catalog, then `crea
 
 ### In-tree Module Libraries
 
-- [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) - Standard utility modules (50+)
-- [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) - LLM integrations (OpenAI, Claude)
+- [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) - Standard utility modules
 
 Many more module libraries — web, messaging, media, databases — live in their own repositories; see the [full list](https://github.com/modular-agent/modular-agent#module-libraries).
 

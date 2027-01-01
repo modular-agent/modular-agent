@@ -226,8 +226,7 @@ impl AsModule for PendingStopModule {
 }
 
 /// Mutates its spec in new(): adds a dynamic config and output port.
-/// Models modules like ZipToObject that generate configs/ports at
-/// construction time; the mutation must survive into the patch spec.
+/// The mutation must survive into the patch spec.
 #[modular_agent(
     title = "Dyn Spec",
     category = CATEGORY,
@@ -258,9 +257,8 @@ impl AsModule for DynSpecModule {
 }
 
 /// Regenerates `c0`..`c(n-1)` and the numbered output ports from the `n`
-/// config, in new() as well as in configs_changed(). Models the Switch /
-/// Match modules, whose live spec - not their definition - knows which config
-/// keys currently exist.
+/// config in new() and configs_changed(). The live spec determines which
+/// config keys currently exist.
 #[modular_agent(
     title = "Numbered Config",
     category = CATEGORY,
@@ -274,8 +272,7 @@ pub struct NumberedConfigModule {
     data: ModuleData,
 }
 
-/// A condition value that update_numbered_spec rejects AFTER committing it,
-/// the way Switch keeps an unparsable condition as never-matching.
+/// A condition value that update_numbered_spec rejects AFTER committing it.
 pub const INVALID_CONDITION: &str = "#err";
 
 /// Rebuilds the numbered configs, their config specs and the output ports
@@ -336,9 +333,7 @@ fn update_numbered_spec(spec: &mut ModuleSpec) -> Result<usize> {
     spec.config_specs = Some(config_specs);
     spec.outputs = Some((0..n).map(|i| i.to_string()).collect());
 
-    // Reported after the commit above, like Switch reporting a condition it
-    // parsed and stored as never-matching: callers must see the error while
-    // the spec keeps the value.
+    // Return the error while keeping the value in the live spec.
     if let Some(configs) = &spec.configs {
         for i in 0..n {
             if configs.get_string_or(&format!("c{}", i), "") == INVALID_CONDITION {

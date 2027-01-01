@@ -16,7 +16,7 @@
 #
 # Options (any option skips the questions):
 #   -Cli        Install the `ma` command-line runner instead of the desktop app
-#   -Minimal    Build with only the in-tree module packages (std, llm); skip
+#   -Minimal    Build with only the in-tree standard modules; skip
 #               cloning the recommended module packages
 #   -Dir <dir>  Clone destination (default: .\modular-agent)
 

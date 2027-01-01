@@ -22,6 +22,13 @@
 //! Implement the [`AsModule`] trait to create custom modules, or use the
 //! `#[modular_agent]` macro for declarative module definitions.
 //!
+//! ### Streams
+//!
+//! Every single send is a one-value stream. Use [`ModuleOutput::open_sequence`]
+//! or [`ModularAgent::open_channel_sequence`] to send zero or more values and
+//! finish explicitly. Implement [`AsModule::open_stream`] to supply a separate
+//! [`StreamReceiver`] for each opening, including overlapping streams on one port.
+//!
 //! ### Patches
 //!
 //! Patches are collections of modules and their connections, defined in JSON format.
@@ -36,9 +43,8 @@
 //!
 //! - `file` - File handling support (enabled by default)
 //! - `image` - Image processing with photon-rs (enabled by default)
-//! - `llm` - LLM integration with Message/ToolCall types (enabled by default)
-//! - `mcp` - Model Context Protocol integration (enabled by default)
 //! - `mcp-server` - Built-in MCP server exposing flow-editing tools over streamable HTTP
+//! - `workspace` - Workspace settings and patch management
 //! - `test-utils` - Testing utilities including TestProbeModule
 
 mod channel;
@@ -57,18 +63,10 @@ mod output;
 mod patch;
 mod registry;
 mod runtime;
+mod sequence;
 mod spec;
 mod stream;
 mod value;
-
-#[cfg(feature = "llm")]
-pub mod llm;
-#[cfg(feature = "llm")]
-pub mod session;
-pub mod tool;
-
-#[cfg(feature = "mcp")]
-pub mod mcp;
 
 #[cfg(feature = "mcp-server")]
 pub mod mcp_server;
@@ -110,17 +108,10 @@ pub use modular_agent_macros::modular_agent;
 pub use channel::{ChannelKey, ChannelScope};
 pub use config::{ModuleConfigs, ModuleConfigsMap};
 pub use context::ModuleContext;
-pub use definition::{
-    ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions, Sharing,
-};
+pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
-#[cfg(feature = "llm")]
-pub use llm::{
-    ContentBlock, Message, MessageContent, MessageEvent, ToolCall, ToolCallFunction, Usage,
-    estimate_context_tokens, estimate_message_tokens,
-};
 pub use modular_agent::{EventEnvelope, ModularAgent, ModularAgentEvent, QueueDepth, SharedModule};
 pub use module::{
     AsModule, HasModuleData, Module, ModuleData, ModuleLogLevel, ModuleStatus, new_module_boxed,
@@ -128,11 +119,7 @@ pub use module::{
 pub use output::ModuleOutput;
 pub use patch::{Patch, PatchInfo, validate_patch_name};
 pub use registry::ModuleRegistration;
-#[cfg(feature = "llm")]
-pub use session::{
-    InMemorySessionStore, JsonlSessionStore, SessionEntry, SessionMeta, SessionStore,
-    build_context, build_context_with_ids,
-};
+pub use sequence::{SequenceWriter, StreamReceiver, StreamStart};
 pub use spec::{ConnectionSpec, ModuleSpec, PatchSpec, PatchSpecs};
 pub use stream::StreamEvent;
 pub use value::{Value, ValueMap, parse_index};

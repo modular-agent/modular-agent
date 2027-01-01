@@ -265,7 +265,7 @@ export class AddModuleCommand implements Command {
     const id = await addModule(this.patchId, spec);
     spec.id = id;
     // Re-fetch the constructed spec: the module's new() may have added dynamic
-    // configs/ports (e.g. ZipToObject k1..kn) that the local spec lacks.
+    // configs/ports that the local spec lacks.
     const actual = await getModuleSpec(id).catch(() => null);
     this.node = moduleSpecToNode(actual ?? spec);
     editor.nodes = [...editor.nodes, this.node];

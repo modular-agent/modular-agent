@@ -68,7 +68,6 @@ src/                    # Svelte frontend
         node-context-menu.svelte  # Right-click context menu
         menubar.svelte        # File menu (New/Save/Import/Export)
         patch-name.svelte    # Breadcrumb path display
-        messages.svelte       # Message display
       settings/           # Settings dialog (see "Settings Dialog")
       run-switch.svelte   # Run toggle (titlebar + patch list)
       module-list/       # Module category tree (popup, click to add)
@@ -262,17 +261,16 @@ When the filesystem under the workspace's `.modular_agent/patches/` (`~/.modular
 - **Name index in core**: core owns the name→ID mapping (`patch_names`, `find_patch_id_by_name`); the desktop keeps no map of its own. Name collisions on create/rename fail with `Error::PatchNameExists`, surfaced to the UI (and hinted to MCP callers). `ModularAgentApp::open_patch` returns the live instance when the name is already loaded in core (e.g. MCP-created) instead of loading a duplicate from the file; `close_patch` calls core `remove_patch` (idempotent). `remove_module` also removes spec-only modules (unknown definitions, no runtime instance) and still emits `PatchStructureChanged`. `get_patch_spec` keeps spec-only modules (it overlays live specs onto the stored entries rather than rebuilding from instances, so a save cannot drop them), and `update_module_spec` / `set_module_configs` fall back to patching the stored spec entry when there is no instance.
 - **Diff merge (external edit → canvas)**: core emits `PatchStructureChanged { patch_id }` from all structure mutations (incl. `update_module_spec` when the patch has non-`configs` keys) → `shared.svelte.ts` bumps `sharedPatchEvents.structureChanged[patch_id]` (per-patch seq, external origins only) → each `EditorState` `$effect` compares against `lastStructureSeq` (initialized from `baseStructureSeq`, captured by the host _before_ the flow fetch — a reopened tab doesn't replay old events, a change landing mid-fetch still merges) → 300ms debounce (`scheduleExternalMerge`, re-arms while a drag/resize/command is in flight) → `applyExternalChanges()` fetches `getPatchInfo` + `getPatchSpec`, then re-checks after the IPC awaits: `mergeGen` generation token (newest run wins), tab still open, and `history.mutationSeq` unchanged (a local edit that landed mid-fetch discards the stale snapshot and re-arms) → `reconcileFlow()` (`merge.ts`) merges the fetched flow identity-preservingly — nodes keyed by module id (unchanged nodes keep their object, array order, and `selected`), edges keyed by connection tuple — and returns `removedModuleIds`/`removedConnKeys`. On change: apply nodes/edges, `history.purgeInvalidated(...)`, `savedIndex = -1` (backend diverged from last save). Undo history and selection survive. Any merge failure falls back to `reloadFromBackend()` — full `patchToFlow` rebuild + `history.clear()`.
 - **Undo purge policy**: `CommandHistory.purgeInvalidated` runs `Command.pruneExternalRemovals(removedModuleIds, removedConnKeys)` over both stacks; returning `false` drops the command, and commands may instead trim themselves partially — `MoveNodesCommand`/`BatchUpdateExtension`/`ToggleDisabled`/`ToggleShowErr`-style commands filter their per-node deltas (dropped only when empty), `DeleteCommand`/`PasteCommand` filter saved edges by `removedConnKeys` but drop entirely if a saved node (or an endpoint of a saved edge) was removed, single-node commands (config/title/extension/resize) drop when their node is gone. Commands without the hook are untouched.
-- **Cargo note**: `src-tauri/Cargo.toml` enables the `mcp-server`, `mcp-http-client` and `workspace` features on `modular-agent-core`. core and the Tauri plugin are in-tree workspace dependencies, and out-of-tree modules reach core by path from their `custom_modules/` clone, so nothing in the workspace patches crates.io. ma-config codegen keeps the feature on regen.
+- **Cargo note**: `src-tauri/Cargo.toml` enables the `mcp-server` and `workspace` features on `modular-agent-core`. core and the Tauri plugin are in-tree workspace dependencies, and out-of-tree modules reach core by path from their `custom_modules/` clone, so nothing in the workspace patches crates.io. ma-config codegen keeps the feature on regen.
 
 ## Module Plugins
 
-Module functionality is provided by external crates linked in `lib.rs`:
+Module crates are linked through the generated `src-tauri/src/modules.rs`.
 
-- `modular-agent-llm` - LLM integrations
 - `modular-agent-std` - Standard utilities
 - `modular-agent-web`, `modular-agent-slack`, `modular-agent-sqlx`, etc.
 
-std / llm are in-tree (`crates/`) and linked as workspace dependencies. The rest are
+The standard modules live in `crates/` and use a workspace dependency. Other modules are
 cloned from their own repositories into `custom_modules/` at the workspace root and linked
 from there by ma-config.
 
@@ -282,9 +280,9 @@ from there by ma-config.
 
 - Codegen generates `src-tauri/src/modules.rs` (do not edit manually) and updates `src-tauri/Cargo.toml`; `lib.rs` has `mod modules;` to link them.
 - Selected modules that ship a shared library (`native_libs` in their `ma-registry.yaml`, e.g. DuckDB) get `src-tauri/tauri.{windows,linux,macos}.conf.json`, which Tauri merges into `tauri.conf.json`: Windows / Linux as `bundle.resources` (next to the exe; `/usr/lib/<productName>/` on Linux, on the rpath set in `build.rs`), macOS as `bundle.macOS.frameworks`. The files are generated and gitignored — ma-config rewrites them every run and deletes them when the selection needs none, so platform-specific settings cannot go there. The paths point at `target/native-libs/`, where the module crate's build script copies the library; it declares `links` so that copy happens before tauri-build checks the resources.
-- core and the Tauri plugin are in-tree and always linked, so they are not selectable. In-tree modules (std / llm) are emitted as `{ workspace = true }`; a feature override spells the path out instead, because cargo ignores a member's `default-features = false` when the workspace entry does not set it.
+- core and the Tauri plugin are in-tree and always linked, so they are not selectable. In-tree modules (std) are emitted as `{ workspace = true }`; a feature override spells the path out instead, because cargo ignores a member's `default-features = false` when the workspace entry does not set it.
 - Out-of-tree modules are emitted as `path = "../../../custom_modules/<name>"` — clone them there by hand first (`custom_modules/README.md` lists the repositories), since the wizard only offers clones that exist; ma-config fails pointing at that README when a selected clone has gone missing, and with a fix-up message when a clone still depends on `modular-agent-core` from crates.io (two copies of core, no visible modules). Custom modules outside the registry keep an inline `path` of their own in `[dependencies]`.
-- Configuration is saved to `apps/desktop/ma-config.toml` (gitignored) with paths relative to the workspace root. The catalog is split: `tools/ma-config/registry.yaml` lists the in-tree modules (std / llm) only, and each out-of-tree crate carries its own entry — description, features, conflicts, default selection — in an `ma-registry.yaml` at the root of its clone, which the wizard picks up by scanning `custom_modules/`.
+- Configuration is saved to `apps/desktop/ma-config.toml` (gitignored) with paths relative to the workspace root. The catalog is split: `tools/ma-config/registry.yaml` lists the in-tree modules (std) only, and each out-of-tree crate carries its own entry — description, features, conflicts, default selection — in an `ma-registry.yaml` at the root of its clone, which the wizard picks up by scanning `custom_modules/`.
 - The selection lives only in `ma-config.toml`; the app's `Cargo.toml`, `modules.rs` and `Cargo.lock` changes are derived from it. To move a checkout with a selection to another commit, discard those changes (`git restore .`), check out, and regenerate with `ma-config <app> --apply` — don't carry them across in a stash.
 
 ## HTML Sanitization

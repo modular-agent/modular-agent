@@ -15,18 +15,15 @@ const TYPE_ERROR: &str = "error";
 
 /// One step of a stream that has an end: a value, the end, or a failure.
 ///
-/// The engine does not know when a stream ends — only its source does — so
-/// the end travels as an ordinary value. On a port a `StreamEvent` is an
-/// object tagged by `type`:
+/// This is an application-level value. Sending `Done` does not close a
+/// [`SequenceWriter`](crate::SequenceWriter). On a port a `StreamEvent`
+/// is an object tagged by `type`:
 ///
 /// ```json
 /// { "type": "item", "value": 1 }
 /// { "type": "done" }
 /// { "type": "error", "error": "connection lost" }
 /// ```
-///
-/// `done` and `error` are the tags the LLM `MessageEvent` uses for the same
-/// two endings, so a consumer that only looks for the end can read either.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {

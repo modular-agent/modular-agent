@@ -24,8 +24,6 @@ export type ModuleDefinition = {
   configs?: ModuleConfigSpecs | null;
   global_configs?: ModuleGlobalConfigs | null;
   hints?: Record<string, any>;
-  // Absent means "per_instance".
-  sharing?: "per_instance" | "shared" | "always_shared";
 };
 
 export type ModuleConfigSpecs = Record<string, ModuleConfigSpec>;
@@ -68,8 +66,6 @@ export type ModuleSpec = {
   configs?: ModuleConfigs | null;
   config_specs?: ModuleConfigSpecs | null;
   disabled?: boolean | null;
-  // Absent or null follows the definition's `sharing`.
-  shared?: boolean | null;
 } & ModuleSpecExtensions;
 
 export type EdgePolicy = "wait" | "drop_new" | "drop_old";

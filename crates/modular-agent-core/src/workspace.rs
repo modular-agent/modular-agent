@@ -9,7 +9,6 @@
 //!   .modular_agent/
 //!     settings.json       # workspace settings: override the user's key by key
 //!     patches/            # patch JSON files; '/' in a patch name is a subdirectory
-//!     mcp.json            # MCP servers whose tools the patches can call
 //! ```
 //!
 //! Settings come from up to three places, each overriding the one before it:
@@ -37,7 +36,6 @@ use crate::value::Value;
 
 const SETTINGS_FILE: &str = "settings.json";
 const PATCHES_DIR: &str = "patches";
-const MCP_FILE: &str = "mcp.json";
 
 /// The contents of a `settings.json`. Every source uses this one schema.
 ///
@@ -268,11 +266,6 @@ impl Workspace {
 
     pub fn patches_dir(&self) -> PathBuf {
         self.config_dir().join(PATCHES_DIR)
-    }
-
-    /// The workspace's `mcp.json`, whether or not it exists.
-    pub fn mcp_json_path(&self) -> PathBuf {
-        self.config_dir().join(MCP_FILE)
     }
 
     /// The file a patch name maps to; see [`patch_file`].

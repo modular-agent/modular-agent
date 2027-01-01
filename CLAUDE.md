@@ -88,7 +88,7 @@ modules.
 ## Dependencies
 
 Shared external dependencies live in `[workspace.dependencies]`; crates whose feature
-sets diverge (tokio, reqwest) keep their own entries.
+sets diverge (e.g. tokio) keep their own entries.
 
 ## Formatting
 
@@ -127,7 +127,6 @@ Earlier releases carry per-component prefixed tags (`core-v0.31.0`, `std-v0.21.0
 - `.claude/skills/module-development/SKILL.md` - Module development patterns
 - `crates/modular-agent-core/CLAUDE.md` - Core engine details, Value types
 - `crates/modular-agent-std/CLAUDE.md` - Standard utility modules
-- `crates/modular-agent-llm/CLAUDE.md` - LLM integration modules
 - `apps/desktop/CLAUDE.md` - Desktop app architecture, ma-config
 - `apps/cli/CLAUDE.md` - CLI runner
 - `../modular-agent-com/design-brief.md` - Homepage design brief (Japanese)

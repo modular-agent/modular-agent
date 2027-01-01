@@ -1,0 +1,172 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**01 One array or a stream of items?**\n\nPress the button on the left. The top path sends the array as one value. The bottom path sends each item separately. Try an empty array (`[]`)."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "run-sample",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 144
+    },
+    {
+      "id": "json-sample",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[1,2]"
+      },
+      "x": 300,
+      "y": 144
+    },
+    {
+      "id": "parse-sample",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 144
+    },
+    {
+      "id": "source",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 576
+    },
+    {
+      "id": "single",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1200,
+      "y": 216
+    },
+    {
+      "id": "in-single",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "single"
+      },
+      "x": 900,
+      "y": 0
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 600,
+      "y": 576
+    },
+    {
+      "id": "sequence",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1200,
+      "y": 720
+    },
+    {
+      "id": "show-singlearray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Array as one value",
+      "x": 1500,
+      "y": 0
+    },
+    {
+      "id": "show-sequencearray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Individual items",
+      "x": 1500,
+      "y": 576
+    },
+    {
+      "id": "out-wrapped",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "wrapped"
+      },
+      "x": 1500,
+      "y": 288
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 1500,
+      "y": 864
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-sample",
+      "source_handle": "unit",
+      "target": "json-sample",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-sample",
+      "source_handle": "string",
+      "target": "parse-sample",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-sample",
+      "source_handle": "value",
+      "target": "single",
+      "target_handle": "value"
+    },
+    {
+      "source": "in-single",
+      "source_handle": "value",
+      "target": "single",
+      "target_handle": "value"
+    },
+    {
+      "source": "parse-sample",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "sequence",
+      "target_handle": "value"
+    },
+    {
+      "source": "single",
+      "source_handle": "array",
+      "target": "show-singlearray",
+      "target_handle": "value"
+    },
+    {
+      "source": "sequence",
+      "source_handle": "array",
+      "target": "show-sequencearray",
+      "target_handle": "value"
+    },
+    {
+      "source": "single",
+      "source_handle": "array",
+      "target": "out-wrapped",
+      "target_handle": "value"
+    },
+    {
+      "source": "sequence",
+      "source_handle": "array",
+      "target": "out-output",
+      "target_handle": "value"
+    }
+  ]
+}

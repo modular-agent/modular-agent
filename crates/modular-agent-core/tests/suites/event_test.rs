@@ -294,8 +294,7 @@ async fn test_update_module_spec_announces_dynamic_config_changes() {
         Err(broadcast::error::TryRecvError::Empty)
     ));
 
-    // A patch the module rejects after committing it (Switch stores an
-    // unparsable condition as never-matching) must return the error AND
+    // A patch the module rejects after committing it must return the error AND
     // still announce the spec change - the value is in the live spec.
     let bad = serde_json::json!({ "configs": { "c2": crate::common::modules::INVALID_CONDITION } });
     ma.update_module_spec(&module_id, &bad)

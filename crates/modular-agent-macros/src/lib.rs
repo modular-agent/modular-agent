@@ -28,7 +28,7 @@ use syn::{
 /// ## Required
 ///
 /// - `title = "..."` - Display title shown in the UI
-/// - `category = "..."` - Category for organization (e.g., "Utils", "LLM/Chat")
+/// - `category = "..."` - Category for organization (e.g., "Utils", "Std/Array")
 ///
 /// ## Optional Metadata
 ///
@@ -37,12 +37,6 @@ use syn::{
 /// - `kind = "..."` - Module kind (default: "Module")
 /// - `hide_title` - Hide the title in the UI
 /// - `hint(key = value, ...)` - UI hints (e.g., `hint(color = 3, width = 2)`)
-/// - `shared` - Nodes are shared between the instances of a patch unless the
-///   node says otherwise (default: copied for each instance). For types that
-///   start flows from outside events, which a copy per instance would handle
-///   once per instance
-/// - `always_shared` - Nodes are always shared. For types whose node is itself
-///   a process-wide endpoint, such as one registered under a process-wide name
 ///
 /// ## Ports
 ///
@@ -165,8 +159,6 @@ struct ModuleArgs {
     configs: Vec<ConfigSpec>,
     global_configs: Vec<ConfigSpec>,
     hints: Vec<(Expr, Expr)>,
-    shared: Option<syn::Path>,
-    always_shared: Option<syn::Path>,
 }
 
 #[derive(Default)]
@@ -239,8 +231,6 @@ fn expand_modular_agent(
         configs: Vec::new(),
         global_configs: Vec::new(),
         hints: Vec::new(),
-        shared: None,
-        always_shared: None,
     };
 
     for meta in args {
@@ -371,12 +361,6 @@ fn expand_modular_agent(
             Meta::List(ml) if ml.path.is_ident("hint") => {
                 parsed.hints.extend(parse_hint_pairs(ml)?);
             }
-            Meta::Path(p) if p.is_ident("shared") => {
-                parsed.shared = Some(p);
-            }
-            Meta::Path(p) if p.is_ident("always_shared") => {
-                parsed.always_shared = Some(p);
-            }
             other => {
                 return Err(syn::Error::new_spanned(
                     other,
@@ -428,17 +412,6 @@ fn expand_modular_agent(
     };
     let description = parsed.description.map(|d| quote! { .description(#d) });
     let category = quote! { .category(#category) };
-    let sharing = match (parsed.shared, parsed.always_shared) {
-        (Some(shared), Some(_)) => {
-            return Err(syn::Error::new_spanned(
-                shared,
-                "modular_agent: `shared` and `always_shared` are mutually exclusive",
-            ));
-        }
-        (Some(_), None) => quote! { .sharing(::modular_agent_core::Sharing::Shared) },
-        (None, Some(_)) => quote! { .sharing(::modular_agent_core::Sharing::AlwaysShared) },
-        (None, None) => quote! {},
-    };
 
     let inputs = if parsed.inputs.is_empty() {
         quote! {}
@@ -1174,7 +1147,6 @@ fn expand_modular_agent(
         #(#config_calls)*
         #(#global_config_calls)*
         #(#hint_calls)*
-        #sharing
     };
 
     let expanded = quote! {

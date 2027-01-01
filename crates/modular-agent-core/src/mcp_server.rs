@@ -93,7 +93,7 @@ const SERVER_INSTRUCTIONS: &str = r#"Modular Agent flow editor.
 FLOW MODEL
 - A patch is a workflow graph: modules (nodes) connected by directed edges.
 - Each module is an instance of a module definition, identified by def_name
-  (a fully-qualified Rust path, e.g. "modular_agent_llm::chat::ChatModule").
+  (a fully-qualified Rust path, e.g. "modular_agent_std::utils::CounterModule").
 - A connection routes values from a source module's output port to a target
   module's input port. Port names must exactly match the definition's ports.
 - Special ports:
@@ -113,15 +113,14 @@ LAYOUT CONVENTION
   them later, e.g. patch {"x": 480, "y": 240}.
 
 DYNAMIC CONFIGS AND PORTS
-- Some modules generate additional configs and ports from a config value
-  (e.g. Switch's "n" controls the conditions c0..c(n-1) and the numbered
-  output ports). The definition only lists the initial ones; the keys valid
+- Some modules generate additional configs and ports from a config value.
+  The definition only lists the initial ones. The keys valid
   right now are the "configs" of the live module spec, as returned by
   add_module and get_patch_spec.
 
 SECRETS AND GLOBAL CONFIGS
-- API keys and tokens (Slack bot/app tokens, LLM API keys, ...) are GLOBAL
-  configurations attached to a module definition. The user sets them in the
+- API keys and tokens are global configurations attached to a module
+  definition. The user sets them in the
   application settings. They are not settable through this server and must
   NEVER be written into a module instance's configs.
 
@@ -134,25 +133,20 @@ TYPICAL WORKFLOW
 VERIFYING A FLOW
 1. start_patch to run the workflow.
 2. write_channel to feed a test value into a channel (an
-   ExternalChannelInModule's configured name), or wait for a real event source
-   (e.g. a Slack message).
+   ExternalChannelInModule's configured name).
 3. Poll get_external_outputs and get_module_errors. Both return latest_seq;
    pass it back as since_seq on the next call to receive only new records.
    dropped > 0 means the collector fell behind the event stream and some
    records were lost before capture.
 4. stop_patch when done.
 
-WORKED EXAMPLE - "listen to a Slack channel, send each message to a chat
-LLM, post the reply back to Slack":
-  A: modular_agent_slack::modules::SlackListenerModule   at x=0,   y=0
-  B: modular_agent_slack::modules::SlackToMessageModule  at x=240, y=0
-  C: modular_agent_llm::chat::ChatModule                at x=480, y=0
-  D: modular_agent_slack::modules::SlackPostModule       at x=720, y=0
-Connections:
-  A.value   -> B.value
-  B.message -> C.message
-  C.message -> D.message
-Slack tokens and the LLM API key are global configs set by the user."#;
+WORKED EXAMPLE - echo an input:
+  A: modular_agent_core::channel_module::ExternalChannelInModule at x=0, y=0
+     configs: {"name": "in"}
+  B: modular_agent_core::channel_module::ExternalChannelOutModule at x=240, y=0
+     configs: {"name": "out"}
+Connect A.value -> B.value. Start the patch and write to "in".
+Read "out" with get_external_outputs."#;
 
 /// Configuration for [`mcp_router`].
 #[derive(Clone, Default)]
@@ -629,7 +623,7 @@ fn reject_global_config_keys<'a>(
 /// Checks candidate config keys against a module definition and, when the
 /// instance already exists, against its live spec.
 ///
-/// Modules such as Switch generate `c0`..`c(n-1)` from their `n` config in
+/// Modules may generate `c0`..`c(n-1)` from their `n` config in
 /// `new()` / `configs_changed()`, so the definition alone does not know which
 /// keys an instance accepts; `live` is the authority whenever it is
 /// available. Keys starting with `_` are the stale keys parked by
@@ -735,7 +729,7 @@ struct AddModuleParams {
     /// Initial config values (key -> value). Only per-instance configs
     /// declared by the definition are allowed; never pass secrets here.
     /// Some modules derive further configs and ports from a config such as
-    /// "n" (e.g. Switch); pass that config here and the keys it generates
+    /// "n". Pass that config here and the keys it generates
     /// become settable - the returned spec lists them.
     configs: Option<serde_json::Map<String, JsonValue>>,
     /// Node x position in pixels (grid unit 240).
@@ -757,10 +751,9 @@ struct UpdateModuleSpecParams {
     /// Module id (as shown in get_patch_spec).
     module_id: String,
     /// Partial spec patch. Recognized keys: "configs" (object, merged into
-    /// current configs), "disabled" (bool), "shared" (bool, or null for the
-    /// module type's default), and layout/extension fields such as "x", "y",
-    /// "width", "height", "title". A null extension value removes that
-    /// field. "id", "node_id" and "def_name" cannot be changed.
+    /// current configs), "disabled" (bool), and layout/extension fields
+    /// such as "x", "y", "width", "height", "title". A null extension
+    /// value removes that field. "id", "node_id" and "def_name" are fixed.
     patch: serde_json::Map<String, JsonValue>,
 }
 
@@ -983,7 +976,7 @@ impl McpServer {
         }
 
         // Configs the definition declares go into the spec the module is built
-        // from. The rest may still be valid - modules like Switch generate
+        // from. The rest may still be valid - a module can generate
         // configs from `n` in new() - so they are applied and validated once
         // the instance exists. Values are converted up front either way, so a
         // type error fails before anything is created.
@@ -1055,8 +1048,7 @@ impl McpServer {
                 merged.set(key, value);
             }
             // A config error here is reported by a module that has already
-            // committed the new values (an unparsable Switch condition is kept
-            // as never-matching), so the module stays and the error is a
+            // committed the new values, so the module stays and the error is a
             // warning on the created spec.
             if let Err(e) = self.ma.set_module_configs(module_id.clone(), merged).await {
                 warning = Some(format!(
@@ -1083,7 +1075,7 @@ impl McpServer {
         }
     }
 
-    /// Update a module's spec: configs (merged), disabled flag, shared flag,
+    /// Update a module's spec: configs (merged), disabled flag,
     /// or layout / extension fields (x, y, width, height, title, ...).
     #[tool]
     async fn update_module_spec(
@@ -1438,7 +1430,7 @@ mod tests {
         assert!(err.contains("channel"));
     }
 
-    /// A definition of a Switch-like module plus the spec of an instance that
+    /// A definition of a module with dynamic ports plus the spec of an instance that
     /// generated `c2` (value only), `c3` (spec only) and parked a stale
     /// `_c9`.
     fn numbered_def_and_live_spec() -> (ModuleDefinition, ModuleSpec) {
@@ -1730,7 +1722,7 @@ mod tests {
         collector.await.unwrap();
     }
 
-    /// Drives the tool handlers directly against a Switch-like module whose
+    /// Drives the tool handlers directly against a module with dynamic ports whose
     /// live spec - not its definition - knows the generated config keys.
     mod tool_tests {
         use async_trait::async_trait;
@@ -1743,11 +1735,10 @@ mod tests {
         use crate::module::{AsModule, ModuleData};
         use crate::output::ModuleOutput;
 
-        /// A condition value the double rejects AFTER committing it, the way
-        /// Switch keeps an unparsable condition as never-matching.
+        /// A condition value the double rejects AFTER committing it.
         const INVALID_CONDITION: &str = "#err";
 
-        /// Switch-like double: rebuilds `c0`..`c(n-1)` and the numbered
+        /// This test module rebuilds `c0`..`c(n-1)` and the numbered
         /// output ports from `n` in new() and configs_changed().
         #[modular_agent(
             title = "MCP Numbered",
@@ -1802,8 +1793,7 @@ mod tests {
             spec.config_specs = Some(config_specs);
             spec.outputs = Some((0..n).map(|i| i.to_string()).collect());
 
-            // Reported after the commit above, like Switch keeping an
-            // unparsable condition as never-matching.
+            // Report the error after storing the updated config.
             if let Some(configs) = &spec.configs {
                 for i in 0..n {
                     if configs.get_string_or(&format!("c{}", i), "") == INVALID_CONDITION {

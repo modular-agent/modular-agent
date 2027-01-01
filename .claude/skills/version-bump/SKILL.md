@@ -3,7 +3,7 @@ name: version-bump
 description: >-
   Set the version shared by every crate and app in this workspace by editing every file
   that carries it — the root Cargo.toml (workspace.package and workspace.dependencies),
-  the npm manifests that track it (plugin, desktop), tauri.conf.json, the core / llm
+  the npm manifests that track it (plugin, desktop), tauri.conf.json, the core
   README dependency snippets, and Cargo.lock. Use this whenever the user wants to change,
   raise, or set the version or cut a release: "バージョンを 0.33.0 に", "bump the
   version", "minor で上げて", "次のパッチを切る", "set the version to 1.0", "アプリの
@@ -14,7 +14,7 @@ description: >-
 
 # Version bump (whole workspace)
 
-Every in-tree crate (macros, core, std, llm, the Tauri plugin) and both apps (desktop,
+Every in-tree crate (macros, core, std, the Tauri plugin) and both apps (desktop,
 cli) share one version. The crates take it through `version.workspace = true`, so their
 own `Cargo.toml` files never change; everything else that carries the number is listed
 below. `tools/ma-config` (outside the workspace), `apps/desktop/widget-kit` and
@@ -26,14 +26,13 @@ Paths are relative to the workspace root.
 
 | File | Field(s) |
 |------|----------|
-| `Cargo.toml` | `[workspace.package]` → `version`, and the `version` of the five in-tree entries in `[workspace.dependencies]` |
+| `Cargo.toml` | `[workspace.package]` → `version`, and the `version` of the in-tree entries in `[workspace.dependencies]` |
 | `crates/tauri-plugin-modular-agent/package.json` | top-level `"version"` (npm `tauri-plugin-modular-agent-api`) |
 | `apps/desktop/package.json` | top-level `"version"` |
 | `apps/desktop/package-lock.json` | top-level `"version"`, `packages[""].version`, and `packages["../../crates/tauri-plugin-modular-agent"].version` |
 | `apps/desktop/src-tauri/tauri.conf.json` | top-level `"version"` |
 | `crates/modular-agent-core/README.md`, `README_ja.md` | `modular-agent-core = ...` dependency snippets (major.minor, e.g. `"0.32"`) |
-| `crates/modular-agent-llm/README.md` | `modular-agent-llm = ...` dependency snippet |
-| `Cargo.lock` | the seven workspace packages' `version` lines — let cargo rewrite them |
+| `Cargo.lock` | the workspace packages' `version` lines — let cargo rewrite them |
 
 `crates/tauri-plugin-modular-agent/package-lock.json` is gitignored; update its two
 version lines too (or run `npm install --package-lock-only` there) so a local
@@ -51,7 +50,7 @@ version lines too (or run `npm install --package-lock-only` there) so a local
 ### 2. Edit the fields, then let cargo update the lock
 
 Edit everything in the table except `Cargo.lock`, then run
-`cargo check --workspace --all-targets`; it rewrites the seven `[[package]]` versions in
+`cargo check --workspace --all-targets`; it rewrites the workspace `[[package]]` versions in
 `Cargo.lock` and nothing else.
 
 ### 3. Verify nothing was missed
@@ -64,7 +63,7 @@ grep -n '"version"' crates/tauri-plugin-modular-agent/package.json # -> NEW
 grep -n '"version"' apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json
 grep -n -A1 -e '"name": "modular-agent-desktop"' -e '"name": "tauri-plugin-modular-agent-api"' \
   apps/desktop/package-lock.json
-grep -n 'modular-agent-\(core\|llm\) = ' crates/modular-agent-core/README*.md crates/modular-agent-llm/README.md
+grep -n 'modular-agent-core = ' crates/modular-agent-core/README*.md
 ```
 
 ### 4. Show the diff and hand back

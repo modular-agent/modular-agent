@@ -19,7 +19,7 @@
 
 </div>
 
-モジュラーシンセのように AI ワークフローを組み上げる — 拡張可能なモジュールをビジュアルにパッチングし、リアルタイムに動き続けるパイプラインを構築。LLM、データベース、Web スクレイピング、メッセージングなど。プライバシーファースト、クラウド不要。
+モジュールをキャンバス上でつなぎ、入力した値を加工してリアルタイムに表示できます。
 
 [English](README.md) | [日本語](README_ja.md)
 
@@ -27,14 +27,14 @@
 <img alt="Workflow Editor" width="800" src="doc/images/screenshot_editor.jpg">
 </div>
 
-Modular Agent Desktop は [Modular Agent](../../README_ja.md) パッチのビジュアルエディタです。この README はアプリをビルド・拡張する開発者向けです。**使い方**は[ドキュメントサイト](https://modular-agent.github.io/docs/ja/)を参照してください: [インストール](https://modular-agent.github.io/docs/ja/getting-started/installation/)、[はじめてのパッチ](https://modular-agent.github.io/docs/ja/getting-started/first-patch/)、[Chat モジュールを使う](https://modular-agent.github.io/docs/ja/getting-started/chat-patch/)。
+Modular Agent Desktop は [Modular Agent](../../README_ja.md) パッチのビジュアルエディタです。この README はアプリをビルド・拡張する開発者向けです。**使い方**は[ドキュメントサイト](https://modular-agent.github.io/docs/ja/)を参照してください: [インストール](https://modular-agent.github.io/docs/ja/getting-started/installation/)、[はじめてのパッチ](https://modular-agent.github.io/docs/ja/getting-started/first-patch/)。
 
 ## 特徴
 
 ### モジュール
 
 - ⚡ **ストリームベースのデータフロー** — モジュール間のリアルタイムデータストリーミング
-- 🤖 **モジュールライブラリ** — LLM、Web/HTTP、メッセージング、データベース、スクリーンキャプチャなど。[全一覧](../../README_ja.md#モジュールライブラリ)を参照
+- **モジュールライブラリ** — 入力、配列、オブジェクト、文字列、表示、ログなどの[標準モジュール](../../crates/modular-agent-std)
 - 🧩 **拡張可能** — Rust crate でモジュールパッケージを追加。[カスタムノード UI](#カスタムノード-ui) も定義可能
 
 ### ランタイム
@@ -83,7 +83,7 @@ Cargo の成果物はリポジトリルートの workspace 共通 `target/` に�
 
 ## カスタムビルド (ma-config)
 
-標準ビルドには in-tree のモジュール crate（[modular-agent-std](../../crates/modular-agent-std)、[modular-agent-llm](../../crates/modular-agent-llm)）が組み込まれています。さらに多くのモジュールパッケージ — Web スクレイピング、メッセージング、データベース、スクリーンキャプチャ、スクリプトモジュール — はビルド時に追加できます:
+標準ビルドには [modular-agent-std](../../crates/modular-agent-std) が含まれます。追加のモジュールはビルド時に選択できます。
 
 1. 使いたいモジュールリポジトリをリポジトリルートの `custom_modules/` に clone します。リポジトリ一覧は [custom_modules/README.md](../../custom_modules/README.md) を参照してください。
 2. **ma-config** TUI ウィザードを実行し、モジュールと crate ごとの feature を選択します（clone 済みのモジュールだけが表示されます）:
@@ -159,10 +159,9 @@ src-tauri/src/                # Rust バックエンド
 - **ワークスペースの設定** — 自動起動の一覧、モジュールの設定、MCP サーバーの設定は、ワークスペースの `.modular_agent/` の中、`patches/` と並ぶ `settings.json` に保存されます。ワークスペースがホームディレクトリのとき、このファイルは `~/.modular_agent/settings.json` になり、同じワークスペースを `ma serve --workspace ~` でそのまま動かせます。モジュールの設定には環境変数を `${VAR}` の形で書くことができ、ファイルには書いたまま保存され、適用時に変数の値に置き換わります。パッチ内のファイルの相対パスはワークスペースを基準に解決されます。
 - **ワークスペースの選び方** — アプリは最後に開いていたワークスペースを開きます。初回の起動時と、そのフォルダーが無くなっているときは、代わりにフォルダーを尋ねます。ダイアログをキャンセルすると何も開かずに終了します。`--workspace <dir>` を付けて起動するとそのディレクトリを開き（開発時は `npm run tauri dev -- -- -- --workspace <dir>`）、そこが「最後に開いた」場所になります。存在しないディレクトリを指定するとエラーになり、ディレクトリを作らずに終了します。タイトルバーのワークスペースのメニューから、別のフォルダー、ホームディレクトリ、最近開いたものへ切り替えられます。切り替えはアプリの再起動なので、動いているパッチは止まります。パッチ、`settings.json`、自動起動の一覧はワークスペースの `.modular_agent/` で読み書きされます。
 - **開けるワークスペースは 1 つ** — 起動中にもう一度起動すると、指定したワークスペースにかかわらず、起動中のアプリのウィンドウが前面に出ます。普段使いのアプリと並べて試したいときは、環境変数 `MA_CONFIG_DIR` を別のディレクトリに向けて起動します。それは別のユーザー設定ディレクトリになり、設定も「最後に開いた」記録も別になります。
-- **ユーザーとワークスペースの設定** — `~/.modular_agent/settings.json` はユーザー設定として土台になり、ワークスペースの `settings.json` がそれをキー単位で上書きします。設定ダイアログの MCP Server とモジュールのセクションには「Save to: User | Workspace」の切り替えがあり、編集をどちらのファイルに保存するかを選べます。自動起動の一覧は常にワークスペース自身のもので、ダイアログのそれ以外の設定は全ワークスペースで共有されます。`~/.modular_agent/models.json` も読み込まれ、ワークスペースの `.modular_agent/models.json` がその上に重なります。
+- **ユーザーとワークスペースの設定** — `~/.modular_agent/settings.json` はユーザー設定として土台になり、ワークスペースの `settings.json` がそれをキー単位で上書きします。設定ダイアログの MCP Server とモジュールのセクションには「Save to: User | Workspace」の切り替えがあり、編集をどちらのファイルに保存するかを選べます。自動起動の一覧は常にワークスペース自身のもので、ダイアログのそれ以外の設定は全ワークスペースで共有されます。
 - **ログイン時の起動** — 設定の「Auto Start on System Boot」を有効にすると、ログイン時にアプリが起動し、有効にしたワークスペースを開きます（最後に開いたものではありません）。別のワークスペースで有効にすると、開く先がそこへ移ります。
 - **コマンドラインからの設定** — `--settings <file-or-json>` には `settings.json` と同じ形式の JSON オブジェクトか、それを収めたファイルのパスを渡します。ユーザーの設定とワークスペースの設定の両方を上書きし、ファイルには書き込まれません。これで指定した項目は設定ダイアログでは読み取り専用で表示されます。
-- **LLM プロバイダ** — LLM モジュールの接続先・API キー・モデルの上限は `~/.modular_agent/models.json` に手で書きます（[書式](../../crates/modular-agent-llm/README.md#modelsjson)）。LM Studio などの OpenAI 互換サーバーも独立したプロバイダとして定義できます。ファイルは一度だけ読み込まれるので、編集後はアプリを再起動してください。
 - **システムトレイ** — ウィンドウを閉じても、アプリと実行中のパッチはトレイで生き続けます。
 
 ## MCP サーバー

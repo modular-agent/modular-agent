@@ -24,8 +24,7 @@ jiff = "0.2"
 log = { workspace = true, features = ["kv"] }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "io-util", "io-std", "net", "signal", "sync"] }
-modular-agent-core = { workspace = true, features = ["mcp-server", "mcp-http-client", "workspace"] }
-modular-agent-llm = { workspace = true }
+modular-agent-core = { workspace = true, features = ["mcp-server", "workspace"] }
 modular-agent-std = { workspace = true }
 
 [dev-dependencies]

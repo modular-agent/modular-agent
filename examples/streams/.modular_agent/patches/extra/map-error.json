@@ -1,0 +1,184 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**04 What happens when Map fails?**\n\nThe top button doubles three integers. The bottom one sends a string as the third item. Check the log for an error. The display keeps the last complete array."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "double",
+      "def_name": "examples::streams::Double",
+      "x": 1200,
+      "y": 288
+    },
+    {
+      "id": "source",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 288
+    },
+    {
+      "id": "run-valid",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "json-valid",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[1,2,3]"
+      },
+      "x": 300,
+      "y": 0
+    },
+    {
+      "id": "parse-valid",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 0
+    },
+    {
+      "id": "run-invalid",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 576
+    },
+    {
+      "id": "json-invalid",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[1,2,\"x\"]"
+      },
+      "x": 300,
+      "y": 576
+    },
+    {
+      "id": "parse-invalid",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 576
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 600,
+      "y": 288
+    },
+    {
+      "id": "collect",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1500,
+      "y": 0
+    },
+    {
+      "id": "show-collectarray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Last successful stream",
+      "x": 1800,
+      "y": 0
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 1800,
+      "y": 288
+    },
+    {
+      "id": "log-double",
+      "def_name": "modular_agent_std::log::LogModule",
+      "configs": {
+        "level": "error",
+        "message": "{{value}}"
+      },
+      "x": 1500,
+      "y": 576
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-valid",
+      "source_handle": "unit",
+      "target": "json-valid",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-valid",
+      "source_handle": "string",
+      "target": "parse-valid",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-valid",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "run-invalid",
+      "source_handle": "unit",
+      "target": "json-invalid",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-invalid",
+      "source_handle": "string",
+      "target": "parse-invalid",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-invalid",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "double",
+      "target_handle": "value"
+    },
+    {
+      "source": "double",
+      "source_handle": "value",
+      "target": "collect",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect",
+      "source_handle": "array",
+      "target": "show-collectarray",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect",
+      "source_handle": "array",
+      "target": "out-output",
+      "target_handle": "value"
+    },
+    {
+      "source": "double",
+      "source_handle": "err",
+      "target": "log-double",
+      "target_handle": "value"
+    }
+  ]
+}

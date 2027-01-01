@@ -1,27 +1,16 @@
-use std::time::Duration;
-use std::{collections::VecDeque, vec};
-
-use im::{HashMap, Vector};
-use mini_moka::sync::Cache;
+use im::Vector;
 use modular_agent_core::{
     AsModule, Error, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
     Value, async_trait, modular_agent, parse_index,
 };
 
-use crate::dynamic_spec::{self, NumberedPorts, NumberedSpecOptions};
-
 const CATEGORY: &str = "Std/Data";
 
 const PORT_JSON: &str = "json";
-const PORT_OBJECT: &str = "object";
 const PORT_VALUE: &str = "value";
 
 const CONFIG_KEY: &str = "key";
 const CONFIG_VALUE: &str = "value";
-const CONFIG_N: &str = "n";
-const CONFIG_USE_CTX: &str = "use_ctx";
-const CONFIG_TTL_SEC: &str = "ttl_sec";
-const CONFIG_CAPACITY: &str = "capacity";
 
 // Get Value
 #[modular_agent(
@@ -271,7 +260,7 @@ impl AsModule for FromJsonModule {
     }
 }
 
-pub(crate) fn get_nested_value<K: AsRef<str>>(value: &Value, keys: &[K]) -> Option<Value> {
+fn get_nested_value<K: AsRef<str>>(value: &Value, keys: &[K]) -> Option<Value> {
     let mut current = value.clone(); // cheap: Arc/im structures
     for key in keys {
         current = current.get_prop(key.as_ref())?;
@@ -300,215 +289,16 @@ fn set_nested_value<K: AsRef<str>>(root: &mut Value, keys: &[K], new_value: Valu
     } else {
         // Array: read-modify-write the materialized element, then store it
         // back through set_prop, which rejects a bad index with the root
-        // untouched. A Message or an Image also lands here (their properties
-        // materialize via get_prop) but their set_prop is always an error —
-        // both are read-only through key paths.
+        // untouched. Images also land here, but their properties are read-only.
         let mut sub = root.get_prop(key).unwrap_or_else(Value::object_default);
         set_nested_value(&mut sub, rest, new_value)?;
         root.set_prop(key, sub)
     }
 }
 
-/// Zips multiple inputs into an object.
-///
-/// The number of inputs n and keys are specified via configuration, and the input
-/// ports are numbered `0`..`n-1`.
-///
-/// If n=2, it takes two inputs: `0` and `1`. Once all inputs are present,
-/// it emits them as { k0: value of `0`, k1: value of `1` }.
-///
-/// If `1` arrives repeatedly before `0`, the `1` values are queued; when `0` arrives,
-/// they’re paired in order from the head of the queue and emitted.
-///
-/// When the `use_ctx` config is true, inputs are matched by context key (including map frames)
-/// so that mapped items zip correctly even when they interleave.
-#[modular_agent(
-    title = "ZipToObject",
-    category = CATEGORY,
-    inputs = ["0", "1"],
-    outputs = [PORT_OBJECT],
-    integer_config(name = CONFIG_N, default = 2),
-    boolean_config(name = CONFIG_USE_CTX),
-    integer_config(name = CONFIG_TTL_SEC, default = 60),
-    integer_config(name = CONFIG_CAPACITY, default = 1000),
-)]
-struct ZipToObjectModule {
-    data: ModuleData,
-    n: usize,
-    use_ctx: bool,
-    ttl_sec: u64,
-    capacity: usize,
-
-    // Optimization: Pre-load and store key configuration (k0, k1...)
-    keys: Vec<String>,
-
-    // For simple mode: FIFO queues
-    queues: Vec<VecDeque<Value>>,
-
-    // For use_ctx mode: Cache with TTL
-    ctx_buffers: Cache<String, PendingZip>,
-}
-
-#[derive(Clone)]
-struct PendingZip {
-    values: Vec<Option<Value>>,
-    count: usize,
-}
-
-impl ZipToObjectModule {
-    fn numbered_opts() -> NumberedSpecOptions<'static> {
-        NumberedSpecOptions {
-            prefix: "k",
-            statics: &[CONFIG_N, CONFIG_USE_CTX, CONFIG_TTL_SEC, CONFIG_CAPACITY],
-            index_default: |i| i.to_string(),
-            ports: NumberedPorts::Inputs,
-        }
-    }
-
-    fn update_spec(spec: &mut ModuleSpec) -> Result<(usize, bool, u64, u64, Vec<String>)> {
-        let (n, keys) = dynamic_spec::update_numbered_spec(spec, &Self::numbered_opts())?;
-        let (use_ctx, ttl_sec, capacity) = match spec.configs.as_ref() {
-            Some(cfg) => (
-                cfg.get_bool_or_default(CONFIG_USE_CTX),
-                cfg.get_integer_or(CONFIG_TTL_SEC, 60) as u64,
-                cfg.get_integer_or(CONFIG_CAPACITY, 1000) as u64,
-            ),
-            None => (false, 60, 1000),
-        };
-        Ok((n, use_ctx, ttl_sec, capacity, keys))
-    }
-
-    fn reset_state(&mut self) {
-        self.queues = vec![VecDeque::new(); self.n];
-        // invalidate_all only marks entries stale; rebuild the cache so parked
-        // values are released immediately
-        self.ctx_buffers = Cache::builder()
-            .max_capacity(self.capacity as u64)
-            .time_to_live(Duration::from_secs(self.ttl_sec))
-            .build();
-    }
-}
-
-#[async_trait]
-impl AsModule for ZipToObjectModule {
-    fn new(ma: ModularAgent, id: String, mut spec: ModuleSpec) -> Result<Self> {
-        let (n, use_ctx, ttl_sec, capacity, keys) = Self::update_spec(&mut spec)?;
-        let cache = Cache::builder()
-            .max_capacity(capacity)
-            .time_to_live(Duration::from_secs(ttl_sec))
-            .build();
-        let data = ModuleData::new(ma, id, spec);
-        Ok(Self {
-            data,
-            n,
-            use_ctx,
-            ttl_sec,
-            capacity: capacity as usize,
-            keys,
-            queues: vec![VecDeque::new(); n],
-            ctx_buffers: cache,
-        })
-    }
-
-    fn configs_changed(&mut self) -> Result<()> {
-        let (n, use_ctx, ttl_sec, capacity, keys) = Self::update_spec(&mut self.data.spec)?;
-        let mut changed = false;
-        if n != self.n {
-            self.n = n;
-            changed = true;
-        }
-        if use_ctx != self.use_ctx {
-            self.use_ctx = use_ctx;
-            changed = true;
-        }
-        if ttl_sec != self.ttl_sec {
-            self.ttl_sec = ttl_sec;
-            changed = true;
-        }
-        if capacity != self.capacity as u64 {
-            self.capacity = capacity as usize;
-            changed = true;
-        }
-        if keys != self.keys {
-            self.keys = keys;
-            changed = true;
-        }
-        if changed {
-            self.reset_state();
-            self.emit_module_spec_updated();
-        }
-        Ok(())
-    }
-
-    async fn stop(&mut self) -> Result<()> {
-        self.reset_state();
-        Ok(())
-    }
-
-    async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
-        // Parse port number
-        let Some(idx) = port.parse::<usize>().ok().filter(|&i| i < self.n) else {
-            return Err(Error::InvalidValue(format!("Invalid input port: {}", port)));
-        };
-
-        // Context Mode
-        if self.use_ctx {
-            let ctx_key = ctx.ctx_key()?;
-
-            let mut entry = self
-                .ctx_buffers
-                .get(&ctx_key)
-                .unwrap_or_else(|| PendingZip {
-                    values: vec![None; self.n],
-                    count: 0,
-                });
-
-            if entry.values[idx].is_none() {
-                entry.count += 1;
-            }
-            entry.values[idx] = Some(value);
-
-            if entry.count == self.n {
-                self.ctx_buffers.invalidate(&ctx_key);
-
-                // Zip keys and values, then collect
-                let map: HashMap<String, Value> = self
-                    .keys
-                    .iter()
-                    .zip(entry.values.into_iter().map(|v| v.unwrap()))
-                    .map(|(k, v)| (k.clone(), v))
-                    .collect();
-
-                return self.output(ctx, PORT_OBJECT, Value::Object(map)).await;
-            } else {
-                self.ctx_buffers.insert(ctx_key, entry);
-            }
-            return Ok(());
-        }
-
-        // Simple FIFO Mode
-        self.queues[idx].push_back(value);
-
-        if self.queues.iter().all(|q| !q.is_empty()) {
-            // Take from head and combine with keys to create Map
-            let map: HashMap<String, Value> = self
-                .keys
-                .iter()
-                .zip(self.queues.iter_mut())
-                .map(|(k, q)| (k.clone(), q.pop_front().unwrap()))
-                .collect();
-
-            self.output(ctx, PORT_OBJECT, Value::Object(map)).await
-        } else {
-            Ok(())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use im::{hashmap, vector};
-    use modular_agent_core::{ModuleConfigSpec, ModuleConfigSpecs, ModuleConfigs};
 
     use super::*;
 
@@ -548,66 +338,21 @@ mod tests {
     }
 
     #[test]
-    fn test_get_nested_value_through_message() {
-        use modular_agent_core::llm::{Message, Usage};
-
-        // Mattermost Listener shape: { message: Message, user, channel }
-        let mut message = Message::user("hello world".to_string());
-        message.usage = Some(Usage {
-            input_tokens: 3,
-            ..Default::default()
-        });
-        let root = Value::object(hashmap! {
-            "message".to_string() => Value::message(message),
-            "user".to_string() => Value::string("alice"),
-            "channel".to_string() => Value::string("town-square"),
-        });
-
-        // Message at leaf
-        let result = get_nested_value(&root, &["message"]);
-        assert!(matches!(result, Some(Value::Message(_))));
-
-        // Properties through the Message
-        assert_eq!(
-            get_nested_value(&root, &["message", "content"]),
-            Some(Value::string("hello world"))
-        );
-        assert_eq!(
-            get_nested_value(&root, &["message", "role"]),
-            Some(Value::string("user"))
-        );
-        assert_eq!(
-            get_nested_value(&root, &["message", "usage", "input_tokens"]),
-            Some(Value::integer(3))
-        );
-
-        // Missing property on the Message
-        assert_eq!(get_nested_value(&root, &["message", "nope"]), None);
-    }
-
-    #[cfg(feature = "image")]
-    #[test]
     fn test_get_nested_value_through_image() {
         use modular_agent_core::PhotonImage;
-        use modular_agent_core::llm::Message;
-        use std::sync::Arc;
-
-        let mut message = Message::user("pic".to_string());
-        message.image = Some(Arc::new(PhotonImage::new(vec![0u8; 8], 2, 1)));
         let root = Value::object(hashmap! {
-            "message".to_string() => Value::message(message),
+            "image".to_string() => Value::image(PhotonImage::new(vec![0u8; 8], 2, 1)),
         });
 
-        // Dimensions through a Message-held Image
         assert_eq!(
-            get_nested_value(&root, &["message", "image", "width"]),
+            get_nested_value(&root, &["image", "width"]),
             Some(Value::integer(2))
         );
         assert_eq!(
-            get_nested_value(&root, &["message", "image", "height"]),
+            get_nested_value(&root, &["image", "height"]),
             Some(Value::integer(1))
         );
-        assert_eq!(get_nested_value(&root, &["message", "image", "nope"]), None);
+        assert_eq!(get_nested_value(&root, &["image", "nope"]), None);
 
         // Bare Image root
         let img = Value::image(PhotonImage::new(vec![0u8; 8], 2, 1));
@@ -673,58 +418,6 @@ mod tests {
         assert_eq!(*version, Value::string("v2"));
     }
 
-    /// Regression test: update_spec must read ttl_sec/capacity by their config
-    /// names and keep use_ctx/ttl_sec/capacity in the regenerated configs.
-    #[test]
-    fn test_zip_to_object_update_spec_preserves_configs() {
-        let mut configs = ModuleConfigs::new();
-        configs.set(CONFIG_N.to_string(), Value::integer(2));
-        configs.set(CONFIG_USE_CTX.to_string(), Value::boolean(true));
-        configs.set(CONFIG_TTL_SEC.to_string(), Value::integer(120));
-        configs.set(CONFIG_CAPACITY.to_string(), Value::integer(5));
-
-        let mut config_specs = ModuleConfigSpecs::default();
-        for (key, type_, value) in [
-            (CONFIG_N, "integer", Value::integer(2)),
-            (CONFIG_USE_CTX, "boolean", Value::boolean(false)),
-            (CONFIG_TTL_SEC, "integer", Value::integer(60)),
-            (CONFIG_CAPACITY, "integer", Value::integer(1000)),
-        ] {
-            config_specs.insert(
-                key.to_string(),
-                ModuleConfigSpec {
-                    value,
-                    type_: Some(type_.to_string()),
-                    ..Default::default()
-                },
-            );
-        }
-
-        let mut spec = ModuleSpec {
-            configs: Some(configs),
-            config_specs: Some(config_specs),
-            ..Default::default()
-        };
-
-        let (n, use_ctx, ttl_sec, capacity, keys) =
-            ZipToObjectModule::update_spec(&mut spec).unwrap();
-        assert_eq!(n, 2);
-        assert!(use_ctx);
-        assert_eq!(ttl_sec, 120);
-        assert_eq!(capacity, 5);
-        assert_eq!(keys, vec!["0".to_string(), "1".to_string()]);
-
-        let configs = spec.configs.as_ref().unwrap();
-        assert!(configs.get_bool_or_default(CONFIG_USE_CTX));
-        assert_eq!(configs.get_integer_or(CONFIG_TTL_SEC, 0), 120);
-        assert_eq!(configs.get_integer_or(CONFIG_CAPACITY, 0), 5);
-
-        let config_specs = spec.config_specs.as_ref().unwrap();
-        assert!(config_specs.get(CONFIG_USE_CTX).is_some());
-        assert!(config_specs.get(CONFIG_TTL_SEC).is_some());
-        assert!(config_specs.get(CONFIG_CAPACITY).is_some());
-    }
-
     /// Verify if an intermediate path is not an Object, forcibly overwrite it with an empty Object.
     /// Example: Try setting ["tags", "new_key"] against { "tags": "immutable_string" }
     #[test]
@@ -750,61 +443,8 @@ mod tests {
         );
     }
 
-    /// A key path into a Message is an error instead of silently replacing
-    /// the Message with an empty Object; the Message survives untouched.
-    /// Inserting a Message as a value still works.
-    #[test]
-    fn test_set_nested_value_message_is_read_only() {
-        use modular_agent_core::llm::{Message, Usage};
-
-        let mut message = Message::user("hello".to_string());
-        message.usage = Some(Usage {
-            input_tokens: 3,
-            output_tokens: 7,
-            ..Default::default()
-        });
-        let mut root = Value::object(hashmap! {
-            "message".to_string() => Value::message(message),
-        });
-
-        assert!(
-            set_nested_value(&mut root, &["message", "content"], Value::string("edited"),).is_err()
-        );
-        assert!(
-            set_nested_value(
-                &mut root,
-                &["message", "usage", "input_tokens"],
-                Value::integer(99),
-            )
-            .is_err()
-        );
-
-        // A bare Message root rejects writes too, and stays intact
-        let mut bare = Value::message(Message::user("hello".to_string()));
-        assert!(set_nested_value(&mut bare, &["content"], Value::string("edited")).is_err());
-        assert_eq!(bare.as_message().unwrap().text(), "hello");
-
-        // The Message survives the failed writes intact
-        let msg = root.get("message").unwrap().as_message().unwrap();
-        assert_eq!(msg.role, "user");
-        assert_eq!(msg.text(), "hello");
-        let usage = msg.usage.as_ref().unwrap();
-        assert_eq!(usage.input_tokens, 3);
-        assert_eq!(usage.output_tokens, 7);
-
-        // A Message as the new value is inserted as-is
-        set_nested_value(
-            &mut root,
-            &["reply"],
-            Value::message(Message::assistant("hi".to_string())),
-        )
-        .unwrap();
-        assert!(root.get("reply").unwrap().is_message());
-    }
-
     /// A key path into an Image is an error instead of silently replacing
     /// the Image with an empty Object; the Image survives untouched.
-    #[cfg(feature = "image")]
     #[test]
     fn test_set_nested_value_image_is_read_only() {
         use modular_agent_core::PhotonImage;

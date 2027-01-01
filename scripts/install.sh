@@ -13,7 +13,7 @@
 #
 # Options (any option skips the questions):
 #   --cli        Install the `ma` command-line runner instead of the desktop app
-#   --minimal    Build with only the in-tree module packages (std, llm); skip
+#   --minimal    Build with only the in-tree standard modules; skip
 #                cloning the recommended module packages
 #   --dir <dir>  Clone destination (default: ./modular-agent)
 #   --help, -h   Show this help
@@ -46,7 +46,7 @@ Usage: install.sh [options]
 Run without options to be asked what to build. Any option skips the questions:
 
   --cli        Install the `ma` command-line runner instead of the desktop app
-  --minimal    Build with only the in-tree module packages (std, llm)
+  --minimal    Build with only the in-tree standard modules
   --dir <dir>  Clone destination (default: ./modular-agent)
   --help, -h   Show this help
 EOF

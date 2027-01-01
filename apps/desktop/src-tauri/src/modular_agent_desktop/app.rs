@@ -7,7 +7,6 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use modular_agent_core::mcp::register_tools_from_mcp_json;
 use modular_agent_core::workspace::{Settings, Workspace, patch_file};
 use modular_agent_core::{
     CONFIG_DIR_NAME, ModularAgent, PatchSpec, user_config_dir, validate_patch_name,
@@ -456,24 +455,7 @@ pub async fn ready(app: &AppHandle) -> Result<()> {
     let ma = &asapp.ma;
     start_modular_agent_observer(ma, app.clone());
 
-    start_mcp_services(app).await?;
-
     run_auto_start_patches(app).await;
-
-    Ok(())
-}
-
-async fn start_mcp_services(app: &AppHandle) -> Result<()> {
-    let mcp_path = app.state::<Mutex<Workspace>>().lock().mcp_json_path();
-    if !mcp_path.exists() {
-        return Ok(());
-    }
-
-    let tools = register_tools_from_mcp_json(mcp_path).await?;
-    log::info!("Registered {} tools:", tools.len());
-    for tool in tools {
-        log::info!("  - {}", tool);
-    }
 
     Ok(())
 }

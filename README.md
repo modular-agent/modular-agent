@@ -24,13 +24,13 @@
 
 </div>
 
-Build AI workflows like a modular synth — patch extensible modules together visually into real-time pipelines. LLMs, databases, web scrapers, messaging, and more. Privacy-first, no cloud required.
+Connect modules on a canvas to transform and display incoming values in real time.
 
 <div align="center">
 <img alt="Workflow Editor" width="800" src="https://raw.githubusercontent.com/modular-agent/modular-agent/main/apps/desktop/doc/images/screenshot_editor.jpg">
 </div>
 
-Modular Agent is a desktop app and Rust framework for composing modules into an agent the way you wire modules on a synthesizer. Drop modules onto a canvas, connect their ports, and flip the Run switch — values stream through the graph in real time, and a patch keeps running like a live pipeline rather than a one-shot script. Everything executes on your machine; LLM endpoints, databases, and messaging services are reached only when you patch them in.
+Modular Agent is a desktop app and Rust framework for composing modules into an agent the way you wire modules on a synthesizer. Drop modules onto a canvas, connect their ports, and flip the Run switch — values stream through the graph in real time, and a patch keeps running like a live pipeline rather than a one-shot script.
 
 ## How It Works
 
@@ -74,7 +74,7 @@ For manual build steps and changing the module selection, see the
 
 > **Developer Preview** — pre-built binaries are not yet available; the docs walk through building from source.
 
-- **[Documentation site](https://modular-agent.github.io/docs/)** — [Installation](https://modular-agent.github.io/docs/getting-started/installation/), [Your First Patch](https://modular-agent.github.io/docs/getting-started/first-patch/), [Using the Chat Module](https://modular-agent.github.io/docs/getting-started/chat-patch/)
+- **[Documentation site](https://modular-agent.github.io/docs/)** — [Installation](https://modular-agent.github.io/docs/getting-started/installation/), [Your First Patch](https://modular-agent.github.io/docs/getting-started/first-patch/)
 - [Desktop app](apps/desktop) — the visual patch editor
 - [`ma` CLI](apps/cli) — run patches from the command line
 - [modular-agent-core](crates/modular-agent-core) — the engine as an embeddable library ([crates.io](https://crates.io/crates/modular-agent-core) / [docs.rs](https://docs.rs/modular-agent-core))
@@ -91,18 +91,16 @@ For manual build steps and changing the module selection, see the
 | [`crates/modular-agent-core`](crates/modular-agent-core) | `modular-agent-core` | Orchestration engine, module runtime, patch loader |
 | [`crates/modular-agent-macros`](crates/modular-agent-macros) | `modular-agent-macros` | `#[modular_agent]` procedural macro |
 | [`crates/modular-agent-std`](crates/modular-agent-std) | `modular-agent-std` | Standard utility modules |
-| [`crates/modular-agent-llm`](crates/modular-agent-llm) | `modular-agent-llm` | OpenAI / Claude modules |
 | [`crates/tauri-plugin-modular-agent`](crates/tauri-plugin-modular-agent) | `tauri-plugin-modular-agent` | Tauri plugin bridge (Rust + guest-js) |
 | [`tools/ma-config`](tools/ma-config) | `ma-config` | Module selection / build configuration TUI |
 
 ## Module Libraries
 
-Modules come in packages. `std` and `llm` live in this repository and are part of every build. The rest live in their own repositories under [github.com/modular-agent](https://github.com/modular-agent): clone the ones you want into `custom_modules/` and select them with the ma-config wizard — see [custom_modules/README.md](custom_modules/README.md) for details.
+Modules come in packages. The default build includes `std` from this repository. The rest live in their own repositories under [github.com/modular-agent](https://github.com/modular-agent): clone the ones you want into `custom_modules/` and select them with the ma-config wizard — see [custom_modules/README.md](custom_modules/README.md) for details.
 
 | Category | Package | Modules |
 |---|---|---|
-| In-tree | [modular-agent-std](crates/modular-agent-std) | Standard utilities: arrays, strings, templates, files, timers, filters (50+) |
-| In-tree | [modular-agent-llm](crates/modular-agent-llm) | LLM integrations: OpenAI, Claude |
+| In-tree | [modular-agent-std](crates/modular-agent-std) | Standard utilities: arrays, strings, templates, objects, inputs, display and logging (37 modules) |
 | General | [modular-agent-web](https://github.com/modular-agent/modular-agent-web) | Web/HTTP, scraping, search, YouTube modules |
 | General | [modular-agent-monty](https://github.com/modular-agent/modular-agent-monty) | Monty script modules |
 | General | [modular-agent-zapcode](https://github.com/modular-agent/modular-agent-zapcode) | ZapCode TypeScript script modules |

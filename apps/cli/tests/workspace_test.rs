@@ -115,15 +115,6 @@ fn run_parse_error_is_logged() {
     );
 }
 
-#[test]
-fn run_journal_writes_under_the_workspace() {
-    let ws = example_workspace();
-    let out = run(ws.path(), &["-i", "journal", "journal"], "one\ntwo\n");
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let journal = std::fs::read_to_string(ws.path().join("data/journal.jsonl")).unwrap();
-    assert_eq!(journal, "\"one\"\n\"two\"\n");
-}
-
 /// Settings for a module this build does not link (e.g. a desktop-only one)
 /// are skipped with a warning.
 #[test]
@@ -149,12 +140,11 @@ fn check_accepts_the_example_patches() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "5 patch(es) OK\n");
+    assert_eq!(text(&out.stdout), "2 patch(es) OK\n");
 }
 
 /// What `ma run` loads without failing: a module this build does not link, a
-/// config key and ports the modules do not have, a wire to no module. The
-/// Switch has three numbered ports because its `n` says so.
+/// config key and ports the modules do not have, a wire to no module.
 #[test]
 fn check_reports_what_loading_lets_through() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,16 +156,16 @@ fn check_reports_what_loading_lets_through() {
             { "id": "2", "def_name": "modular_agent_std::string::TemplateStringModule",
               "inputs": ["text"], "configs": { "templat": "x" } },
             { "id": "3", "def_name": "modular_agent_not_linked::Module" },
-            { "id": "4", "def_name": "modular_agent_std::filter::SwitchModule",
-              "configs": { "n": 3, "c2": "> 1" } }
+            { "id": "4", "def_name": "modular_agent_std::utils::CounterModule",
+              "inputs": ["value", "reset"] }
           ],
           "connections": [
             { "source": "1", "source_handle": "value", "target": "2", "target_handle": "text" },
             { "source": "1", "source_handle": "out", "target": "2", "target_handle": "config:template" },
             { "source": "1", "source_handle": "err", "target": "3", "target_handle": "anything" },
             { "source": "2", "source_handle": "string", "target": "9", "target_handle": "value" },
-            { "source": "1", "source_handle": "value", "target": "4", "target_handle": "config:c2" },
-            { "source": "4", "source_handle": "2", "target": "2", "target_handle": "value" },
+            { "source": "1", "source_handle": "value", "target": "4", "target_handle": "reset" },
+            { "source": "4", "source_handle": "count", "target": "2", "target_handle": "value" },
             { "source": "4", "source_handle": "3", "target": "2", "target_handle": "value" }
           ]
         }"#,
@@ -202,7 +192,7 @@ fn check_reports_what_loading_lets_through() {
              modular_agent_core::channel_module::ExternalChannelInModule (outputs: value, err)",
             "connection 2.string -> 9.value: no module \"9\"",
             "connection 4.3 -> 2.value: \"3\" is not an output of \
-             modular_agent_std::filter::SwitchModule (outputs: 0, 1, 2, _, err)",
+             modular_agent_std::utils::CounterModule (outputs: count, err)",
         ]
     );
     assert!(text(&out.stderr).contains("2 of 2 patch(es) have problems"));
@@ -351,12 +341,9 @@ fn serve_runs_the_workspace() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    // IntervalTimer fires 5s after start.
-    let heartbeat = wait_for(&lines, |l| {
-        (l["target"] == "modular_agent::patch" && l["patch"] == "heartbeat")
-            .then(|| l["message"].as_str().map(str::to_string))?
+    wait_for(&lines, |l| {
+        (l["message"] == "patch started" && l["patch"] == "echo").then_some(())
     });
-    assert_eq!(heartbeat, "heartbeat 1");
 
     stop(&mut server.0);
     #[cfg(unix)]
@@ -364,69 +351,6 @@ fn serve_runs_the_workspace() {
         wait_for(&lines, |l| (l["message"] == "patch stopped").then_some(()));
         assert!(server.0.wait().unwrap().success());
     }
-}
-
-/// A workspace's .modular_agent/mcp.json registers its servers' tools under
-/// API-safe names.
-/// Another `ma serve` stands in as the MCP server, so no external runtime is
-/// needed.
-#[test]
-fn run_registers_workspace_mcp_tools() {
-    let upstream_ws = example_workspace();
-    // Bound for its Drop, which kills the upstream server.
-    let (_upstream, addr) = {
-        let mut server = Server(
-            ma().args([
-                "--log-format",
-                "json",
-                "serve",
-                "--listen",
-                "127.0.0.1:0",
-                "--workspace",
-            ])
-            .arg(upstream_ws.path())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-        );
-        let lines = log_lines(server.0.stderr.take().unwrap());
-        let addr = wait_for(&lines, |l| {
-            let rest = l["message"]
-                .as_str()?
-                .strip_prefix("listening on http://")?;
-            rest.split_whitespace().next().map(str::to_string)
-        });
-        (server, addr)
-    };
-
-    let ws = example_workspace();
-    std::fs::write(
-        ws.path().join(".modular_agent/mcp.json"),
-        serde_json::json!({ "mcpServers": { "ma.up": { "url": format!("http://{addr}/mcp") } } })
-            .to_string(),
-    )
-    .unwrap();
-    let out = run(ws.path(), &["echo"], "hi\n");
-    let stderr = text(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert_eq!(text(&out.stdout), "echo: hi\n");
-    assert!(
-        stderr.contains("registered MCP tool ma_up__list_patches"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn run_fails_on_broken_mcp_json() {
-    let ws = example_workspace();
-    std::fs::write(ws.path().join(".modular_agent/mcp.json"), "{").unwrap();
-    let out = run(ws.path(), &["echo"], "hi\n");
-    assert!(!out.status.success());
-    assert!(
-        text(&out.stderr).contains("mcp.json"),
-        "{}",
-        text(&out.stderr)
-    );
 }
 
 #[cfg(unix)]
