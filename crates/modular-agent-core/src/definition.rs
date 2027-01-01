@@ -699,7 +699,7 @@ impl ModuleConfigSpec {
 #[cfg(test)]
 mod tests {
     use crate::error::Error;
-    use im::{hashmap, vector};
+    use crate::{value_array, value_object};
 
     use super::*;
     use crate::config::ModuleConfigs;
@@ -808,8 +808,9 @@ mod tests {
 
     #[test]
     fn test_default_config_helpers() {
-        let custom_object_value = Value::object(hashmap! {"key".into() => Value::string("value")});
-        let custom_array_value = Value::array(vector![Value::integer(1), Value::string("two")]);
+        let custom_object_value = Value::object(value_object! {"key" => Value::string("value")});
+        let custom_array_value =
+            Value::array(value_array![Value::integer(1), Value::string("two")]);
 
         let def = ModuleDefinition::new("test", "helpers", None)
             .unit_config("unit_value")
@@ -895,8 +896,9 @@ mod tests {
 
     #[test]
     fn test_global_config_helpers() {
-        let custom_object_value = Value::object(hashmap! {"key".into() => Value::string("value")});
-        let custom_array_value = Value::array(vector![Value::integer(1), Value::string("two")]);
+        let custom_object_value = Value::object(value_object! {"key" => Value::string("value")});
+        let custom_array_value =
+            Value::array(value_array![Value::integer(1), Value::string("two")]);
 
         let def = ModuleDefinition::new("test", "helpers", None)
             .boolean_global_config("global_boolean", true)

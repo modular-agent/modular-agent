@@ -1,8 +1,7 @@
 use handlebars::Handlebars;
-use im::vector;
 use modular_agent_core::{
     AsModule, Error, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
-    Result, Value, async_trait, modular_agent,
+    Result, Value, async_trait, modular_agent, value_array,
 };
 use regex::Regex;
 
@@ -364,7 +363,7 @@ impl AsModule for TemplateArrayModule {
             self.output(ctx, PORT_STRING, Value::string(rendered_string))
                 .await
         } else {
-            let d = Value::array(vector![value.clone()]);
+            let d = Value::array(value_array![value.clone()]);
             let rendered_string = reg
                 .render_template(&template, &d)
                 .map_err(|e| Error::InvalidValue(format!("Failed to render template: {}", e)))?;

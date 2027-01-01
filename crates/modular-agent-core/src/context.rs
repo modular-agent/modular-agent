@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::value::Value;
+use crate::value::{Value, ValueObject};
 
 /// Event-scoped context that identifies a single flow across modules and carries auxiliary metadata.
 ///
@@ -19,7 +19,7 @@ pub struct ModuleContext {
 
     /// Variables stored in this context.
     #[serde(skip_serializing_if = "Option::is_none")]
-    vars: Option<im::HashMap<String, Value>>,
+    vars: Option<ValueObject>,
 
     /// Cancellation token for aborting processing of this flow.
     ///

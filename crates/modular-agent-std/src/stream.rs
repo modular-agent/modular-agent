@@ -1,10 +1,10 @@
 //! Stream operations. State belongs to one input stream or one pair of streams.
 use std::collections::VecDeque;
 
-use im::Vector;
 use modular_agent_core::{
     AsModule, Error, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
-    Result, SequenceWriter, StreamReceiver, StreamStart, Value, async_trait, modular_agent,
+    Result, SequenceWriter, StreamReceiver, StreamStart, Value, ValueArray, async_trait,
+    modular_agent,
 };
 
 mod joins;
@@ -239,7 +239,7 @@ impl AsModule for CollectModule {
             ma: self.data.ma.clone(),
             id: self.data.id.clone(),
             ctx: start.ctx,
-            items: Vector::new(),
+            items: ValueArray::new(),
         })))
     }
 }
@@ -248,7 +248,7 @@ struct Collect {
     ma: ModularAgent,
     id: String,
     ctx: ModuleContext,
-    items: Vector<Value>,
+    items: ValueArray,
 }
 
 #[async_trait]

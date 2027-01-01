@@ -1,8 +1,9 @@
 extern crate modular_agent_core as ma;
 
-use im::{hashmap, vector};
 use ma::test_utils::{probe_receiver, recv_probe};
-use ma::{ConnectionSpec, ModuleConfigs, ModuleContext, Value, test_utils};
+use ma::{
+    ConnectionSpec, ModuleConfigs, ModuleContext, Value, test_utils, value_array, value_object,
+};
 
 const PATCH: &str = "tests/patches/Std_Data_test.json";
 
@@ -48,8 +49,8 @@ async fn setup_module_with_probe(
 }
 
 fn item(name: &str) -> Value {
-    Value::object(hashmap! {
-        "name".to_string() => Value::string(name),
+    Value::object(value_object! {
+        "name" => Value::string(name),
     })
 }
 
@@ -63,7 +64,7 @@ async fn test_get_value_nested_object_and_array() {
         &ma,
         &patch_id,
         "get_in",
-        Value::object(hashmap! { "item".to_string() => item("hello") }),
+        Value::object(value_object! { "item" => item("hello") }),
     )
     .await
     .unwrap();
@@ -86,14 +87,14 @@ async fn test_get_value_nested_object_and_array() {
         &ma,
         &patch_id,
         "get_in",
-        Value::array(vector![item("one"), item("two"),]),
+        Value::array(value_array![item("one"), item("two"),]),
     )
     .await
     .unwrap();
     test_utils::expect_local_value(
         &patch_id,
         "get_out",
-        &Value::array(vector![Value::string("one"), Value::string("two"),]),
+        &Value::array(value_array![Value::string("one"), Value::string("two"),]),
     )
     .await
     .unwrap();
@@ -117,8 +118,8 @@ async fn test_set_value_writes_dot_path() {
         .process(
             ModuleContext::new(),
             "value".into(),
-            Value::object(hashmap! {
-                "user".to_string() => Value::object(hashmap! {}),
+            Value::object(value_object! {
+                "user" => Value::object(value_object! {}),
             }),
         )
         .await
@@ -127,9 +128,9 @@ async fn test_set_value_writes_dot_path() {
     let (_ctx, value) = recv_probe(&probe).await.unwrap();
     assert_eq!(
         value,
-        Value::object(hashmap! {
-            "user".to_string() => Value::object(hashmap! {
-                "name".to_string() => Value::string("Alice"),
+        Value::object(value_object! {
+            "user" => Value::object(value_object! {
+                "name" => Value::string("Alice"),
             }),
         })
     );

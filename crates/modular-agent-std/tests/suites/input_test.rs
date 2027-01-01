@@ -1,7 +1,6 @@
 extern crate modular_agent_core as ma;
 
-use im::hashmap;
-use ma::{Value, test_utils};
+use ma::{Value, test_utils, value_object};
 
 #[tokio::test]
 async fn test_boolean_input() {
@@ -115,9 +114,9 @@ async fn test_object_input() {
     test_utils::expect_local_value(
         &patch_id,
         "object_out",
-        &Value::object(hashmap! {
-            "name".to_string() => Value::string("Alice".to_string()),
-            "is_busy".to_string() => Value::boolean(false),
+        &Value::object(value_object! {
+            "name" => Value::string("Alice".to_string()),
+            "is_busy" => Value::boolean(false),
         }),
     )
     .await

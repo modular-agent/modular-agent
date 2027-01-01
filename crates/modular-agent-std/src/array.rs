@@ -1,7 +1,6 @@
-use im::vector;
 use modular_agent_core::{
     AsModule, Error, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
-    Value, async_trait, modular_agent,
+    Value, async_trait, modular_agent, value_array,
 };
 
 const CATEGORY: &str = "Std/Array";
@@ -312,7 +311,7 @@ impl AsModule for ArrayTakeModule {
             self.output(ctx, PORT_ARRAY, Value::array(taken_items))
                 .await
         } else {
-            self.output(ctx, PORT_ARRAY, Value::array(vector![value]))
+            self.output(ctx, PORT_ARRAY, Value::array(value_array![value]))
                 .await
         }
     }

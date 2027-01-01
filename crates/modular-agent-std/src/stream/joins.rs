@@ -2,7 +2,9 @@ use std::collections::{HashMap, VecDeque, hash_map::Entry};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
-use modular_agent_core::{Error, Result, SequenceWriter, StreamReceiver, Value, async_trait};
+use modular_agent_core::{
+    Error, Result, SequenceWriter, StreamReceiver, Value, async_trait, value_array,
+};
 
 pub(super) fn side(port: &str) -> Result<usize> {
     match port {
@@ -13,7 +15,7 @@ pub(super) fn side(port: &str) -> Result<usize> {
 }
 
 fn pair(left: Value, right: Value) -> Value {
-    Value::array(im::vector![left, right])
+    Value::array(value_array![left, right])
 }
 
 fn ordered_pair(side: usize, value: Value, other: Value) -> Value {

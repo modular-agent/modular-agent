@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use modular_agent_core::{
-    ChannelKey, ModularAgent, ModularAgentEvent, ModuleConfigs, ModuleContext, SequenceWriter,
-    Value,
+    ChannelKey, ModularAgent, ModularAgentEvent, ModuleConfigs, ModuleContext, PatchSpec,
+    SequenceWriter, Value,
 };
 use modular_agent_std as _;
 use serde_json::{Value as Json, json};
@@ -126,6 +126,19 @@ async fn boundaries() {
     settle().await;
     assert_eq!(p.drain()["wrapped"], [json!([1, 2]), json!([10, 20])]);
     p.stop().await;
+}
+
+#[test]
+fn saved_patch_preserves_configs_node_ids_and_connections() {
+    let original =
+        include_str!("../../../examples/streams/.modular_agent/patches/standard/distribute.json");
+    let saved = PatchSpec::from_json(original).unwrap().to_json().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Json>(&saved).unwrap(),
+        serde_json::from_str::<Json>(original).unwrap()
+    );
+    let reloaded = PatchSpec::from_json(&saved).unwrap();
+    assert_eq!(reloaded.to_json().unwrap(), saved);
 }
 
 #[tokio::test(start_paused = true)]

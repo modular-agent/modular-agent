@@ -84,9 +84,6 @@ pub use async_trait::async_trait;
 #[cfg(feature = "image")]
 pub use photon_rs::{self, PhotonImage};
 
-// re-export im
-pub use im;
-
 // re-export CancellationToken (used by ModuleContext and ModularAgent cancellation APIs)
 pub use tokio_util::sync::CancellationToken;
 
@@ -122,4 +119,4 @@ pub use registry::ModuleRegistration;
 pub use sequence::{SequenceWriter, StreamReceiver, StreamStart};
 pub use spec::{ConnectionSpec, ModuleSpec, PatchSpec, PatchSpecs};
 pub use stream::StreamEvent;
-pub use value::{Value, ValueMap, parse_index};
+pub use value::{Value, ValueArray, ValueMap, ValueObject, parse_index};

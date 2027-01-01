@@ -152,7 +152,22 @@ async fn test_remove_after_connect_module() {
     let patch_spec = ma.get_patch_spec(&patch_id).await.unwrap();
     assert!(!patch_spec.modules.iter().any(|a| a.id == agent2_id));
     assert_eq!(patch_spec.connections, vec![bypass]);
-    assert!(!patch_spec.to_json().unwrap().contains(&agent2_id));
+    // Saved endpoints are node IDs. A short runtime ID can occur anywhere
+    // inside the random hex digits of a completely unrelated node ID.
+    let saved = ma::PatchSpec::from_json(&patch_spec.to_json().unwrap()).unwrap();
+    let node_id = |id: &str| {
+        &patch_spec
+            .modules
+            .iter()
+            .find(|module| module.id == id)
+            .unwrap()
+            .node_id
+    };
+    assert_eq!(saved.modules.len(), 2);
+    assert_eq!(
+        saved.connections,
+        vec![connect(node_id(&agent1_id), node_id(&agent3_id))]
+    );
 
     ma.quit();
 }

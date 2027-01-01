@@ -1,7 +1,6 @@
-use im::Vector;
 use modular_agent_core::{
     AsModule, Error, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
-    Value, async_trait, modular_agent, parse_index,
+    Value, ValueArray, async_trait, modular_agent, parse_index,
 };
 
 const CATEGORY: &str = "Std/Data";
@@ -44,7 +43,7 @@ impl GetValueModule {
             // A root array broadcasts the key path over its elements — unless
             // the path starts with an index, which addresses the array itself.
             Value::Array(arr) if parse_index(&target_keys[0]).is_none() => {
-                let extracted: Vector<Value> = arr
+                let extracted: ValueArray = arr
                     .iter()
                     .map(|item| get_nested_value(item, target_keys).unwrap_or(Value::Unit))
                     .collect();
@@ -261,7 +260,7 @@ impl AsModule for FromJsonModule {
 }
 
 fn get_nested_value<K: AsRef<str>>(value: &Value, keys: &[K]) -> Option<Value> {
-    let mut current = value.clone(); // cheap: Arc/im structures
+    let mut current = value.clone();
     for key in keys {
         current = current.get_prop(key.as_ref())?;
     }
@@ -298,7 +297,7 @@ fn set_nested_value<K: AsRef<str>>(root: &mut Value, keys: &[K], new_value: Valu
 
 #[cfg(test)]
 mod tests {
-    use im::{hashmap, vector};
+    use modular_agent_core::{value_array, value_object};
 
     use super::*;
 
@@ -340,8 +339,8 @@ mod tests {
     #[test]
     fn test_get_nested_value_through_image() {
         use modular_agent_core::PhotonImage;
-        let root = Value::object(hashmap! {
-            "image".to_string() => Value::image(PhotonImage::new(vec![0u8; 8], 2, 1)),
+        let root = Value::object(value_object! {
+            "image" => Value::image(PhotonImage::new(vec![0u8; 8], 2, 1)),
         });
 
         assert_eq!(
@@ -437,8 +436,8 @@ mod tests {
         let tags = root.get_mut("tags").unwrap();
         assert_eq!(
             *tags,
-            Value::object(hashmap! {
-                "new_key".to_string() => Value::string("value")
+            Value::object(value_object! {
+                "new_key" => Value::string("value")
             })
         );
     }
@@ -449,8 +448,8 @@ mod tests {
     fn test_set_nested_value_image_is_read_only() {
         use modular_agent_core::PhotonImage;
 
-        let mut root = Value::object(hashmap! {
-            "image".to_string() => Value::image(PhotonImage::new(vec![0u8; 8], 2, 1)),
+        let mut root = Value::object(value_object! {
+            "image" => Value::image(PhotonImage::new(vec![0u8; 8], 2, 1)),
         });
 
         assert!(set_nested_value(&mut root, &["image", "width"], Value::integer(9)).is_err());
@@ -470,13 +469,13 @@ mod tests {
     #[test]
     fn test_get_nested_value_through_array() {
         // { "items": [ { "name": "a" }, { "name": "b" } ] }
-        let root = Value::object(hashmap! {
-            "items".to_string() => Value::array(vector![
-                Value::object(hashmap! {
-                    "name".to_string() => Value::string("a"),
+        let root = Value::object(value_object! {
+            "items" => Value::array(value_array![
+                Value::object(value_object! {
+                    "name" => Value::string("a"),
                 }),
-                Value::object(hashmap! {
-                    "name".to_string() => Value::string("b"),
+                Value::object(value_object! {
+                    "name" => Value::string("b"),
                 }),
             ]),
         });
@@ -495,7 +494,7 @@ mod tests {
         assert_eq!(get_nested_value(&root, &["items", "name"]), None);
 
         // Index on a root array
-        let arr = Value::array(vector![Value::string("x"), Value::string("y"),]);
+        let arr = Value::array(value_array![Value::string("x"), Value::string("y"),]);
         assert_eq!(get_nested_value(&arr, &["1"]), Some(Value::string("y")));
     }
 
@@ -503,13 +502,13 @@ mod tests {
     /// of destroying the array.
     #[test]
     fn test_set_nested_value_through_array() {
-        let mut root = Value::object(hashmap! {
-            "items".to_string() => Value::array(vector![
-                Value::object(hashmap! {
-                    "name".to_string() => Value::string("a"),
+        let mut root = Value::object(value_object! {
+            "items" => Value::array(value_array![
+                Value::object(value_object! {
+                    "name" => Value::string("a"),
                 }),
-                Value::object(hashmap! {
-                    "name".to_string() => Value::string("b"),
+                Value::object(value_object! {
+                    "name" => Value::string("b"),
                 }),
             ]),
         });
@@ -531,8 +530,8 @@ mod tests {
     /// instead of silently destroying the array.
     #[test]
     fn test_set_nested_value_array_errors() {
-        let mut root = Value::object(hashmap! {
-            "items".to_string() => Value::array(vector![Value::string("a")]),
+        let mut root = Value::object(value_object! {
+            "items" => Value::array(value_array![Value::string("a")]),
         });
 
         assert!(set_nested_value(&mut root, &["items", "5"], Value::integer(1)).is_err());
@@ -549,19 +548,19 @@ mod tests {
     /// index-first path addresses the array itself.
     #[test]
     fn test_get_value_extract_root_array() {
-        let arr = Value::array(vector![
-            Value::object(hashmap! {
-                "name".to_string() => Value::string("a"),
+        let arr = Value::array(value_array![
+            Value::object(value_object! {
+                "name" => Value::string("a"),
             }),
-            Value::object(hashmap! {
-                "name".to_string() => Value::string("b"),
+            Value::object(value_object! {
+                "name" => Value::string("b"),
             }),
         ]);
 
         // Broadcast: "name" applies to each element
         assert_eq!(
             GetValueModule::extract(arr.clone(), &["name".to_string()]),
-            Value::array(vector![Value::string("a"), Value::string("b")]),
+            Value::array(value_array![Value::string("a"), Value::string("b")]),
         );
 
         // Index-first: "1.name" addresses the array
@@ -574,18 +573,18 @@ mod tests {
         // numeric string key, an index-first path addresses the array — the
         // key "0" returns the first element, not a broadcast of each
         // element's "0" property.
-        let numeric_keyed = Value::array(vector![
-            Value::object(hashmap! {
-                "0".to_string() => Value::string("a"),
+        let numeric_keyed = Value::array(value_array![
+            Value::object(value_object! {
+                "0" => Value::string("a"),
             }),
-            Value::object(hashmap! {
-                "0".to_string() => Value::string("b"),
+            Value::object(value_object! {
+                "0" => Value::string("b"),
             }),
         ]);
         assert_eq!(
             GetValueModule::extract(numeric_keyed, &["0".to_string()]),
-            Value::object(hashmap! {
-                "0".to_string() => Value::string("a"),
+            Value::object(value_object! {
+                "0" => Value::string("a"),
             }),
         );
     }

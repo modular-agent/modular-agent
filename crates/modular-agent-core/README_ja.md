@@ -141,7 +141,7 @@ async fn main() -> Result<(), Error> {
 
 ### Value
 
-`Value` は接続を流れる値の型です。クローンは軽量です — 大きなペイロードは `Arc` 越しに持ち、コレクションはイミュータブル（`im`）な構造です。
+`Value` は接続を流れる値の型です。複製時には大きなデータを `Arc` で共有し、配列とオブジェクトには永続コレクションを使います。Core の `value_array!` と `value_object!` で、それぞれ `ValueArray` と `ValueObject` を作れます。
 
 | 変種 | 内容 |
 | --- | --- |

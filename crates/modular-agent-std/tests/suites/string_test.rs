@@ -1,7 +1,6 @@
 extern crate modular_agent_core as ma;
 
-use im::vector;
-use ma::{Value, test_utils};
+use ma::{Value, test_utils, value_array};
 
 #[tokio::test]
 async fn test_is_string() {
@@ -93,7 +92,7 @@ async fn test_string_join() {
         &ma,
         &patch_id,
         "string_join_in",
-        Value::array(vector![Value::string("Hello"), Value::string("World"),]),
+        Value::array(value_array![Value::string("Hello"), Value::string("World"),]),
     )
     .await
     .unwrap();
@@ -137,7 +136,7 @@ async fn test_string_length_split() {
     test_utils::expect_local_value(
         &patch_id,
         "string_length_split_out",
-        &Value::array(vector![Value::string("Hello, World!")]),
+        &Value::array(value_array![Value::string("Hello, World!")]),
     )
     .await
     .unwrap();
@@ -170,7 +169,10 @@ async fn test_string_length_split() {
     test_utils::expect_local_value(
         &patch_id,
         "string_length_split_out",
-        &Value::array(vector![Value::string("Hello, W"), Value::string(" World!")]),
+        &Value::array(value_array![
+            Value::string("Hello, W"),
+            Value::string(" World!")
+        ]),
     )
     .await
     .unwrap();
@@ -235,7 +237,7 @@ async fn test_regex_match_all() {
     test_utils::expect_local_value(
         &patch_id,
         "regex_match_all_out",
-        &Value::array(vector![Value::string("123"), Value::string("456")]),
+        &Value::array(value_array![Value::string("123"), Value::string("456")]),
     )
     .await
     .unwrap();
@@ -403,7 +405,7 @@ async fn test_template_array() {
         &ma,
         &patch_id,
         "template_array_in",
-        Value::array(vector![
+        Value::array(value_array![
             Value::string("x"),
             Value::string("y"),
             Value::string("z"),

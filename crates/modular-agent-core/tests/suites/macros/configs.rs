@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use im::vector;
 use modular_agent_core::{
-    AsModule, ModuleContext, ModuleData, ModuleSpec, Result, Value, async_trait, modular_agent,
+    AsModule, ModuleContext, ModuleData, ModuleSpec, Result, Value, ValueArray, ValueObject,
+    async_trait, modular_agent, value_array,
 };
 
 const UNIT_KEY: &str = "unit";
@@ -35,7 +35,7 @@ const GLOBAL_CUSTOM_KEY: &str = "global_custom";
     text_config(name = TEXT_KEY, default = "long"),
     array_config(
         name = ARRAY_KEY,
-        default = Value::from(vector![Value::integer(1), Value::string("two")]),
+        default = Value::from(value_array![Value::integer(1), Value::string("two")]),
         title = "Arr"
     ),
     object_config(
@@ -103,10 +103,8 @@ fn config_entries_are_generated() {
 
     let array_entry = &configs[ARRAY_KEY];
     assert_eq!(array_entry.type_.as_deref(), Some("array"));
-    assert_eq!(
-        array_entry.value,
-        Value::array(vector![Value::integer(1), Value::string("two")])
-    );
+    let expected: ValueArray = value_array![Value::integer(1), Value::string("two")];
+    assert_eq!(array_entry.value, Value::array(expected));
     assert_eq!(array_entry.title.as_deref(), Some("Arr"));
 
     assert_eq!(configs[UNIT_KEY].type_.as_deref(), Some("unit"));
@@ -126,6 +124,7 @@ fn config_entries_are_generated() {
 
     let obj_entry = &configs[OBJECT_KEY];
     assert_eq!(obj_entry.type_.as_deref(), Some("object"));
+    assert_eq!(obj_entry.value, Value::object(ValueObject::new()));
     assert_eq!(obj_entry.title.as_deref(), Some("Obj"));
     assert_eq!(obj_entry.description.as_deref(), Some("Obj desc"));
 

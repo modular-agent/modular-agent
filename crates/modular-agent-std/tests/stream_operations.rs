@@ -8,7 +8,7 @@ mod patch;
 #[path = "stream_operations/properties.rs"]
 mod properties;
 
-use modular_agent_core::{ModularAgentEvent, Value};
+use modular_agent_core::{ModularAgentEvent, Value, value_array};
 use patch::{Event::*, Operation::*, *};
 use tokio::time::{Duration, timeout};
 
@@ -44,7 +44,7 @@ async fn arrays_open_streams_but_an_empty_input_opens_none() {
     direct
         .expect(
             1,
-            framed([Value::array(im::vector![array(&[1, 2]), array(&[3])])]),
+            framed([Value::array(value_array![array(&[1, 2]), array(&[3])])]),
         )
         .await;
 
@@ -52,7 +52,7 @@ async fn arrays_open_streams_but_an_empty_input_opens_none() {
     expanded.expect(2, [Start, End]).await;
     round_trip.expect(2, framed([array(&[])])).await;
     direct
-        .expect(2, framed([Value::array(im::vector![array(&[])])]))
+        .expect(2, framed([Value::array(value_array![array(&[])])]))
         .await;
     p.stop().await;
     expanded.assert_empty();

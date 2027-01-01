@@ -1,8 +1,7 @@
 extern crate modular_agent_core as ma;
 
-use im::vector;
 use ma::test_utils::{self, probe_receiver, recv_probe};
-use ma::{ConnectionSpec, ModularAgent, ModuleContext, Value};
+use ma::{ConnectionSpec, ModularAgent, ModuleContext, Value, value_array};
 
 const PROBE_DEF: &str = "modular_agent_core::test_utils::TestProbeModule";
 
@@ -48,7 +47,7 @@ async fn array_length_counts_nested_values_once() {
     let probe = probe_receiver(&ma, &probe_id).await.unwrap();
 
     let ctx = ModuleContext::new();
-    let array = Value::array(vector![Value::integer(1), Value::array_default()]);
+    let array = Value::array(value_array![Value::integer(1), Value::array_default()]);
     ma.get_module(&length_id)
         .unwrap()
         .lock()

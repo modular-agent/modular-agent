@@ -4,7 +4,7 @@ use super::properties::{choices, run, schedule, streams};
 use super::{array, numbers};
 use modular_agent_core::{
     AsModule, ModularAgent, ModuleContext, ModuleData, ModuleOutput, ModuleSpec, Result,
-    SequenceWriter, Value, async_trait, modular_agent,
+    SequenceWriter, Value, async_trait, modular_agent, value_array,
 };
 use modular_agent_std::stream::MatchByKey;
 use proptest::{collection::vec, prelude::*};
@@ -378,7 +378,7 @@ async fn check_matches(arrivals: Vec<(usize, usize, Value)>, expected: Vec<(usiz
     let mut expected = expected.into_iter().enumerate().peekable();
     for (step, (side, position, payload)) in arrivals.into_iter().enumerate() {
         let key = position as i64;
-        let value = Value::array(im::vector![
+        let value = Value::array(value_array![
             Value::integer(key / 2),
             Value::integer(key % 2),
             payload
@@ -402,8 +402,8 @@ async fn reversed_replies_use_position_even_with_the_same_call_id() {
     let sapporo = Value::string("Sapporo");
     let requests = [(0, 0, a.clone()), (0, 1, b.clone())];
     let replies = [(1, 1, sapporo.clone()), (1, 0, kyoto.clone())];
-    let first = Value::array(im::vector![b, sapporo]);
-    let second = Value::array(im::vector![a, kyoto]);
+    let first = Value::array(value_array![b, sapporo]);
+    let second = Value::array(value_array![a, kyoto]);
     check_matches(
         [requests.clone(), replies.clone()].concat(),
         vec![(2, first.clone()), (3, second.clone())],

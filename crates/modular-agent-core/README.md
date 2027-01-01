@@ -141,7 +141,7 @@ Connections normally target an input port, but a `target_handle` of the form `co
 
 ### Value
 
-`Value` is the value type that flows through connections. Cloning is cheap — large payloads are behind `Arc`, and collections are immutable (`im`) structures.
+`Value` is the value type that flows through connections. Clones share large payloads through `Arc` and use persistent collections for arrays and objects. Use Core's `value_array!` and `value_object!` macros to construct a `ValueArray` or `ValueObject`.
 
 | Variant | Content |
 | --- | --- |

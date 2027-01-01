@@ -17,7 +17,7 @@ base64 = { version = "0.23", optional = true }
 fnv = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
-im = { workspace = true }
+imbl = { workspace = true }
 indexmap = { version = "2", features = ["serde"] }
 inventory = "0.3"
 log = { workspace = true }
