@@ -235,7 +235,8 @@ impl Program for Bytecode {
         });
         Ok(match self.purpose {
             InterpreterPurpose::Expression => Execution::Expression(instance),
-            InterpreterPurpose::Script | InterpreterPurpose::Control => Execution::Async(instance),
+            InterpreterPurpose::Script => Execution::Script(instance),
+            InterpreterPurpose::Control => Execution::Control(instance),
         })
     }
 }

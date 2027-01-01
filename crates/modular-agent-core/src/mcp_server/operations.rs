@@ -10,11 +10,10 @@ use super::{
     EventRing, GetExternalOutputsParams, GetExternalOutputsResponse, GetModuleDefinitionParams,
     GetModuleErrorsParams, GetModuleErrorsResponse, ListPatchesResponse, PatchIdParams,
     RemoveModuleParams, SavePatchParams, SetModuleConfigsParams, UpdateModuleSpecParams,
-    WriteChannelParams,
 };
 use crate::{
     ChannelKey, ConnectionSpec, Error, ModularAgent, ModuleConfigs, ModuleContext,
-    ModuleDefinition, ModuleSpec, PatchSpec, Result, Value, validate_patch_name,
+    ModuleDefinition, ModuleEditError, ModuleSpec, PatchSpec, Result, Value, validate_patch_name,
 };
 
 type JsonObject = Map<String, JsonValue>;
@@ -51,6 +50,15 @@ impl OperationError {
 impl From<String> for OperationError {
     fn from(message: String) -> Self {
         Self::new(message)
+    }
+}
+
+impl From<ModuleEditError> for OperationError {
+    fn from(error: ModuleEditError) -> Self {
+        Self {
+            message: error.to_string(),
+            partial: matches!(error, ModuleEditError::Changed(_)),
+        }
     }
 }
 
@@ -402,58 +410,34 @@ impl Operations {
                 return Err(OperationError::new(message));
             }
 
-            let mut merged: ModuleConfigs = constructed
-                .and_then(|spec| spec.configs)
-                .unwrap_or_default();
+            let mut configs = ModuleConfigs::new();
             for (key, value) in deferred {
-                merged.set(key, value);
+                configs.set(key, value);
             }
-            // A config error here is reported by a module that has already
-            // committed the new values, so the module stays and the error is a
-            // warning on the created spec.
-            if let Err(e) = self.ma.set_module_configs(module_id.clone(), merged).await {
-                warning = Some(format!(
-                    "Module created, but applying configs reported: {e}"
-                ));
+            if let Err(e) = self
+                .ma
+                .apply_module_configs(module_id.clone(), configs)
+                .await
+            {
+                warning = Some(e.to_string());
             }
         }
 
-        match self.ma.get_module_spec(&module_id).await {
-            Some(created) => {
-                let mut value = match serde_json::to_value(&created) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        return Err(OperationError::partial(format!(
-                            "Failed to serialize module spec {module_id}: {e}"
-                        )));
-                    }
-                };
-                strip_config_specs(&mut value);
-                if let Some(warning) = warning
-                    && let Some(object) = value.as_object_mut()
-                {
-                    object.insert("warning".into(), JsonValue::String(warning));
-                }
-                ok_json(&value)
-            }
-            None => ok_json(&serde_json::json!({ "module_id": module_id })),
+        let Some((created, diagnostic)) = self.ma.get_module_snapshot(&module_id).await else {
+            return Err(OperationError::partial(format!(
+                "Module {module_id} disappeared after creation"
+            )));
+        };
+        let mut value = serde_json::to_value(&created).map_err(|e| {
+            OperationError::partial(format!("Failed to serialize module spec {module_id}: {e}"))
+        })?;
+        strip_config_specs(&mut value);
+        if let Some(message) = warning.or_else(|| diagnostic.map(|e| e.to_string())) {
+            value["warning"] = JsonValue::String(format!(
+                "Module created, but applying configs reported: {message}"
+            ));
         }
-    }
-
-    // A module may reject a config in configs_changed after storing it.
-    // Compare the live spec on the error path instead of assuming rollback.
-    async fn edit_error(&self, before: &ModuleSpec, error: Error) -> OperationError {
-        let changed = self
-            .ma
-            .get_module_spec(&before.id)
-            .await
-            .is_some_and(|after| {
-                serde_json::to_value(before).ok() != serde_json::to_value(after).ok()
-            });
-        OperationError {
-            message: error.to_string(),
-            partial: changed,
-        }
+        ok_json(&value)
     }
 
     pub(super) async fn update_module_spec(
@@ -481,14 +465,10 @@ impl Operations {
             }
         }
 
-        match self
-            .ma
-            .update_module_spec(&p.module_id, &JsonValue::Object(patch))
-            .await
-        {
-            Ok(()) => Ok("Module spec updated".into()),
-            Err(e) => Err(self.edit_error(&current, e).await),
-        }
+        self.ma
+            .edit_module_spec(&p.module_id, &JsonValue::Object(patch))
+            .await?;
+        Ok("Module spec updated".into())
     }
 
     pub(super) async fn set_module_configs(
@@ -504,16 +484,14 @@ impl Operations {
             validate_config_keys(&def, Some(&current), p.configs.keys())?;
         }
 
-        let mut merged: ModuleConfigs = current.configs.clone().unwrap_or_default();
+        let mut configs = ModuleConfigs::new();
         for (key, value) in p.configs {
             let value = json_to_value(&key, value)?;
-            merged.set(key, value);
+            configs.set(key, value);
         }
 
-        match self.ma.set_module_configs(p.module_id, merged).await {
-            Ok(()) => Ok("Module configs updated".into()),
-            Err(e) => Err(self.edit_error(&current, e).await),
-        }
+        self.ma.apply_module_configs(p.module_id, configs).await?;
+        Ok("Module configs updated".into())
     }
 
     pub(super) async fn remove_module(
@@ -677,14 +655,11 @@ impl Operations {
 
     pub(super) async fn write_channel(
         &self,
-        p: WriteChannelParams,
+        channel: String,
+        value: Value,
     ) -> Result<String, OperationError> {
-        let value: Value = match serde_json::from_value(p.value) {
-            Ok(v) => v,
-            Err(e) => return Err(OperationError::new(format!("Invalid value: {e}"))),
-        };
         self.ma
-            .write_channel(&ChannelKey::global(p.channel), ModuleContext::new(), value)
+            .write_channel(&ChannelKey::global(channel), ModuleContext::new(), value)
             .await;
         Ok("Input written".into())
     }
@@ -705,16 +680,17 @@ impl Operations {
         // next poll.
         let latest_seq = errors.last().map_or(since_seq, |r| r.seq);
         Ok(GetModuleErrorsResponse {
+            config_errors: self.ma.get_module_config_errors(p.patch_id.as_deref()),
             latest_seq,
             dropped: self.ring.dropped(),
             errors,
         })
     }
 
-    pub(super) async fn get_external_outputs(
+    pub(super) fn get_external_outputs(
         &self,
         p: GetExternalOutputsParams,
-    ) -> Result<GetExternalOutputsResponse, OperationError> {
+    ) -> GetExternalOutputsResponse {
         let since_seq = p.since_seq.unwrap_or(0);
         let outputs = self.ring.collect_outputs(
             p.channel.as_deref(),
@@ -722,17 +698,10 @@ impl Operations {
             p.limit.unwrap_or(DEFAULT_POLL_LIMIT),
         );
         let latest_seq = outputs.last().map_or(since_seq, |r| r.seq);
-        // OutputRecord carries an Value, which has no JsonSchema, so
-        // records are pre-serialized and typed as plain JSON in the schema.
-        let outputs = outputs
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| OperationError::new(format!("Failed to serialize output record: {e}")))?;
-        Ok(GetExternalOutputsResponse {
+        GetExternalOutputsResponse {
             latest_seq,
             dropped: self.ring.dropped(),
             outputs,
-        })
+        }
     }
 }

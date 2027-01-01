@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use modular_agent_core::{
-    AsModule, AsyncExecution, Error, Execution, ExecutionContext, FnvIndexSet, Host,
-    InterpreterConfig, InterpreterPurpose, ModularAgent, ModuleConfigs, ModuleContext, ModuleData,
-    ModuleOutput, ModuleSpec, Program, Result, ScriptCall, Value, async_trait, modular_agent,
-    value_array,
+    AsModule, Error, Execution, ExecutionContext, FnvIndexSet, InterpreterConfig,
+    InterpreterPurpose, ModularAgent, ModuleConfigs, ModuleContext, ModuleData, ModuleOutput,
+    ModuleSpec, ProgramBinding, Result, ScriptExecution, ScriptHost, Value, async_trait,
+    modular_agent, value_array,
 };
 
 const VALUE: &str = "value";
@@ -31,16 +31,12 @@ const SOURCE: &str = "source";
 )]
 struct ScriptModule {
     data: ModuleData,
-    script: Result<Script>,
-    // A module is Sync but its execution need only be Send. We own it
-    // exclusively during process() and never hold a lock across an await.
-    execution: Option<Mutex<Box<dyn AsyncExecution>>>,
-}
-
-struct Script {
-    program: Arc<dyn Program>,
+    binding: ProgramBinding,
     inputs: FnvIndexSet<String>,
     outputs: Arc<FnvIndexSet<String>>,
+    // A module is Sync but its execution need only be Send. We own it
+    // exclusively during process() and never hold a lock across an await.
+    execution: Option<Mutex<Box<dyn ScriptExecution>>>,
 }
 
 fn ports(configs: &ModuleConfigs, key: &str) -> Result<FnvIndexSet<String>> {
@@ -63,8 +59,9 @@ fn ports(configs: &ModuleConfigs, key: &str) -> Result<FnvIndexSet<String>> {
     Ok(names)
 }
 
-impl Script {
-    fn configure(data: &mut ModuleData) -> Result<Self> {
+impl ScriptModule {
+    fn prepare(&mut self) -> Result<InterpreterConfig> {
+        let data = &mut self.data;
         let configs = data.spec.configs.as_ref().ok_or(Error::NoConfig)?;
         let inputs = ports(configs, INPUTS)?;
         let outputs = ports(configs, OUTPUTS)?;
@@ -75,17 +72,21 @@ impl Script {
         // Restore the patch's ports even if the source needs editing.
         data.spec.inputs = Some(inputs.iter().cloned().collect());
         data.spec.outputs = Some(outputs.iter().cloned().collect());
-        Ok(Self {
-            program: data
-                .ma
-                .compile_program(&config, InterpreterPurpose::Script)?,
-            inputs,
-            outputs: Arc::new(outputs),
-        })
+        self.inputs = inputs;
+        self.outputs = Arc::new(outputs);
+        Ok(config)
     }
 
-    fn host(&self, data: &ModuleData, ctx: ModuleContext) -> Arc<dyn Host> {
-        Arc::new(ScriptHost {
+    fn configure(&mut self) -> Result<()> {
+        self.execution = None;
+        let config = self.prepare();
+        self.binding
+            .configure(&self.data.ma, config.as_ref().map_err(Clone::clone))
+    }
+
+    fn host(&self, ctx: ModuleContext) -> Arc<dyn ScriptHost> {
+        let data = &self.data;
+        Arc::new(ModuleHost {
             ma: data.ma.clone(),
             id: data.id.clone(),
             ctx,
@@ -93,20 +94,15 @@ impl Script {
         })
     }
 
-    async fn start(
+    async fn start_execution(
         &self,
-        data: &ModuleData,
         limits: ExecutionContext,
-    ) -> Result<Mutex<Box<dyn AsyncExecution>>> {
-        let Execution::Async(mut execution) = self.program.start()? else {
-            return Err(Error::Other("Expected an async script execution".into()));
+    ) -> Result<Mutex<Box<dyn ScriptExecution>>> {
+        let Execution::Script(mut execution) = self.binding.program()?.start()? else {
+            return Err(Error::Other("Expected a script execution".into()));
         };
         execution
-            .run_script(
-                ScriptCall::Start,
-                self.host(data, ModuleContext::new()),
-                limits,
-            )
+            .start(self.host(ModuleContext::new()), limits)
             .await?;
         Ok(Mutex::new(execution))
     }
@@ -115,34 +111,37 @@ impl Script {
 #[async_trait]
 impl AsModule for ScriptModule {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
-        let mut data = ModuleData::new(ma, id, spec);
-        Ok(Self {
-            script: Script::configure(&mut data),
-            data,
+        let mut module = Self {
+            data: ModuleData::new(ma, id, spec),
+            binding: ProgramBinding::new(InterpreterPurpose::Script),
+            inputs: Default::default(),
+            outputs: Default::default(),
             execution: None,
-        })
+        };
+        // Broken patches must still open for editing.
+        let _ = module.configure();
+        Ok(module)
+    }
+
+    fn config_error(&self) -> Option<&Error> {
+        self.binding.error()
     }
 
     fn configs_changed(&mut self) -> Result<()> {
-        self.execution = None;
-        self.script = Script::configure(&mut self.data);
+        let result = self.configure();
         self.emit_module_spec_updated();
-        self.script.as_ref().map(|_| ()).map_err(Clone::clone)
+        result
     }
 
     async fn start(&mut self) -> Result<()> {
-        if let Ok(script) = &self.script {
-            self.execution = Some(
-                script
-                    .start(&self.data, ExecutionContext::default())
-                    .await?,
-            );
+        if self.binding.error().is_none() {
+            self.execution = Some(self.start_execution(ExecutionContext::default()).await?);
         }
         Ok(())
     }
 
     async fn stop(&mut self) -> Result<()> {
-        if let (Ok(script), Some(mut execution)) = (&self.script, self.execution.take()) {
+        if let Some(execution) = self.execution.take() {
             // The module loop has already stopped. Bound cleanup even if the
             // hook never resolves or a downstream queue no longer drains.
             let limits = ExecutionContext {
@@ -150,35 +149,31 @@ impl AsModule for ScriptModule {
                 ..Default::default()
             };
             execution
-                .get_mut()
+                .into_inner()
                 .unwrap()
-                .run_script(
-                    ScriptCall::Stop,
-                    script.host(&self.data, ModuleContext::new()),
-                    limits,
-                )
+                .stop(self.host(ModuleContext::new()), limits)
                 .await?;
         }
         Ok(())
     }
 
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
-        let script = self.script.as_ref().map_err(Clone::clone)?;
-        if !script.inputs.contains(&port) {
+        self.binding.program()?;
+        if !self.inputs.contains(&port) {
             return Err(Error::InvalidPin(port));
         }
         let limits = ExecutionContext::for_flow(&ctx);
-        let host = script.host(&self.data, ctx);
+        let host = self.host(ctx);
         // Only a completed input can hand state to the next one. Dropping
         // the process future during a send also drops the execution.
         let mut execution = match self.execution.take() {
             Some(execution) => execution,
-            None => script.start(&self.data, limits.clone()).await?,
+            None => self.start_execution(limits.clone()).await?,
         };
         match execution
             .get_mut()
             .unwrap()
-            .run_script(ScriptCall::Process { port, value }, host, limits)
+            .process(port, value, host, limits)
             .await
         {
             Ok(()) => self.execution = Some(execution),
@@ -189,7 +184,7 @@ impl AsModule for ScriptModule {
     }
 }
 
-struct ScriptHost {
+struct ModuleHost {
     ma: ModularAgent,
     id: String,
     ctx: ModuleContext,
@@ -197,36 +192,16 @@ struct ScriptHost {
 }
 
 #[async_trait]
-impl Host for ScriptHost {
-    async fn call(
-        &self,
-        operation: &str,
-        input: Value,
-        limits: &ExecutionContext,
-    ) -> Result<Value> {
+impl ScriptHost for ModuleHost {
+    async fn output(&self, port: &str, value: Value, limits: &ExecutionContext) -> Result<()> {
         if limits.cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        match operation {
-            "output" => {
-                let port = input
-                    .get_str("port")
-                    .ok_or_else(|| Error::InvalidValue("output port".into()))?;
-                if !self.outputs.contains(port) {
-                    return Err(Error::InvalidPin(port.to_owned()));
-                }
-                let value = input
-                    .get("value")
-                    .cloned()
-                    .ok_or_else(|| Error::InvalidValue("output value".into()))?;
-                self.ma
-                    .send_module_out(self.id.clone(), self.ctx.clone(), port.to_owned(), value)
-                    .await?;
-                Ok(Value::Unit)
-            }
-            _ => Err(Error::Other(format!(
-                "Unknown Script operation: {operation}"
-            ))),
+        if !self.outputs.contains(port) {
+            return Err(Error::InvalidPin(port.to_owned()));
         }
+        self.ma
+            .send_module_out(self.id.clone(), self.ctx.clone(), port.to_owned(), value)
+            .await
     }
 }

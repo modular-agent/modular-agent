@@ -21,7 +21,10 @@ use crate::error::{Error, Result};
 use crate::id::{assign_node_id, new_id, update_ids};
 use crate::interpreter::Interpreters;
 use crate::message;
-use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
+use crate::module::{
+    Module, ModuleEditError, ModuleEditResult, ModuleLogLevel, ModuleMessage, ModuleStatus,
+    module_new,
+};
 use crate::patch::{Patch, PatchInfo};
 use crate::registry;
 use crate::sequence::InputStreams;
@@ -44,6 +47,19 @@ const CONTEXT_TOKEN_PRUNE_THRESHOLD: usize = 1024;
 /// so a draining old loop cannot clobber the token installed for a restarted
 /// module's new loop (tokens themselves have no identity to compare).
 static MODULE_TOKEN_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+enum ConfigDelivery {
+    Accepted,
+    Applied,
+}
+
+// Removing a registration also detaches its diagnostic, even if a draining
+// module loop or a caller still holds a SharedModule.
+struct RegisteredModule {
+    instance: SharedModule,
+    patch_id: String,
+    config_error: tokio::sync::watch::Receiver<Option<String>>,
+}
 
 /// Shared, lockable handle to a running module instance.
 pub type SharedModule = Arc<AsyncMutex<Box<dyn Module>>>;
@@ -113,8 +129,8 @@ impl ConnectionTarget {
 /// ```
 #[derive(Clone)]
 pub struct ModularAgent {
-    // module id -> module
-    pub(crate) modules: Arc<Mutex<FnvIndexMap<String, SharedModule>>>,
+    // module id -> module and its lock-independent diagnostic
+    modules: Arc<Mutex<FnvIndexMap<String, RegisteredModule>>>,
 
     // module id -> control channel of its running loop (configs and stop)
     pub(crate) module_txs: Arc<Mutex<FnvIndexMap<String, mpsc::UnboundedSender<ModuleMessage>>>>,
@@ -182,8 +198,8 @@ pub struct ModularAgent {
     // observers
     pub(crate) observers: broadcast::Sender<EventEnvelope>,
 
-    /// Tracks the module loops, the depth sampler and event forwarders so
-    /// `shutdown` can wait for them.
+    /// Tracks patch stops, module loops, the depth sampler and event
+    /// forwarders so `shutdown` can wait for them.
     pub(crate) tasks: TaskTracker,
 
     /// Cancelled by `shutdown`; event forwarders watch a child of it.
@@ -656,22 +672,32 @@ impl ModularAgent {
     /// This stops all modules in the patch, terminating message processing.
     /// Each module's [`stop()`](crate::AsModule::stop) method is called.
     ///
+    /// Dropping the future while waiting for the patch lock cancels the
+    /// request. Once the lock is acquired, the stop runs to completion
+    /// even if the caller stops waiting.
+    ///
     /// Emits [`ModularAgentEvent::PatchStopped`] when the patch was running.
     pub async fn stop_patch(&self, id: &str) -> Result<()> {
         let patch = self
             .get_patch(id)
             .ok_or_else(|| Error::PatchNotFound(id.to_string()))?;
-        let stopped = {
-            let mut patch = patch.lock().await;
-            let was_running = patch.running();
-            patch.stop(self).await?;
-            was_running && !patch.running()
-        };
-        if stopped {
-            self.emit_patch_stopped(id.to_string());
-        }
-
-        Ok(())
+        let mut patch = patch.lock_owned().await;
+        let ma = self.clone();
+        // The task owns the lock through cleanup. Dropping a module's stop
+        // future mid-hook would leave it in Stop and prevent a restart.
+        self.tasks
+            .spawn(async move {
+                let was_running = patch.running();
+                patch.stop(&ma).await?;
+                if was_running && !patch.running() {
+                    let id = patch.id().to_owned();
+                    drop(patch);
+                    ma.emit_patch_stopped(id);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| Error::Other(format!("Failed to join stop task for patch {id}: {e}")))?
     }
 
     /// Open a patch from a JSON file.
@@ -843,14 +869,39 @@ impl ModularAgent {
         def.configs.clone()
     }
 
+    /// Current configuration failures by module id, independent of the
+    /// runtime error event history and available before the first input.
+    pub fn get_module_config_errors(&self, patch_id: Option<&str>) -> HashMap<String, String> {
+        self.modules
+            .lock()
+            .iter()
+            .filter(|(_, entry)| patch_id.is_none_or(|id| entry.patch_id == id))
+            .filter_map(|(id, entry)| {
+                let error = entry.config_error.borrow().clone()?;
+                Some((id.clone(), error))
+            })
+            .collect()
+    }
+
+    pub(crate) fn emit_module_config_errors_changed(&self, patch_id: String) {
+        self.notify_observers(ModularAgentEvent::ModuleConfigErrorsChanged { patch_id });
+    }
+
     /// Get the module spec by id.
     pub async fn get_module_spec(&self, module_id: &str) -> Option<ModuleSpec> {
-        let module = {
-            let modules = self.modules.lock();
-            modules.get(module_id)?.clone()
-        };
+        self.get_module_snapshot(module_id)
+            .await
+            .map(|(spec, _)| spec)
+    }
+
+    /// Read the current editable spec and its diagnostic under one lock.
+    pub async fn get_module_snapshot(
+        &self,
+        module_id: &str,
+    ) -> Option<(ModuleSpec, Option<Error>)> {
+        let module = self.get_module(module_id)?;
         let module = module.lock().await;
-        Some(module.spec().clone())
+        Some((module.spec().clone(), module.config_error().cloned()))
     }
 
     /// Look up the stored patch spec entry of a module by id.
@@ -878,78 +929,50 @@ impl ModularAgent {
     ///
     /// A patch containing `configs` calls the module's
     /// [`AsModule::configs_changed`], so modules that derive ports or further
-    /// configs from their config values rebuild them; an error it reports is
-    /// propagated, as with [`ModularAgent::set_module_configs`].
+    /// configs from their config values rebuild them. Application errors are
+    /// propagated, as with [`Self::apply_module_configs`].
     ///
     /// Emits [`ModularAgentEvent::ModuleSpecUpdated`], and additionally
     /// [`ModularAgentEvent::PatchStructureChanged`] when the patch contains
-    /// keys other than `configs`. The events are emitted even when an error
-    /// is returned: the module may have committed the patch before failing
-    /// (`configs_changed` runs after the merge), and a spec change must never
-    /// go unannounced to hosts.
+    /// keys other than `configs`. A committed edit is announced even when
+    /// the module reports an application error.
     ///
     /// A module with no live instance (its definition is not registered in
     /// this build) is patched in the patch spec that holds it, with the same
     /// events; [`Error::ModuleNotFound`] is returned only when no patch
     /// holds the id either.
     pub async fn update_module_spec(&self, module_id: &str, value: &JsonValue) -> Result<()> {
-        let module = {
-            let modules = self.modules.lock();
-            modules.get(module_id).cloned()
-        };
-        let Some(module) = module else {
-            // No live instance: the module may still exist as a spec-only
-            // entry, whose stored spec is the only place a patch can land.
-            return self.update_spec_only_module(module_id, value).await;
-        };
-        let (patch_id, updated) = {
-            let mut module = module.lock().await;
-            let updated = module.update_spec(value);
-            (module.patch_id().to_string(), updated)
-        };
-
-        // configs_changed can reject a value after storing it. Notify observers
-        // of the updated spec before propagating the error.
-        self.emit_module_spec_updated(module_id.to_string());
-
-        if is_structural_spec_patch(value) {
-            self.emit_patch_structure_changed(patch_id);
-        }
-        updated
+        self.edit_module_spec(module_id, value)
+            .await
+            .map_err(ModuleEditError::into_error)
     }
 
-    /// Patch the stored spec entry of a module that has no live instance.
-    ///
-    /// A spec-only module (its definition is not registered in this build)
-    /// never got instantiated, so the patch spec is the only place its
-    /// layout, ports or configs can be recorded. The event contract matches
-    /// the live path so hosts cannot tell the two apart.
-    async fn update_spec_only_module(&self, module_id: &str, value: &JsonValue) -> Result<()> {
-        let Some((patch_id, updated)) = self.patch_stored_module_spec(module_id, value).await
-        else {
-            return Err(Error::ModuleNotFound(module_id.to_string()));
+    /// Update a spec and distinguish rejection from a committed change.
+    pub async fn edit_module_spec(&self, module_id: &str, value: &JsonValue) -> ModuleEditResult {
+        let (patch_id, result) = if let Some(module) = self.get_module(module_id) {
+            let mut module = module.lock().await;
+            let result = module.edit_spec(value);
+            (module.patch_id().to_owned(), result)
+        } else {
+            (
+                self.patch_stored_module_spec(module_id, value).await?,
+                Ok(()),
+            )
         };
 
-        // A rejected key can follow keys that were already merged, so a
-        // failed patch still has to announce the change.
-        self.emit_module_spec_updated(module_id.to_string());
-        if is_structural_spec_patch(value) {
-            self.emit_patch_structure_changed(patch_id);
+        if !matches!(result, Err(ModuleEditError::Rejected(_))) {
+            self.emit_module_spec_updated(module_id.to_owned());
+            if is_structural_spec_patch(value) {
+                self.emit_patch_structure_changed(patch_id);
+            }
         }
-        updated
+        result
     }
 
     /// Applies a patch to a module's stored spec entry, emitting no events.
     ///
-    /// Returns the id of the patch that holds the module together with the
-    /// patch result, or `None` when no patch spec contains the id. The
-    /// patch id is returned even when the patch failed, so callers can
-    /// still announce a partially merged change.
-    async fn patch_stored_module_spec(
-        &self,
-        module_id: &str,
-        value: &JsonValue,
-    ) -> Option<(String, Result<()>)> {
+    /// Returns the id of the patch that accepted the edit.
+    async fn patch_stored_module_spec(&self, module_id: &str, value: &JsonValue) -> Result<String> {
         // Take a snapshot and release the patches lock: a patch's async
         // mutex must never be awaited while the sync map lock is held.
         let patches = {
@@ -960,12 +983,11 @@ impl ModularAgent {
         for patch in patches {
             // One patch at a time, so no two patch locks are ever held.
             let mut patch = patch.lock().await;
-            match patch.update_module_spec(module_id, value) {
-                Ok(false) => continue,
-                result => return Some((patch.id().to_string(), result.map(|_| ()))),
+            if patch.update_module_spec(module_id, value)? {
+                return Ok(patch.id().to_string());
             }
         }
-        None
+        Err(Error::ModuleNotFound(module_id.to_owned()))
     }
 
     /// Create a new module spec from the given module definition name.
@@ -983,9 +1005,13 @@ impl ModularAgent {
     /// declare, and a module with numbered ports or configs then generates its
     /// own, so this is the only way to know what a stored spec amounts to.
     pub fn resolve_module_spec(&self, spec: ModuleSpec) -> Result<ModuleSpec> {
-        let id = spec.id.clone();
-        let module = module_new(self.base(), id, spec)?;
-        Ok(module.spec().clone())
+        self.resolve_module(spec).map(|(spec, _)| spec)
+    }
+
+    /// Construct once, preserving both dynamic ports and any diagnostic.
+    pub fn resolve_module(&self, spec: ModuleSpec) -> Result<(ModuleSpec, Option<Error>)> {
+        let module = module_new(self.base(), spec.id.clone(), spec)?;
+        Ok((module.spec().clone(), module.config_error().cloned()))
     }
 
     /// Add a module to the specified patch.
@@ -1025,16 +1051,29 @@ impl ModularAgent {
         // base(): the module keeps this handle for its lifetime, so runtime
         // events it emits later must not inherit the creator's origin tag.
         let mut module = module_new(self.base(), spec_id.clone(), spec)?;
-        module.set_patch_id(patch_id);
+        module.set_patch_id(patch_id.clone());
         let constructed = module.spec().clone();
-        modules.insert(spec_id, Arc::new(AsyncMutex::new(module)));
+        let config_error = module.subscribe_config_errors();
+        let has_error = config_error.borrow().is_some();
+        modules.insert(
+            spec_id,
+            RegisteredModule {
+                instance: Arc::new(AsyncMutex::new(module)),
+                patch_id: patch_id.clone(),
+                config_error,
+            },
+        );
+        drop(modules);
+        if has_error {
+            self.emit_module_config_errors_changed(patch_id);
+        }
         Ok(constructed)
     }
 
     /// Get the module by id.
     pub fn get_module(&self, module_id: &str) -> Option<SharedModule> {
         let modules = self.modules.lock();
-        modules.get(module_id).cloned()
+        modules.get(module_id).map(|entry| entry.instance.clone())
     }
 
     /// Add a connection between two modules in the specified patch.
@@ -1259,10 +1298,9 @@ impl ModularAgent {
             // The rolled-back modules were never started, so no stop or
             // channel teardown is needed; dropping the map entries undoes
             // add_module_internal completely.
-            let mut modules_map = self.modules.lock();
             for module in modules.iter().take(added_modules) {
                 patch.remove_module(&module.id);
-                modules_map.swap_remove(&module.id);
+                self.unregister_module(&module.id);
             }
             return Err(e);
         }
@@ -1336,14 +1374,18 @@ impl ModularAgent {
             inlet.close();
         }
 
-        // remove from modules
-        {
-            let mut modules = self.modules.lock();
-            modules.swap_remove(module_id);
-        }
-        self.module_statuses.lock().swap_remove(module_id);
-
+        self.unregister_module(module_id);
         Ok(())
+    }
+
+    fn unregister_module(&self, module_id: &str) {
+        let removed = self.modules.lock().swap_remove(module_id);
+        self.module_statuses.lock().swap_remove(module_id);
+        if let Some(entry) = removed
+            && entry.config_error.borrow().is_some()
+        {
+            self.emit_module_config_errors_changed(entry.patch_id);
+        }
     }
 
     /// Remove a connection from the specified patch.
@@ -1588,13 +1630,7 @@ impl ModularAgent {
     /// Starts a module without telling it that its patch has started.
     /// Returns whether the module was started by this call.
     pub(crate) async fn start_module_loop(&self, module_id: &str) -> Result<bool> {
-        let module = {
-            let modules = self.modules.lock();
-            let Some(a) = modules.get(module_id) else {
-                return Err(Error::ModuleNotFound(module_id.to_string()));
-            };
-            a.clone()
-        };
+        let module = self.require_module(module_id)?;
         let (def_name, patch_id) = {
             let module = module.lock().await;
             (module.def_name().to_string(), module.patch_id().to_string())
@@ -1803,13 +1839,7 @@ impl ModularAgent {
             token.cancel();
         }
 
-        let module = {
-            let modules = self.modules.lock();
-            let Some(a) = modules.get(module_id) else {
-                return Err(Error::ModuleNotFound(module_id.to_string()));
-            };
-            a.clone()
-        };
+        let module = self.require_module(module_id)?;
         let mut module_guard = module.lock().await;
         if *module_guard.status() == ModuleStatus::Start {
             log::info!("Stopping module {}", module_id);
@@ -1819,14 +1849,12 @@ impl ModularAgent {
         Ok(())
     }
 
-    /// Set configs for a module by id.
+    /// Submit a config edit. Success means the edit was stored (stopped)
+    /// or queued (running), including edits that require further repair.
+    /// Use [`Self::apply_module_configs`] for the application result.
     ///
-    /// Emits [`ModularAgentEvent::ModuleConfigUpdated`] for each key once the
-    /// configs have been handed to the module. When the module is running, the
-    /// configs travel through its message channel and are applied
-    /// asynchronously: the events report successful delivery, not completed
-    /// application. Events are emitted regardless of whether a key's value
-    /// actually changed.
+    /// Emits [`ModularAgentEvent::ModuleConfigUpdated`] for each accepted
+    /// key, even if the same value is submitted again.
     ///
     /// A module with no live instance (its definition is not registered in
     /// this build) has the configs merged into its stored patch spec entry,
@@ -1836,52 +1864,73 @@ impl ModularAgent {
         module_id: String,
         configs: ModuleConfigs,
     ) -> Result<()> {
-        let inbox = {
-            let module_txs = self.module_txs.lock();
-            module_txs.get(&module_id).cloned()
-        };
+        self.submit_configs(module_id, configs, ConfigDelivery::Accepted)
+            .await
+            .map_err(ModuleEditError::into_error)
+    }
 
-        let Some(inbox) = inbox else {
-            // The module is not running. We can set the configs directly.
-            let module = {
-                let modules = self.modules.lock();
-                modules.get(&module_id).cloned()
-            };
-            let Some(module) = module else {
-                // A spec-only module has no instance to configure, so write
-                // through to its stored spec entry instead; otherwise the
-                // edit would be lost on the next save. Same event contract
-                // as the live branch below - per-key ModuleConfigUpdated, no
-                // ModuleSpecUpdated - so hosts cannot tell the two apart.
-                let configs_value = serde_json::to_value(&configs)
-                    .map_err(|e| Error::SerializationError(e.to_string()))?;
-                let patch = serde_json::json!({ "configs": configs_value });
-                let Some((_, updated)) = self.patch_stored_module_spec(&module_id, &patch).await
-                else {
-                    return Err(Error::ModuleNotFound(module_id.to_string()));
-                };
-                updated?;
-                for (key, value) in configs {
-                    self.emit_module_config_updated(module_id.clone(), key, value);
-                }
-                return Ok(());
-            };
-            module.lock().await.set_configs(configs.clone())?;
-            for (key, value) in configs {
-                self.emit_module_config_updated(module_id.clone(), key, value);
+    /// Like set_module_configs, but wait until the module has applied the
+    /// edit. Dropping the waiter does not retract a submitted change.
+    pub async fn apply_module_configs(
+        &self,
+        module_id: String,
+        configs: ModuleConfigs,
+    ) -> ModuleEditResult {
+        self.submit_configs(module_id, configs, ConfigDelivery::Applied)
+            .await
+    }
+
+    async fn submit_configs(
+        &self,
+        module_id: String,
+        configs: ModuleConfigs,
+        delivery: ConfigDelivery,
+    ) -> ModuleEditResult {
+        let inbox = self.module_txs.lock().get(&module_id).cloned();
+        let (reply, receipt) = match (&inbox, &delivery) {
+            (Some(_), ConfigDelivery::Applied) => {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                (Some(tx), Some(rx))
             }
-            return Ok(());
+            _ => (None, None),
         };
-        let message = ModuleMessage::Configs {
-            configs: configs.clone(),
+        let result = if let Some(inbox) = inbox {
+            inbox
+                .send(ModuleMessage::Configs {
+                    configs: configs.clone(),
+                    reply,
+                })
+                .map_err(|_| Error::SendMessageFailed("Failed to send configs message".into()))?;
+            Ok(())
+        } else if let Some(module) = self.get_module(&module_id) {
+            module.lock().await.edit_configs(configs.clone())
+        } else {
+            // Preserve edits to modules whose definition is unavailable.
+            let value = serde_json::to_value(&configs)
+                .map_err(|e| Error::SerializationError(e.to_string()))?;
+            self.patch_stored_module_spec(&module_id, &serde_json::json!({ "configs": value }))
+                .await?;
+            Ok(())
         };
-        inbox
-            .send(message)
-            .map_err(|_| Error::SendMessageFailed("Failed to send configs message".to_string()))?;
+        if let Err(ModuleEditError::Rejected(_)) = result {
+            return result;
+        }
+        // Announce acceptance before waiting, even if the waiter later cancels.
         for (key, value) in configs {
             self.emit_module_config_updated(module_id.clone(), key, value);
         }
-        Ok(())
+        match (delivery, receipt) {
+            (ConfigDelivery::Accepted, _) => {
+                if let Err(error) = result {
+                    log::error!("Configs Error {module_id}: {error}");
+                }
+                Ok(())
+            }
+            (ConfigDelivery::Applied, None) => result,
+            (ConfigDelivery::Applied, Some(rx)) => rx.await.map_err(|_| {
+                Error::SendMessageFailed("Module stopped before applying configs".into())
+            })?,
+        }
     }
 
     /// Get global configs for the module definition by name.
@@ -1929,7 +1978,7 @@ impl ModularAgent {
         let control = self.module_txs.lock().get(module_id).cloned();
         let Some(control) = control else {
             // The module is not running, so the config can be set directly.
-            let module = self.module_for_config(module_id)?;
+            let module = self.require_module(module_id)?;
             module
                 .lock()
                 .await
@@ -1951,7 +2000,7 @@ impl ModularAgent {
         let key = port.strip_prefix("config:").unwrap_or(port);
         let control = self.module_txs.lock().get(module_id).cloned();
         let Some(control) = control else {
-            let module = self.module_for_config(module_id)?;
+            let module = self.require_module(module_id)?;
             // Nothing holds the lock of a stopped module for long, so a
             // failure here is a brief overlap with another config write.
             let Ok(mut module) = module.try_lock() else {
@@ -1968,11 +2017,8 @@ impl ModularAgent {
         self.send_config(&control, module_id, port, key, value)
     }
 
-    fn module_for_config(&self, module_id: &str) -> Result<SharedModule> {
-        self.modules
-            .lock()
-            .get(module_id)
-            .cloned()
+    fn require_module(&self, module_id: &str) -> Result<SharedModule> {
+        self.get_module(module_id)
             .ok_or_else(|| Error::ModuleNotFound(module_id.to_string()))
     }
 
@@ -2300,6 +2346,9 @@ pub enum ModularAgentEvent {
     /// Fields: `(module_id, config_key, new_value)`
     ModuleConfigUpdated(String, String, Value),
 
+    /// Refresh the patch's current diagnostics via get_module_config_errors.
+    ModuleConfigErrorsChanged { patch_id: String },
+
     /// A module encountered an error.
     ///
     /// Fields: `(module_id, error_message)`
@@ -2454,14 +2503,13 @@ async fn apply_control(
                 });
             false
         }
-        ModuleMessage::Configs { configs } => {
-            module
-                .lock()
-                .await
-                .set_configs(configs)
-                .unwrap_or_else(|e| {
-                    log::error!("Configs Error {}: {}", module_id, e);
-                });
+        ModuleMessage::Configs { configs, reply } => {
+            let result = module.lock().await.edit_configs(configs);
+            if let Some(reply) = reply {
+                let _ = reply.send(result);
+            } else if let Err(error) = result {
+                log::error!("Configs Error {module_id}: {error}");
+            }
             false
         }
         ModuleMessage::PatchStarted => {
@@ -2502,6 +2550,41 @@ async fn drain_control(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn lost_config_receipt_is_not_success() {
+        let ma = ModularAgent::init().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        ma.module_txs.lock().insert("test".into(), tx);
+        let edit = ma.apply_module_configs("test".into(), ModuleConfigs::new());
+        let (result, ()) = tokio::join!(edit, async {
+            // A loop that exits without applying its queued control message.
+            drop(rx.recv().await.unwrap());
+        });
+        assert!(matches!(
+            result,
+            Err(ModuleEditError::Rejected(Error::SendMessageFailed(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancelling_stop_while_waiting_for_the_patch_lock_leaves_it_running() {
+        use futures_util::FutureExt;
+
+        let ma = ModularAgent::init().unwrap();
+        let id = ma.new_patch().unwrap();
+        ma.start_patch(&id).await.unwrap();
+        let patch = ma.get_patch(&id).unwrap();
+        let guard = patch.lock().await;
+        assert!(ma.stop_patch(&id).now_or_never().is_none());
+        drop(guard);
+
+        // An empty patch has no module tasks. Drain any stop incorrectly
+        // scheduled before the caller acquired the lock.
+        ma.tasks.close();
+        ma.tasks.wait().await;
+        assert!(patch.lock().await.running());
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn single_value_crosses_the_echo_connection() {

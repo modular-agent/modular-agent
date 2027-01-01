@@ -35,8 +35,9 @@
 //! A module saves only [`InterpreterConfig`] and supplies its own [`InterpreterPurpose`]
 //! to [`ModularAgent::compile_program`]. Use [`ExpressionBinding::configure`]
 //! and [`ExpressionBinding::start_stream`] for synchronous expressions. Call
-//! [`Program::start`] once per script module or control session.
-//! Only asynchronous calls receive a [`Host`] for authorized operations.
+//! [`Program::start`] once per script module run or control call.
+//! Scripts emit values through [`ScriptHost`]. Control calls receive a [`Host`]
+//! for authorized operations.
 //!
 //! ### Patches
 //!
@@ -120,12 +121,14 @@ pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
 pub use interpreter::{
-    AsyncExecution, Execution, ExecutionContext, ExpressionBinding, ExpressionExecution, Host,
-    Interpreter, InterpreterConfig, InterpreterPurpose, Program, ScriptCall, StreamExpression,
+    ControlExecution, Execution, ExecutionContext, ExpressionBinding, ExpressionExecution, Host,
+    Interpreter, InterpreterConfig, InterpreterPurpose, Program, ProgramBinding, ScriptExecution,
+    ScriptHost, StreamExpression,
 };
 pub use modular_agent::{EventEnvelope, ModularAgent, ModularAgentEvent, QueueDepth, SharedModule};
 pub use module::{
-    AsModule, HasModuleData, Module, ModuleData, ModuleLogLevel, ModuleStatus, new_module_boxed,
+    AsModule, HasModuleData, Module, ModuleData, ModuleEditError, ModuleEditResult, ModuleLogLevel,
+    ModuleStatus, new_module_boxed,
 };
 pub use output::ModuleOutput;
 pub use patch::{Patch, PatchInfo, validate_patch_name};

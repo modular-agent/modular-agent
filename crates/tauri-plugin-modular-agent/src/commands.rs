@@ -227,6 +227,14 @@ pub async fn get_module_statuses<R: Runtime>(
         .map_err(Into::into)
 }
 
+#[tauri::command]
+pub fn get_module_config_errors<R: Runtime>(
+    app: AppHandle<R>,
+    patch_id: String,
+) -> HashMap<String, String> {
+    app.ma().get_module_config_errors(Some(&patch_id))
+}
+
 // config
 
 #[tauri::command]

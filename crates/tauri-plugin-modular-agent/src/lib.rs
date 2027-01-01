@@ -54,6 +54,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::start_module,
             commands::stop_module,
             commands::get_module_statuses,
+            commands::get_module_config_errors,
             commands::set_module_configs,
             commands::get_global_configs,
             commands::get_global_configs_map,

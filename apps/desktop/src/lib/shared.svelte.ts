@@ -67,6 +67,8 @@ export const sharedModuleEvents = new SharedModuleEvents();
 export const sharedModuleStatuses = $state<Record<string, ModuleStatus>>({});
 
 class SharedPatchEvents {
+  configErrorsChanged = $state<Record<string, number>>({});
+
   // patchId → latest seq of an externally-originated structure change
   structureChanged = $state<Record<string, number>>({});
 
@@ -89,6 +91,11 @@ $effect.root(() => {
     // get a $state proxy regardless of what is assigned here. Consumers that copy
     // the value into non-reactive storage ($state.raw nodes) must snapshot it.
     module.configUpdated = { key, value, seq: ++eventSeq };
+  });
+
+  // Also refresh for local edits and successful repairs.
+  listen<string>("ma:module_config_errors_changed", ({ payload: patchId }) => {
+    sharedPatchEvents.configErrorsChanged[patchId] = ++eventSeq;
   });
 
   listen<ModuleErrorMessage>("ma:module_error", (event) => {

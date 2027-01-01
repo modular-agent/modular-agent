@@ -82,6 +82,17 @@ async fn stop_module_returns_promptly_during_long_process() {
         .unwrap();
     assert_eq!(value, Value::string("started"));
 
+    // Submit an edit behind the blocked process. Delivery alone cannot
+    // complete the request, and the queued edit precedes Stop.
+    let configs = serde_json::from_value(serde_json::json!({"test": 42})).unwrap();
+    let edit = ma.apply_module_configs(module_id.clone(), configs);
+    tokio::pin!(edit);
+    tokio::select! {
+        biased;
+        result = &mut edit => panic!("returned before application: {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+
     let stop_started = Instant::now();
     tokio::time::timeout(Duration::from_secs(5), ma.stop_module(&module_id))
         .await
@@ -93,6 +104,12 @@ async fn stop_module_returns_promptly_during_long_process() {
         stop_started.elapsed()
     );
 
+    tokio::time::timeout(Duration::from_secs(2), edit)
+        .await
+        .expect("stop must resolve the pending edit")
+        .unwrap();
+    let spec = ma.get_module_spec(&module_id).await.unwrap();
+    assert_eq!(spec.configs.unwrap().get_integer("test").unwrap(), 42);
     ma.quit();
 }
 

@@ -73,9 +73,7 @@ fn check_file(path: &Path, ma: &ModularAgent) -> Vec<String> {
     }
 }
 
-/// Everything loading the patch would accept without a word and then not
-/// deliver: modules this build does not link, configs a module does not
-/// have, and connections to ports that do not exist.
+/// Validate the same configuration and ports a loaded instance would use.
 fn check_spec(spec: PatchSpec, ma: &ModularAgent) -> Vec<String> {
     let mut problems = Vec::new();
 
@@ -99,7 +97,7 @@ fn check_spec(spec: PatchSpec, ma: &ModularAgent) -> Vec<String> {
         let given = module.configs.clone();
         // Built rather than compared with the definition: modules with
         // numbered ports and configs (Switch, Match, ...) generate their own.
-        let built = match ma.resolve_module_spec(module) {
+        let (built, diagnostic) = match ma.resolve_module(module) {
             Ok(built) => built,
             Err(e) => {
                 problems.push(format!("module {id}: {e}"));
@@ -107,6 +105,9 @@ fn check_spec(spec: PatchSpec, ma: &ModularAgent) -> Vec<String> {
                 continue;
             }
         };
+        if let Some(error) = diagnostic {
+            problems.push(format!("module {id} ({}): {error}", built.def_name));
+        }
         for key in given.iter().flat_map(|configs| configs.keys()) {
             let kept = built.configs.as_ref().is_some_and(|c| c.contains_key(key));
             // A leading underscore marks a key the runtime already set aside.

@@ -218,6 +218,43 @@ async fn test_update_module_spec_spec_only_emit_rules() {
 }
 
 #[tokio::test]
+async fn malformed_config_rejects_the_entire_edit_before_storage() {
+    let ma = ModularAgent::init().unwrap();
+    let patch_id = ma
+        .add_patch(ma::PatchSpec {
+            modules: vec![
+                ma::ModuleSpec {
+                    id: "live".into(),
+                    def_name: EXT_OUT_DEF.into(),
+                    ..Default::default()
+                },
+                ma::ModuleSpec {
+                    id: "orphan".into(),
+                    def_name: "no_such::Definition".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    let mut rx = ma.subscribe();
+    for module in ma.get_patch_spec(&patch_id).await.unwrap().modules {
+        // The extension field sorts before configs. No key should be committed.
+        let patch = serde_json::json!({"caption": "new", "configs": 42});
+        let result = ma.edit_module_spec(&module.id, &patch).await;
+        assert!(matches!(result, Err(ma::ModuleEditError::Rejected(_))));
+    }
+    for module in ma.get_patch_spec(&patch_id).await.unwrap().modules {
+        assert!(!module.extensions.contains_key("caption"));
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    ma.quit();
+}
+
+#[tokio::test]
 async fn test_set_module_configs_spec_only_emit_rules() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();

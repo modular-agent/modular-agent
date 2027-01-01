@@ -111,7 +111,7 @@ impl PatchSpec {
 ///
 /// Contains all the information needed to instantiate and configure a module,
 /// including its ID, definition reference, ports, and configuration values.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ModuleSpec {
     /// Identifier of this module.
     ///
@@ -158,6 +158,19 @@ pub struct ModuleSpec {
 }
 
 impl ModuleSpec {
+    // All edit paths patch individual keys. Replacing the map would reset
+    // untouched values and could destroy dynamically generated ports.
+    pub(crate) fn merge_configs(&mut self, patch: ModuleConfigs) {
+        match self.configs.as_mut() {
+            Some(configs) => {
+                for (key, value) in patch {
+                    configs.set(key, value);
+                }
+            }
+            None => self.configs = Some(patch),
+        }
+    }
+
     /// Updates this module spec from a JSON value.
     ///
     /// Known fields (inputs, outputs, configs, disabled) are parsed
@@ -170,8 +183,16 @@ impl ModuleSpec {
             .as_object()
             .ok_or_else(|| Error::SerializationError("Expected JSON object".to_string()))?;
 
+        // Decode the only fallible field before committing any part of the edit.
+        if let Some(configs) = update_map.get("configs") {
+            let patch = serde_json::from_value(configs.clone())
+                .map_err(|e| Error::SerializationError(e.to_string()))?;
+            self.merge_configs(patch);
+        }
+
         for (k, v) in update_map {
             match k.as_str() {
+                "configs" => {}
                 "id" | "node_id" | "def_name" => {
                     // Fixed for the life of the node: the runtime id is the
                     // key of every runtime map, and connections refer to it;
@@ -199,23 +220,6 @@ impl ModuleSpec {
                                 .filter_map(|v| v.as_str().map(|s| s.to_string()))
                                 .collect(),
                         );
-                    }
-                }
-                "configs" => {
-                    let patch: ModuleConfigs = serde_json::from_value(v.clone())
-                        .map_err(|e| Error::SerializationError(e.to_string()))?;
-                    // Merge instead of replacing: callers patch single keys,
-                    // and replacing would drop the untouched configs - which
-                    // modules that regenerate configs/ports in configs_changed
-                    // (e.g. from an "n" config) would then rebuild from
-                    // defaults, destroying ports that still have connections.
-                    match self.configs.as_mut() {
-                        Some(configs) => {
-                            for (key, value) in patch {
-                                configs.set(key, value);
-                            }
-                        }
-                        None => self.configs = Some(patch),
                     }
                 }
                 "disabled" => {

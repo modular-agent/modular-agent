@@ -10,6 +10,12 @@ use serde::{
 
 use crate::error::{Error, Result};
 
+#[cfg(test)]
+thread_local! {
+    // Count visits through both JSON conversion paths, including discarded copies.
+    pub(crate) static JSON_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(feature = "image")]
 pub(crate) const IMAGE_BASE64_PREFIX: &str = "data:image/png;base64,";
 
@@ -266,6 +272,8 @@ impl Value {
 
     /// Converts to a `serde_json::Value`.
     pub fn to_json(&self) -> serde_json::Value {
+        #[cfg(test)]
+        JSON_VISITS.set(JSON_VISITS.get() + 1);
         match self {
             Value::Unit => serde_json::Value::Null,
             Value::Boolean(b) => (*b).into(),
@@ -837,6 +845,8 @@ impl Serialize for Value {
     where
         S: Serializer,
     {
+        #[cfg(test)]
+        JSON_VISITS.set(JSON_VISITS.get() + 1);
         match self {
             Value::Unit => serializer.serialize_none(),
             Value::Boolean(b) => serializer.serialize_bool(*b),

@@ -29,6 +29,7 @@ Default permissions for the plugin
 - `allow-start-module`
 - `allow-stop-module`
 - `allow-get-module-statuses`
+- `allow-get-module-config-errors`
 - `allow-set-module-configs`
 - `allow-get-global-configs`
 - `allow-get-global-configs-map`
@@ -223,6 +224,32 @@ Enables the get_global_configs_map command without any pre-configured scope.
 <td>
 
 Denies the get_global_configs_map command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:allow-get-module-config-errors`
+
+</td>
+<td>
+
+Enables the get_module_config_errors command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`modular-agent:deny-get-module-config-errors`
+
+</td>
+<td>
+
+Denies the get_module_config_errors command without any pre-configured scope.
 
 </td>
 </tr>

@@ -14,6 +14,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::modular_agent_desktop::app::parent_patch_path;
 
 const EMIT_MODULE_CONFIG_UPDATED: &str = "ma:module_config_updated";
+const EMIT_MODULE_CONFIG_ERRORS_CHANGED: &str = "ma:module_config_errors_changed";
 const EMIT_MODULE_ERROR: &str = "ma:module_error";
 const EMIT_MODULE_IN: &str = "ma:module_in";
 const EMIT_MODULE_SPEC_UPDATED: &str = "ma:module_spec_updated";
@@ -78,6 +79,9 @@ fn handle_event(
     match event {
         ModularAgentEvent::ModuleConfigUpdated(module_id, key, value) => {
             throttled_module_config_updated(app, throttle, origin, module_id, key, value)?;
+        }
+        ModularAgentEvent::ModuleConfigErrorsChanged { patch_id } => {
+            app.emit(EMIT_MODULE_CONFIG_ERRORS_CHANGED, patch_id)?;
         }
         ModularAgentEvent::ModuleError(module_id, message) => {
             emit_module_error(app, origin, module_id, message)?;

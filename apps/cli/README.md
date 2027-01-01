@@ -108,10 +108,11 @@ echo '"{\"a\": 1}"' | ma run --workspace examples/workspace --json --drain 1s -i
 
 Checks patch files against the modules linked into this build, without running them. Each argument is a patch file, or a directory searched recursively for `*.json`.
 
-Loading a patch only fails on JSON that is not a patch; everything else is accepted and then does nothing. `ma check` reports those cases, one per line on stdout, and exits with an error if there is any:
+A patch may need repair even when it opens in Desktop. `ma check` reports each problem on stdout and exits with an error if it finds any of the following.
 
 - a `def_name` this build does not link
 - a config key the module does not have
+- a module configuration error, including an unregistered language or invalid source in Map, Filter or Script
 - a connection from or to a module id that is not in the patch
 - a connection from a port that is not one of the module's outputs or `err`, or to one that is neither an input nor a `config:<key>` handle
 

@@ -6,6 +6,7 @@ import { getContext, setContext, untrack } from "svelte";
 import type { useSvelteFlow } from "@xyflow/svelte";
 import { toast } from "svelte-sonner";
 import {
+  getModuleConfigErrors,
   getModuleSpec,
   getModuleStatuses,
   getPatchInfo,
@@ -118,6 +119,7 @@ export class EditorState {
 
   // Reactive state
   running = $state(false);
+  configErrors = $state.raw<Record<string, string>>({});
   nodes = $state.raw<PatchNode[]>([]);
   edges = $state.raw<PatchEdge[]>([]);
   openNodeContextMenu = $state(false);
@@ -233,6 +235,24 @@ export class EditorState {
         this.lastRunningSeq = entry.seq;
         this.running = entry.running;
       });
+    });
+
+    // A patch can already need repair before this editor mounts. Ignore
+    // older replies if another edit invalidates the snapshot in flight.
+    $effect(() => {
+      const patchId = this.patch_id;
+      const seq = sharedPatchEvents.configErrorsChanged[patchId];
+      let active = true;
+      withErrorLog(() => getModuleConfigErrors(patchId), "Failed to fetch config errors").then(
+        (errors) => {
+          if (active && errors && seq === sharedPatchEvents.configErrorsChanged[patchId]) {
+            this.configErrors = errors;
+          }
+        },
+      );
+      return () => {
+        active = false;
+      };
     });
 
     // Pull module statuses whenever the patch is (or becomes) running: the

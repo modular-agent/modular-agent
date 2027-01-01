@@ -106,23 +106,34 @@
 
     // Keep native handles out of promises. Only public views are passed to
     // resolve, even when user code has installed a "then" getter.
-    let activeHost, current;
+    let active, current;
+    function argument(grant, value) {
+        if (grant !== active) throw new TypeError("Host call has expired");
+        // Forward x itself with its exact Core representation.
+        return is(value, current) ? undefined : finish(original, value);
+    }
+
+    function makeOutput(request) {
+        return async function output(port, value) {
+            if (typeof port !== "string") throw new TypeError("Invalid output port value");
+            return request(port, argument(output, value));
+        };
+    }
+
     function makeHost(request) {
-        return async function host(operation, value) {
-            if (host !== activeHost) throw new TypeError("Host call has expired");
-            // Forward x itself with its exact Core representation.
-            return request(operation, is(value, current) ? undefined : finish(original, value));
+        return async function host(operation, input) {
+            return request(operation, argument(host, input));
         };
     }
 
     function start(fn, input, request, method, port) {
         current = view(input);
-        activeHost = makeHost(request);
-        return fn(current, update, activeHost, method, port);
+        active = method === undefined ? makeHost(request) : makeOutput(request);
+        return fn(current, update, active, method, port);
     }
 
     function end(result, discard) {
-        activeHost = undefined;
+        active = undefined;
         try {
             if (!discard && !is(result, current)) return finish(original, result);
         } finally {

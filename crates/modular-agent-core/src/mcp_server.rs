@@ -127,7 +127,8 @@ TYPICAL WORKFLOW
 3. save_patch to persist, start_patch / stop_patch to run.
 
 VERIFYING A FLOW
-1. start_patch to run the workflow.
+1. Check get_module_errors for config_errors by module id, then start_patch.
+   The config_errors snapshot includes stopped modules and ignores since_seq.
 2. write_channel to feed a test value into a channel (an
    ExternalChannelInModule's configured name).
 3. Poll get_external_outputs and get_module_errors. Both return latest_seq;
@@ -159,10 +160,14 @@ Use run_script with the built-in ma object. Example source with input {"name":"D
 Use ma.list_patches() or ma.get_patch(id) for existing patches. Await all operations.
 Patch methods: get_spec(), get_modules(), add_module(def_name, configs?, layout?),
 connect(source, output, target, input), disconnect(same arguments), start(), stop(),
-save(name?), get_errors(options?). Module handles have id, spec, update(patch),
+save(name?), get_errors(options?). Check (await patch.get_errors()).config_errors by module id
+before sending inputs. A partial add returns a handle with spec.warning.
+Module handles have id, spec, update(patch),
 set_configs(configs), remove(). Use the exact def_name from ma.list_module_definitions().
-ma.wait_external_output(channel, {timeout_ms, since_seq}?) returns the next record
-on that channel in this invocation (default wait 3000 ms). Use unique channels.
+ma.wait_external_output(channel, {timeout_ms, since_seq}?) reads successive records
+in call order per channel from the start of this invocation (since_seq omitted or null).
+A numeric since_seq reads the first retained record with seq > since_seq independently,
+without moving the cursor. timeout_ms includes queue time (default 3000 ms). Use unique channels.
 Calls reject on error. Completed changes remain. Check operations in the report.
 
 Inside a patch, the Script module takes JavaScript instance methods as its source:
@@ -394,6 +399,23 @@ impl EventRing {
         self.output_ready.notify_waiters();
     }
 
+    async fn next_output(&self, channel: &str, since_seq: u64) -> OutputRecord {
+        loop {
+            // Register before checking history to close the check/sleep race.
+            let ready = self.output_ready.notified();
+            if let Some(output) = self
+                .outputs
+                .lock()
+                .iter()
+                .find(|r| r.seq > since_seq && r.channel == channel)
+                .cloned()
+            {
+                return output;
+            }
+            ready.await;
+        }
+    }
+
     /// Oldest-first page of errors after `since_seq`; truncated to `limit`
     /// so the caller can continue from the last returned seq.
     fn collect_errors(
@@ -421,14 +443,13 @@ impl EventRing {
         limit: usize,
     ) -> Vec<OutputRecord> {
         let outputs = self.outputs.lock();
-        let mut result: Vec<OutputRecord> = outputs
+        outputs
             .iter()
             .filter(|r| r.seq > since_seq)
             .filter(|r| channel.is_none_or(|c| r.channel == c))
+            .take(limit)
             .cloned()
-            .collect();
-        result.truncate(limit);
-        result
+            .collect()
     }
 }
 
@@ -534,6 +555,7 @@ fn text_result(
 ) -> Result<CallToolResult, McpError> {
     Ok(match result {
         Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(e) if e.partial => err(format!("Partial change: {}", e.message)),
         Err(e) => err(e.message),
     })
 }
@@ -698,6 +720,8 @@ struct CreatePatchResponse {
 
 #[derive(Serialize, JsonSchema)]
 struct GetModuleErrorsResponse {
+    /// Current configuration failures by module id, unaffected by the cursor.
+    config_errors: std::collections::HashMap<String, String>,
     /// Seq of the last record returned; pass it back as since_seq on the
     /// next call to receive only newer records.
     latest_seq: u64,
@@ -718,7 +742,9 @@ struct GetExternalOutputsResponse {
     dropped: u64,
     /// Captured external outputs, oldest first. Each record carries seq,
     /// time_ms, channel and value fields.
-    outputs: Vec<JsonValue>,
+    // Keep the MCP schema open while retaining native values until serialization.
+    #[schemars(with = "Vec<JsonValue>")]
+    outputs: Vec<OutputRecord>,
 }
 
 // --- Tools ---
@@ -789,7 +815,8 @@ impl McpServer {
     }
 
     /// Add a module to a patch. Returns the created module spec including
-    /// its assigned id (needed for add_connection).
+    /// its assigned id (needed for add_connection). A warning means the
+    /// module was added but its configuration needs repair.
     #[tool]
     async fn add_module(
         &self,
@@ -881,10 +908,15 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<WriteChannelParams>,
     ) -> Result<CallToolResult, McpError> {
-        text_result(self.ops.write_channel(p).await)
+        let value = match serde_json::from_value(p.value) {
+            Ok(value) => value,
+            Err(e) => return Ok(err(format!("Invalid value: {e}"))),
+        };
+        text_result(self.ops.write_channel(p.channel, value).await)
     }
 
-    /// Get recent module errors (from running patches). Poll with since_seq
+    /// Get current config_errors by module id (also before starting) and
+    /// recent runtime errors. Poll with since_seq
     /// set to the previous latest_seq to receive only new records; dropped
     /// counts events lost when the collector fell behind the event stream.
     #[tool]
@@ -903,8 +935,8 @@ impl McpServer {
     async fn get_external_outputs(
         &self,
         Parameters(p): Parameters<GetExternalOutputsParams>,
-    ) -> Result<Json<GetExternalOutputsResponse>, CallToolResult> {
-        json_result(self.ops.get_external_outputs(p).await)
+    ) -> Json<GetExternalOutputsResponse> {
+        Json(self.ops.get_external_outputs(p))
     }
 }
 
@@ -1537,7 +1569,8 @@ mod tests {
             let result =
                 add_numbered(&server, &patch_id, json_map(serde_json::json!({"n": 3}))).await;
             let module_id = result_json(&result)["id"].as_str().unwrap().to_owned();
-            for (key, partial) in [("missing", false), ("c2", true)] {
+            // Reapplying an invalid condition is still a committed edit.
+            for (key, partial) in [("missing", false), ("c2", true), ("c2", true)] {
                 let edit = server
                     .ops
                     .set_module_configs(SetModuleConfigsParams {
@@ -1656,9 +1689,14 @@ mod tests {
             // Fixed-shape responses expose their fields in the schema.
             let schema = tool("create_patch").output_schema.clone().unwrap();
             assert!(schema["properties"]["patch_id"].is_object(), "{schema:?}");
+            let schema = tool("get_external_outputs").output_schema.clone().unwrap();
+            let outputs = &schema["properties"]["outputs"];
+            assert_eq!(outputs["type"], "array");
+            assert!(outputs.get("items").is_none_or(|items| items == true));
             // Text-ack tools stay schema-less.
             assert!(tool("list_module_definitions").output_schema.is_none());
             assert!(tool("start_patch").output_schema.is_none());
+            assert!(tool("write_channel").output_schema.is_none());
         }
     }
 }

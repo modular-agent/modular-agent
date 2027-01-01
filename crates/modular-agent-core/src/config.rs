@@ -11,7 +11,7 @@ pub type ModuleConfigsMap = FnvIndexMap<String, ModuleConfigs>;
 ///
 /// Holds configuration values in key-value format and provides type-safe accessor methods.
 /// Configuration parameters defined with `#[modular_agent]` macro are stored in this struct.
-#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 pub struct ModuleConfigs(FnvIndexMap<String, Value>);
 
 impl ModuleConfigs {

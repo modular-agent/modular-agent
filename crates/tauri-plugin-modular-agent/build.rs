@@ -24,6 +24,7 @@ const COMMANDS: &[&str] = &[
     "start_module",
     "stop_module",
     "get_module_statuses",
+    "get_module_config_errors",
     "set_module_configs",
     "get_global_configs",
     "get_global_configs_map",

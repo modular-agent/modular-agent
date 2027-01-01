@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use modular_agent_core::{
-    AsyncExecution, Error, ExecutionContext, Host, InterpreterPurpose, Result, ScriptCall, Value,
+    ControlExecution, Error, ExecutionContext, Host, Result, ScriptExecution, ScriptHost, Value,
     async_trait,
 };
 use rquickjs::{
@@ -18,13 +18,13 @@ use crate::{
     program::{Bytecode, Instance, check, script_diagnostic},
 };
 
-// Nothing in a Request borrows the VM. Keep both ends of each JS promise
-// inside the runtime and correlate out-of-order host responses by id.
+// Only the promise transport is shared. The invocation determines whether
+// the name denotes an output port or a control operation. No VM borrows escape.
 struct Request {
     id: usize,
-    operation: String,
+    name: String,
     // None forwards the original input, including integral Number values.
-    input: Option<Value>,
+    value: Option<Value>,
 }
 
 #[derive(JsLifetime)]
@@ -44,8 +44,8 @@ struct Calls<'js> {
 
 fn enqueue<'js>(
     ctx: Ctx<'js>,
-    operation: String,
-    input: Option<Class<'js, Native>>,
+    name: String,
+    value: Option<Class<'js, Native>>,
 ) -> rquickjs::Result<Promise<'js>> {
     let (promise, resolve, reject) = ctx.promise()?;
     let error = Exception::from_message(ctx.clone(), "")?;
@@ -65,37 +65,81 @@ fn enqueue<'js>(
     );
     calls.requests.push(Request {
         id,
-        operation,
-        input: input.map(|raw| raw.borrow().value.clone()),
+        name,
+        value: value.map(|raw| raw.borrow().value.clone()),
     });
     Ok(promise)
 }
 
+#[derive(Clone)]
+enum ScriptMethod {
+    Start,
+    Process(String),
+    Stop,
+}
+
+enum Invocation<'a> {
+    Script(&'a dyn ScriptHost, ScriptMethod),
+    Control(&'a dyn Host),
+}
+
+enum Pending<'a> {
+    Output {
+        host: &'a dyn ScriptHost,
+        port: String,
+        value: Value,
+    },
+    Control(PendingControl<'a>),
+}
+
+impl<'a> Invocation<'a> {
+    fn pending(&self, request: Request, input: &Value) -> Pending<'a> {
+        let value = request.value.unwrap_or_else(|| input.clone());
+        match self {
+            Self::Script(host, _) => Pending::Output {
+                host: *host,
+                port: request.name,
+                value,
+            },
+            Self::Control(host) => Pending::Control(PendingControl {
+                host: *host,
+                operation: request.name,
+                input: Some(value),
+            }),
+        }
+    }
+}
+
+impl Pending<'_> {
+    async fn run(self, limits: &ExecutionContext) -> Result<Value> {
+        match self {
+            Self::Output { host, port, value } => {
+                host.output(&port, value, limits).await?;
+                Ok(Value::Unit)
+            }
+            Self::Control(mut call) => {
+                let input = call.input.take().expect("first poll");
+                call.host.call(&call.operation, input, limits).await
+            }
+        }
+    }
+}
+
 // FuturesUnordered can be dropped before polling all requests (for
-// example, a synchronous reply wins Promise.race). Report the remaining
-// requests without executing them. No host reference enters the VM.
-struct Pending<'a> {
+// example, a synchronous reply wins Promise.race). Only Control reports
+// unpolled operations. No host reference enters the VM.
+struct PendingControl<'a> {
     host: &'a dyn Host,
     operation: String,
     input: Option<Value>,
 }
 
-impl Drop for Pending<'_> {
+impl Drop for PendingControl<'_> {
     fn drop(&mut self) {
         if let Some(input) = &self.input {
             self.host.skipped(&self.operation, input);
         }
     }
-}
-
-#[derive(Clone)]
-enum Mode {
-    ReturnValue,
-    Control,
-    Script {
-        method: &'static str,
-        port: Option<String>,
-    },
 }
 
 impl Bytecode {
@@ -104,7 +148,7 @@ impl Bytecode {
         ctx: &Ctx<'js>,
         input: &Value,
         response: Option<(usize, Result<Value>)>,
-        mode: &Mode,
+        method: Option<&ScriptMethod>,
     ) -> rquickjs::Result<Option<Value>> {
         if let Some((id, response)) = response {
             // Resolving can re-enter enqueue through a user-defined thenable.
@@ -135,13 +179,14 @@ impl Bytecode {
                 let body = f.body.clone();
                 let input = encode(ctx, input.clone())?;
                 let request = Func::from(enqueue);
-                match mode {
-                    Mode::Script { method, port } => {
-                        f.adapter
-                            .start
-                            .call((body, input, request, *method, port.as_deref()))?
+                let start = &f.adapter.start;
+                match method {
+                    None => start.call((body, input, request))?,
+                    Some(ScriptMethod::Start) => start.call((body, input, request, "start"))?,
+                    Some(ScriptMethod::Process(port)) => {
+                        start.call((body, input, request, "process", port.as_str()))?
                     }
-                    _ => f.adapter.start.call((body, input, request))?,
+                    Some(ScriptMethod::Stop) => start.call((body, input, request, "stop"))?,
                 }
             };
             ctx.store_userdata(promise)
@@ -159,14 +204,45 @@ impl Bytecode {
             return Ok(None);
         };
 
-        let output = self
-            .functions(ctx)?
-            .adapter
-            .end
-            .call((result?, matches!(mode, Mode::Script { .. })))?;
+        let discard = method.is_some();
+        let output = self.functions(ctx)?.adapter.end.call((result?, discard))?;
         ctx.remove_userdata::<Promise>()
             .map_err(|_| rquickjs::Error::Unknown)?;
-        Ok(Some(ValueAdapter::output(output, input.clone())))
+        Ok(Some(if discard {
+            Value::Unit
+        } else {
+            ValueAdapter::output(output, input.clone())
+        }))
+    }
+
+    fn step_with_requests(
+        &self,
+        context: &Context,
+        input: &Value,
+        response: Option<(usize, Result<Value>)>,
+        method: Option<&ScriptMethod>,
+    ) -> (Result<Option<Value>>, Vec<Request>) {
+        context.with(|ctx| {
+            let mut result = self
+                .step(&ctx, input, response, method)
+                .catch(&ctx)
+                .map_err(|e| {
+                    let diagnostic = match method {
+                        None => e.to_string(),
+                        Some(_) => script_diagnostic(e),
+                    };
+                    Error::Other(format!("JavaScript: {diagnostic}"))
+                });
+            // Also drain unawaited requests on return or exception.
+            let requests = ctx
+                .userdata::<RefCell<Calls>>()
+                .map(|calls| std::mem::take(&mut calls.borrow_mut().requests))
+                .unwrap_or_default();
+            if matches!(result, Ok(Some(_))) && ctx.remove_userdata::<RefCell<Calls>>().is_err() {
+                result = Err(Error::Other("JavaScript: outstanding host borrow".into()));
+            }
+            (result, requests)
+        })
     }
 }
 
@@ -174,10 +250,13 @@ async fn drive(
     code: &Bytecode,
     context: &Context,
     input: Value,
-    host: &dyn Host,
+    invocation: Invocation<'_>,
     limits: &ExecutionContext,
-    mode: Mode,
 ) -> Result<Value> {
+    let method = match &invocation {
+        Invocation::Script(_, method) => Some(method),
+        Invocation::Control(_) => None,
+    };
     let mut calls = FuturesUnordered::new();
     // Signal external operations even if run is dropped while suspended.
     let _cancel = limits.cancel.clone().drop_guard();
@@ -191,53 +270,27 @@ async fn drive(
     let mut response = None;
     loop {
         check(limits)?;
-        let evaluate = move |context: &Context, code: &Bytecode, input: &Value, mode: &Mode| {
-            context.with(|ctx| {
-                let mut result = code
-                    .step(&ctx, input, response, mode)
-                    .catch(&ctx)
-                    .map_err(|e| {
-                        let diagnostic = match mode {
-                            Mode::Script { .. } => script_diagnostic(e),
-                            Mode::ReturnValue | Mode::Control => e.to_string(),
-                        };
-                        Error::Other(format!("JavaScript: {diagnostic}"))
-                    });
-                // Also drain unawaited requests on return or exception.
-                let requests = ctx
-                    .userdata::<RefCell<Calls>>()
-                    .map(|calls| std::mem::take(&mut calls.borrow_mut().requests))
-                    .unwrap_or_default();
-                if matches!(result, Ok(Some(_))) && ctx.remove_userdata::<RefCell<Calls>>().is_err()
-                {
-                    result = Err(Error::Other("JavaScript: outstanding host borrow".into()));
-                }
-                (result, requests)
+        // Keep the executor free to deliver outputs and handle cancellation
+        // even when JavaScript is CPU-bound on a single-thread runtime.
+        let (step, requests) = {
+            let (context, code, input, method) = (
+                context.clone(),
+                code.clone(),
+                input.clone(),
+                method.cloned(),
+            );
+            tokio::task::spawn_blocking(move || {
+                code.step_with_requests(&context, &input, response, method.as_ref())
             })
-        };
-        // Leave the executor free to deliver outputs and process module
-        // stops or MCP cancellations, even on a single-thread runtime.
-        let (step, requests) = match &mode {
-            Mode::Script { .. } | Mode::Control => {
-                let mode = mode.clone();
-                let (context, code, input) = (context.clone(), code.clone(), input.clone());
-                tokio::task::spawn_blocking(move || evaluate(&context, &code, &input, &mode))
-                    .await
-                    .map_err(|e| Error::Other(e.to_string()))?
-            }
-            Mode::ReturnValue => evaluate(context, code, &input, &mode),
+            .await
+            .map_err(|e| Error::Other(e.to_string()))?
         };
         for request in requests {
-            let mut pending = Pending {
-                host,
-                operation: request.operation,
-                input: Some(request.input.unwrap_or_else(|| input.clone())),
-            };
+            let id = request.id;
+            let pending = invocation.pending(request, &input);
             calls.push(async move {
                 check(limits)?;
-                let argument = pending.input.take().expect("first poll");
-                let result = host.call(&pending.operation, argument, limits).await;
-                Ok::<_, Error>((request.id, result))
+                Ok::<_, Error>((id, pending.run(limits).await))
             });
         }
         // Report the interruption cause in preference to a JS exception.
@@ -261,59 +314,78 @@ impl Instance {
     async fn invoke(
         &mut self,
         input: Value,
-        host: Arc<dyn Host>,
+        invocation: Invocation<'_>,
         limits: ExecutionContext,
-        mode: Mode,
     ) -> Result<Value> {
-        let invocation = ExecutionContext {
+        let child = ExecutionContext {
             cancel: limits.cancel.child_token(),
             deadline: limits.deadline,
         };
-        let context = self.begin(&invocation)?;
-        let output = drive(
-            &self.code,
-            &context,
-            input,
-            host.as_ref(),
-            &invocation,
-            mode,
-        )
-        .await?;
+        let context = self.begin(&child)?;
+        let output = drive(&self.code, &context, input, invocation, &child).await?;
         self.commit(context, &limits)?;
         Ok(output)
     }
 }
 
 #[async_trait]
-impl AsyncExecution for Instance {
+impl ControlExecution for Instance {
     async fn run(
-        &mut self,
+        mut self: Box<Self>,
         input: Value,
         host: Arc<dyn Host>,
         limits: ExecutionContext,
     ) -> Result<Value> {
-        let mode = match self.code.purpose {
-            InterpreterPurpose::Control => Mode::Control,
-            _ => Mode::ReturnValue,
-        };
-        self.invoke(input, host, limits, mode).await
+        self.invoke(input, Invocation::Control(host.as_ref()), limits)
+            .await
+    }
+}
+
+#[async_trait]
+impl ScriptExecution for Instance {
+    async fn start(&mut self, host: Arc<dyn ScriptHost>, limits: ExecutionContext) -> Result<()> {
+        if !self.code.hooks.start {
+            return Ok(());
+        }
+        self.invoke(
+            Value::Unit,
+            Invocation::Script(host.as_ref(), ScriptMethod::Start),
+            limits,
+        )
+        .await
+        .map(drop)
     }
 
-    async fn run_script(
+    async fn process(
         &mut self,
-        call: ScriptCall,
-        host: Arc<dyn Host>,
+        port: String,
+        value: Value,
+        host: Arc<dyn ScriptHost>,
         limits: ExecutionContext,
     ) -> Result<()> {
-        let (method, port, input) = match call {
-            ScriptCall::Start if !self.code.hooks.start => return Ok(()),
-            ScriptCall::Stop if !self.code.hooks.stop => return Ok(()),
-            ScriptCall::Start => ("start", None, Value::Unit),
-            ScriptCall::Process { port, value } => ("process", Some(port), value),
-            ScriptCall::Stop => ("stop", None, Value::Unit),
-        };
-        self.invoke(input, host, limits, Mode::Script { method, port })
-            .await
-            .map(drop)
+        self.invoke(
+            value,
+            Invocation::Script(host.as_ref(), ScriptMethod::Process(port)),
+            limits,
+        )
+        .await
+        .map(drop)
+    }
+
+    async fn stop(
+        mut self: Box<Self>,
+        host: Arc<dyn ScriptHost>,
+        limits: ExecutionContext,
+    ) -> Result<()> {
+        if !self.code.hooks.stop {
+            return Ok(());
+        }
+        self.invoke(
+            Value::Unit,
+            Invocation::Script(host.as_ref(), ScriptMethod::Stop),
+            limits,
+        )
+        .await
+        .map(drop)
     }
 }

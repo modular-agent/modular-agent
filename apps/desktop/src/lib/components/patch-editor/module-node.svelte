@@ -37,6 +37,7 @@
   const moduleDef = $derived(moduleDefs[data?.def_name] ?? null);
   // const description = $derived(moduleDef.description);
 
+  const configError = $derived(editor.configErrors[nodeId]);
   let errorMessages = $state<string[]>([]);
   let inputMessage = $state<string>("");
   let inputCount = $state(0);
@@ -167,13 +168,19 @@
                   {data.title ?? moduleDef.title ?? data.def_name}
                 </div>
               </button>
-              {#if errorMessages.length > 0}
+              {#if configError || errorMessages.length > 0}
                 <HoverCard.Root>
-                  <HoverCard.Trigger class="ml-4">
+                  <HoverCard.Trigger class="ml-4" aria-label={configError ?? "Runtime errors"}>
                     <AlertCircleIcon color="red" />
                   </HoverCard.Trigger>
                   <HoverCard.Content class="w-full max-w-xl">
                     <div class="flex flex-col gap-2 mb-2">
+                      {#if configError}
+                        <Alert.Root variant="destructive">
+                          <Alert.Title>Configuration error</Alert.Title>
+                          <Alert.Description>{configError}</Alert.Description>
+                        </Alert.Root>
+                      {/if}
                       {#each errorMessages as msg}
                         <Alert.Root variant="destructive">
                           <Alert.Description>
@@ -182,7 +189,9 @@
                         </Alert.Root>
                       {/each}
                     </div>
-                    <Button onclick={clearError} variant="outline">Clear</Button>
+                    {#if errorMessages.length > 0}
+                      <Button onclick={clearError} variant="outline">Clear runtime errors</Button>
+                    {/if}
                   </HoverCard.Content>
                 </HoverCard.Root>
               {/if}

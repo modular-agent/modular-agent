@@ -187,6 +187,30 @@ fn check_accepts_the_example_patches() {
     assert_eq!(text(&out.stdout), "2 patch(es) OK\n");
 }
 
+#[test]
+fn check_rejects_unavailable_languages_and_broken_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("programs.json");
+    std::fs::write(&file, r#"{
+        "modules": [
+            {"id":"map","def_name":"modular_agent_std::stream::MapModule","configs":{"language":"missing"}},
+            {"id":"script","def_name":"modular_agent_std::script::ScriptModule","configs":{"source":"process("}}
+        ],
+        "connections":[]
+    }"#).unwrap();
+    let out = ma().arg("check").arg(file).output().unwrap();
+    assert!(!out.status.success());
+    let report = text(&out.stdout);
+    for (module, cause) in [("map", "missing"), ("script", "script.js")] {
+        assert!(
+            report
+                .lines()
+                .any(|line| line.contains(&format!("module {module} (")) && line.contains(cause)),
+            "{report}"
+        );
+    }
+}
+
 /// What `ma run` loads without failing: a module this build does not link, a
 /// config key and ports the modules do not have, a wire to no module.
 #[test]

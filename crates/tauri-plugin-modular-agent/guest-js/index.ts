@@ -235,6 +235,10 @@ export async function getModuleStatuses(patchId: string): Promise<Record<string,
   return await invoke<any>("plugin:modular-agent|get_module_statuses", { patchId });
 }
 
+export async function getModuleConfigErrors(patchId: string): Promise<Record<string, string>> {
+  return invoke("plugin:modular-agent|get_module_config_errors", { patchId });
+}
+
 // channels
 
 /** Writes a string to the process-wide channel `name`. */

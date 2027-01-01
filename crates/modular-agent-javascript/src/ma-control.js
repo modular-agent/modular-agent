@@ -8,8 +8,6 @@ function handle(data, methods) {
 }
 
 export default body => (x, update, host) => {
-    const cursors = new Map();
-
     function moduleHandle(patch_id, spec) {
         const module_id = spec.id ?? spec.module_id;
         return handle({ id: module_id, patch_id, spec }, {
@@ -70,11 +68,7 @@ export default body => (x, update, host) => {
         write_channel: (channel, value) => host("write_channel", { channel, value }),
         get_external_outputs: (options = {}) => host("get_external_outputs", options),
         async wait_external_output(channel, { timeout_ms = 3000, since_seq = null } = {}) {
-            const record = await host("wait_external_output", {
-                channel, timeout_ms, since_seq: since_seq ?? cursors.get(channel) ?? null,
-            });
-            cursors.set(channel, record.seq);
-            return record;
+            return host("wait_external_output", { channel, timeout_ms, since_seq });
         },
     });
     return body(x, update, ma);

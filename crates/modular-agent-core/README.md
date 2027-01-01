@@ -388,9 +388,15 @@ starts them, checks two messages and stops the patch. Run the same example local
 `cargo test -p modular-agent-cli --test control control_example`.
 
 `await ma.wait_external_output(channel)` returns the next record (`seq`, `time_ms`,
-`channel`, `value`) captured since session start. Sequential waits advance a separate
-cursor per channel. Pass `{timeout_ms, since_seq}` to override the default 3000 ms wait
-or the cursor. Use unique channels. The bounded history is shared with `get_external_outputs`.
+`channel`, `value`) captured since the start of `run_script`. Each invocation keeps
+one cursor per channel. With `since_seq` omitted or `null`, concurrent waits on the
+same channel take successive records in call order, even in `Promise.all`.
+Only a successful wait advances the cursor.
+
+Pass `{since_seq: n}` to read the first retained record on that channel with `seq > n`.
+This bypasses the queue and leaves the cursor unchanged. The `timeout_ms` option
+(default 3000 ms) includes time spent in the queue. Use unique channels. The bounded
+history is shared with `get_external_outputs`.
 
 The response contains `result`, `error` and `operations`. Each submitted call reports
 `completed`, `failed`, `partial` (a change survived an error), `interrupted` (check the

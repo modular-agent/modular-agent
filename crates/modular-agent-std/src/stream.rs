@@ -127,6 +127,10 @@ macro_rules! expression_module {
                 self.binding.configure(&self.data.ma, &config)
             }
 
+            fn config_error(&self) -> Option<&Error> {
+                self.binding.error()
+            }
+
             async fn open_stream(
                 &mut self,
                 start: StreamStart,

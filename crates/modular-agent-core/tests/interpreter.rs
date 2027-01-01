@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use modular_agent_core::{
-    AsyncExecution, CancellationToken, Error, Execution, ExecutionContext, ExpressionBinding,
+    CancellationToken, ControlExecution, Error, Execution, ExecutionContext, ExpressionBinding,
     ExpressionExecution, Host, Interpreter, InterpreterConfig, InterpreterPurpose, ModularAgent,
-    ModuleConfigs, ModuleContext, Program, Result, Value, async_trait, value_array,
+    ModuleConfigs, ModuleContext, Program, Result, ScriptExecution, ScriptHost, Value, async_trait,
 };
 use serde_json::json;
 use tokio::sync::Notify;
@@ -56,48 +56,88 @@ impl ExpressionExecution for Identity {
     }
 }
 
-// In this language the source names a host operation, and each call
-// returns the result along with the session's own invocation count.
+// Scripts count inputs by module. Control programs name a host operation.
 struct Commands;
-struct Command(String);
-struct Session {
-    operation: String,
-    calls: i64,
+enum Command {
+    Count,
+    Call(String),
 }
+struct Counter(i64);
+struct Call(String);
 
 impl Interpreter for Commands {
     fn supports(&self, purpose: InterpreterPurpose) -> bool {
         matches!(purpose, Script | Control)
     }
 
-    fn compile(&self, _: InterpreterPurpose, source: &str) -> Result<Arc<dyn Program>, String> {
-        Ok(Arc::new(Command(source.into())))
+    fn compile(
+        &self,
+        purpose: InterpreterPurpose,
+        source: &str,
+    ) -> Result<Arc<dyn Program>, String> {
+        match purpose {
+            Script if source == "count" => Ok(Arc::new(Command::Count)),
+            Control => Ok(Arc::new(Command::Call(source.into()))),
+            _ => Err("unsupported command".into()),
+        }
     }
 }
 
 impl Program for Command {
     fn start(&self) -> Result<Execution> {
-        Ok(Execution::Async(Box::new(Session {
-            operation: self.0.clone(),
-            calls: 0,
-        })))
+        Ok(match self {
+            Self::Count => Execution::Script(Box::new(Counter(0))),
+            Self::Call(operation) => Execution::Control(Box::new(Call(operation.clone()))),
+        })
     }
 }
 
 #[async_trait]
-impl AsyncExecution for Session {
+impl ControlExecution for Call {
     async fn run(
-        &mut self,
+        self: Box<Self>,
         input: Value,
         host: Arc<dyn Host>,
         context: ExecutionContext,
     ) -> Result<Value> {
-        self.calls += 1;
-        let output = host.call(&self.operation, input, &context).await?;
-        Ok(Value::array(value_array![
-            Value::integer(self.calls),
-            output
-        ]))
+        host.call(&self.0, input, &context).await
+    }
+}
+
+#[async_trait]
+impl ScriptExecution for Counter {
+    async fn start(&mut self, host: Arc<dyn ScriptHost>, context: ExecutionContext) -> Result<()> {
+        host.output("start", Value::integer(self.0), &context).await
+    }
+
+    async fn process(
+        &mut self,
+        port: String,
+        _: Value,
+        host: Arc<dyn ScriptHost>,
+        context: ExecutionContext,
+    ) -> Result<()> {
+        self.0 += 1;
+        host.output(&port, Value::integer(self.0), &context).await
+    }
+
+    async fn stop(
+        self: Box<Self>,
+        host: Arc<dyn ScriptHost>,
+        context: ExecutionContext,
+    ) -> Result<()> {
+        host.output("stop", Value::integer(self.0), &context).await
+    }
+}
+
+#[derive(Default)]
+struct Outputs(std::sync::Mutex<Vec<(String, Value)>>);
+
+#[async_trait]
+impl ScriptHost for Outputs {
+    async fn output(&self, port: &str, value: Value, _: &ExecutionContext) -> Result<()> {
+        self.0.lock().unwrap().push((port.into(), value));
+        Ok(())
     }
 }
 
@@ -238,29 +278,77 @@ fn public_types_meet_threading_requirements() {
     shared::<dyn Interpreter>();
     shared::<dyn Program>();
     shared::<dyn Host>();
+    shared::<dyn ScriptHost>();
     movable::<Execution>();
     movable::<dyn ExpressionExecution>();
-    movable::<dyn AsyncExecution>();
+    movable::<dyn ScriptExecution>();
+    movable::<dyn ControlExecution>();
 
-    fn send_future(_: impl Future<Output = Result<Value>> + Send) {}
+    fn send_future<T>(_: impl Future<Output = Result<T>> + Send) {}
     let host: Arc<dyn Host> = Arc::new(ReadHost::new("a"));
     send_future(host.call("read", Value::unit(), &ExecutionContext::default()));
-    let mut session: Box<dyn AsyncExecution> = Box::new(Session {
-        operation: "read".into(),
-        calls: 0,
-    });
-    send_future(session.run(Value::unit(), host, ExecutionContext::default()));
+    let call: Box<dyn ControlExecution> = Box::new(Call("read".into()));
+    send_future(call.run(Value::unit(), host, ExecutionContext::default()));
+    let mut script: Box<dyn ScriptExecution> = Box::new(Counter(0));
+    let host: Arc<dyn ScriptHost> = Arc::new(Outputs::default());
+    send_future(host.output("a", Value::Unit, &ExecutionContext::default()));
+    send_future(script.start(host.clone(), ExecutionContext::default()));
+    send_future(script.process(
+        "a".into(),
+        Value::Unit,
+        host.clone(),
+        ExecutionContext::default(),
+    ));
+    send_future(script.stop(host, ExecutionContext::default()));
+}
+
+#[tokio::test]
+async fn script_modules_have_independent_state_and_explicit_outputs() {
+    let ma = ModularAgent::new();
+    ma.register_interpreter("test", Arc::new(Commands));
+    let program = ma.compile_program(&config("count"), Script).unwrap();
+    let host = Arc::new(Outputs::default());
+    for port in ["left", "right"] {
+        let Execution::Script(mut script) = program.start().unwrap() else {
+            panic!("expected a script");
+        };
+        script
+            .start(host.clone(), ExecutionContext::default())
+            .await
+            .unwrap();
+        script
+            .process(
+                port.into(),
+                Value::Unit,
+                host.clone(),
+                ExecutionContext::default(),
+            )
+            .await
+            .unwrap();
+        script
+            .stop(host.clone(), ExecutionContext::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::mem::take(&mut *host.0.lock().unwrap()),
+            [
+                ("start".into(), Value::integer(0)),
+                (port.into(), Value::integer(1)),
+                ("stop".into(), Value::integer(1))
+            ]
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn concurrent_calls_isolate_inputs_permissions_state_and_cancellation() {
+async fn concurrent_control_calls_isolate_inputs_permissions_and_cancellation() {
     let ma = ModularAgent::new();
     ma.register_interpreter("test", Arc::new(Commands));
-    let program = ma.compile_program(&config("read"), Script).unwrap();
+    let program = ma.compile_program(&config("read"), Control).unwrap();
 
     let launch = |resource: &'static str| {
-        let Execution::Async(mut session) = program.start().unwrap() else {
-            panic!("expected a script");
+        let Execution::Control(session) = program.start().unwrap() else {
+            panic!("expected a control call");
         };
         let host = Arc::new(ReadHost::new(resource));
         let context = ExecutionContext::default();
@@ -280,7 +368,7 @@ async fn concurrent_calls_isolate_inputs_permissions_state_and_cancellation() {
         assert!(matches!(first.await.unwrap(), Err(Error::Cancelled)));
         assert!(!cancel_b.is_cancelled());
         b.resume.notify_one();
-        assert_eq!(second.await.unwrap().unwrap().to_json(), json!([1, "b"]));
+        assert_eq!(second.await.unwrap().unwrap(), Value::string("b"));
     })
     .await
     .expect("both calls must be able to make progress independently");
@@ -291,20 +379,21 @@ async fn host_permissions_and_deadlines_are_checked_for_each_call() {
     let ma = ModularAgent::new();
     ma.register_interpreter("test", Arc::new(Commands));
     let program = ma.compile_program(&config("read"), Control).unwrap();
-    let Execution::Async(mut session) = program.start().unwrap() else {
-        panic!("expected a control session");
+    let start = || match program.start().unwrap() {
+        Execution::Control(call) => call,
+        _ => panic!("expected a control call"),
     };
     let host = Arc::new(ReadHost::new("a"));
     host.resume.notify_one();
-    let result = session
+    let result = start()
         .run(Value::string("a"), host, ExecutionContext::default())
         .await
         .unwrap();
-    assert_eq!(result.to_json(), json!([1, "a"]));
+    assert_eq!(result, Value::string("a"));
 
     let restricted = Arc::new(ReadHost::new("b"));
     restricted.resume.notify_one();
-    let denied = session
+    let denied = start()
         .run(
             Value::string("a"),
             restricted.clone(),
@@ -316,6 +405,6 @@ async fn host_permissions_and_deadlines_are_checked_for_each_call() {
         deadline: Some(Instant::now()),
         ..Default::default()
     };
-    let timeout = session.run(Value::string("b"), restricted, expired).await;
+    let timeout = start().run(Value::string("b"), restricted, expired).await;
     assert!(matches!(timeout, Err(Error::Timeout(_))));
 }

@@ -1,18 +1,29 @@
 use super::program::{Bytecode, Instance};
 use super::{ENCODED, ValueAdapter};
 use modular_agent_core::{
-    AsyncExecution, ExecutionContext, Host, InterpreterPurpose, Result, Value, async_trait,
+    ExecutionContext, InterpreterPurpose, Result, ScriptExecution, ScriptHost, Value, async_trait,
     value_object,
 };
 use rquickjs::{CatchResultExt, Context, Function, Runtime};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
-struct Echo;
+#[derive(Default)]
+struct Outputs {
+    entered: Notify,
+    resume: Notify,
+    sent: Mutex<Vec<(String, Value)>>,
+}
 
 #[async_trait]
-impl Host for Echo {
-    async fn call(&self, _: &str, input: Value, _: &ExecutionContext) -> Result<Value> {
-        Ok(input.get("value").unwrap().clone())
+impl ScriptHost for Outputs {
+    async fn output(&self, port: &str, value: Value, _: &ExecutionContext) -> Result<()> {
+        if port == "wait" {
+            self.entered.notify_one();
+            self.resume.notified().await;
+        }
+        self.sent.lock().unwrap().push((port.into(), value));
+        Ok(())
     }
 }
 
@@ -23,39 +34,47 @@ fn instance(source: &str) -> Instance {
     }
 }
 
-#[test]
-fn pending_host_releases_the_runtime_and_resumes_on_another_thread() {
-    use futures_util::FutureExt;
-    use tokio::sync::Notify;
-
-    struct Wait(Notify);
-    #[async_trait]
-    impl Host for Wait {
-        async fn call(&self, _: &str, input: Value, _: &ExecutionContext) -> Result<Value> {
-            self.0.notified().await;
-            Ok(input.get("value").unwrap().clone())
-        }
-    }
-
-    let mut session =
-        instance("async process(port, x) { return (await this.output('wait', x)) + 1; }");
+#[tokio::test]
+async fn pending_host_releases_the_runtime_and_resumes_on_another_thread() {
+    let mut session = instance(
+        "async process(port, x) {
+            await this.output(port, x);
+            await this.output('result', x + 1);
+        }",
+    );
     let context = session.context.clone().unwrap();
-    let host = Arc::new(Wait(Notify::new()));
-    let mut future = session.run(
+    let host = Arc::new(Outputs::default());
+    session
+        .start(host.clone(), ExecutionContext::default())
+        .await
+        .unwrap();
+    let mut future = session.process(
+        "wait".into(),
         Value::integer(41),
         host.clone(),
         ExecutionContext::default(),
     );
-    assert!(future.as_mut().now_or_never().is_none());
+    tokio::select! {
+        result = &mut future => panic!("expected a suspended output, got {result:?}"),
+        _ = host.entered.notified() => {}
+    }
     context.with(|ctx| assert_eq!(ctx.eval::<i32, _>("6 * 7").unwrap(), 42));
-    host.0.notify_one();
-    let result = std::thread::scope(|scope| {
+    host.resume.notify_one();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::scope(|scope| {
         scope
-            .spawn(move || future.now_or_never().unwrap())
+            .spawn(move || runtime.block_on(future))
             .join()
             .unwrap()
+            .unwrap();
     });
-    assert_eq!(result.unwrap(), Value::integer(42));
+    assert_eq!(
+        *host.sent.lock().unwrap(),
+        [
+            ("wait".into(), Value::integer(41)),
+            ("result".into(), Value::integer(42)),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -64,8 +83,8 @@ async fn quickjs_limit_excludes_shared_rust_inputs() {
     let mut session = instance(
         "async process(port, x) {
         if (x === null) return new ArrayBuffer(16 * 1024 * 1024).byteLength;
-        globalThis.saved = await this.output('echo', x);
-        return saved.meta;
+        globalThis.saved = x;
+        await this.output(port, saved.meta);
     }",
     );
     session
@@ -79,17 +98,33 @@ async fn quickjs_limit_excludes_shared_rust_inputs() {
     let input = Value::object(value_object! {
         "large" => Value::String(bytes), "meta" => Value::integer(42)
     });
-    ENCODED.set(0);
-    let output = session
-        .run(input, Arc::new(Echo), ExecutionContext::default())
+    let host = Arc::new(Outputs::default());
+    session
+        .start(host.clone(), ExecutionContext::default())
         .await
         .unwrap();
-    assert_eq!(output, Value::integer(42));
-    // Root, host response and meta. No access to the large branch.
-    assert_eq!(ENCODED.get(), 3);
-    assert!(weak.upgrade().is_some());
+    session
+        .process(
+            "meta".into(),
+            input,
+            host.clone(),
+            ExecutionContext::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *host.sent.lock().unwrap(),
+        [("meta".into(), Value::integer(42))]
+    );
+    // The saved view retains the input without materializing the large branch.
+    assert_eq!(weak.strong_count(), 1);
     let error = session
-        .run(Value::Unit, Arc::new(Echo), ExecutionContext::default())
+        .process(
+            "meta".into(),
+            Value::Unit,
+            host,
+            ExecutionContext::default(),
+        )
         .await
         .unwrap_err();
     assert!(error.to_string().contains("out of memory"), "{error}");

@@ -83,9 +83,15 @@ async fn overlapping_streams_keep_their_program_and_private_state() {
     let mut b = p.open().await;
     out.expect(0, [Start, Item(Value::integer(1))]).await;
     out.expect(1, [Start]).await;
-    p.ma.update_module_spec(&map, &json!({"configs": {"expr": "x * 2"}}))
-        .await
-        .unwrap();
+    for expr in ["x +", "x * 2"] {
+        let configs = serde_json::from_value(json!({"expr":expr})).unwrap();
+        let result = p.ma.apply_module_configs(map.clone(), configs).await;
+        assert_eq!(result.is_err(), expr == "x +");
+        assert_eq!(
+            p.ma.get_module_config_errors(None).contains_key(&map),
+            result.is_err()
+        );
+    }
     p.single(Value::integer(5)).await;
     out.expect(2, framed(numbers(&[10]))).await;
     b.write(Value::integer(4)).await.unwrap();

@@ -26,7 +26,7 @@ pub enum InterpreterPurpose {
     Expression,
     /// Stateful asynchronous execution for the lifetime of a module.
     Script,
-    /// Asynchronous execution scoped to one control session.
+    /// Asynchronous execution scoped to a single control call.
     Control,
 }
 
@@ -50,8 +50,7 @@ pub trait Interpreter: Send + Sync + 'static {
 /// Runtime-specific functions stay inside the execution.
 pub trait Program: Send + Sync + 'static {
     /// Create fresh, independent state for one stream, module or session.
-    /// Return [`Execution::Expression`] for expressions and [`Execution::Async`]
-    /// for scripts and control sessions.
+    /// Return the variant matching the purpose used at compilation.
     fn start(&self) -> Result<Execution>;
 }
 
@@ -60,8 +59,10 @@ pub trait Program: Send + Sync + 'static {
 pub enum Execution {
     /// For [`InterpreterPurpose::Expression`] only.
     Expression(Box<dyn ExpressionExecution>),
-    /// For [`InterpreterPurpose::Script`] and [`InterpreterPurpose::Control`].
-    Async(Box<dyn AsyncExecution>),
+    /// For [`InterpreterPurpose::Script`] only.
+    Script(Box<dyn ScriptExecution>),
+    /// For [`InterpreterPurpose::Control`] only.
+    Control(Box<dyn ControlExecution>),
 }
 
 /// Call-specific limits. Adapters must observe them during evaluation and
@@ -91,32 +92,63 @@ pub trait ExpressionExecution: Send + 'static {
     fn evaluate(&mut self, input: Value, context: &ExecutionContext) -> Result<Value>;
 }
 
-/// The current configuration for a module. Streams own their execution
-/// and never consult this binding after opening.
-pub struct ExpressionBinding {
+/// Compilation snapshot shared by expression and script modules. Even a
+/// failed edit replaces the previous program. Executions already started
+/// own their state independently.
+pub struct ProgramBinding {
+    purpose: InterpreterPurpose,
     program: Result<Arc<dyn Program>>,
 }
 
-impl Default for ExpressionBinding {
-    fn default() -> Self {
+impl ProgramBinding {
+    pub fn new(purpose: InterpreterPurpose) -> Self {
         Self {
+            purpose,
             program: Err(Error::NoConfig),
         }
+    }
+
+    /// Retain preparation errors (e.g. invalid ports) just like compiler errors.
+    pub fn configure(
+        &mut self,
+        agent: &ModularAgent,
+        config: Result<&InterpreterConfig>,
+    ) -> Result<()> {
+        self.program = config.and_then(|config| agent.compile_program(config, self.purpose));
+        self.program().map(|_| ())
+    }
+
+    pub fn error(&self) -> Option<&Error> {
+        self.program.as_ref().err()
+    }
+
+    pub fn program(&self) -> Result<&dyn Program> {
+        self.program.as_deref().map_err(Clone::clone)
+    }
+}
+
+/// The current configuration for future expression streams.
+pub struct ExpressionBinding(ProgramBinding);
+
+impl Default for ExpressionBinding {
+    fn default() -> Self {
+        Self(ProgramBinding::new(InterpreterPurpose::Expression))
     }
 }
 
 impl ExpressionBinding {
-    /// Replace the snapshot for future streams, including on validation
-    /// failure. Existing streams keep their code and state.
     pub fn configure(&mut self, agent: &ModularAgent, config: &InterpreterConfig) -> Result<()> {
-        self.program = agent.compile_program(config, InterpreterPurpose::Expression);
-        self.program.as_ref().map(|_| ()).map_err(Clone::clone)
+        self.0.configure(agent, Ok(config))
+    }
+
+    pub fn error(&self) -> Option<&Error> {
+        self.0.error()
     }
 
     /// Start a fresh evaluator for each opening, including single sends.
     /// The flow supplies cancellation only, never shared VM state.
     pub fn start_stream(&self, flow: &ModuleContext) -> Result<StreamExpression> {
-        let program = self.program.as_ref().map_err(Clone::clone)?;
+        let program = self.0.program()?;
         let Execution::Expression(evaluator) = program.start()? else {
             return Err(Error::Other("Expected an expression execution".into()));
         };
@@ -144,43 +176,53 @@ impl StreamExpression {
     }
 }
 
-/// One call into a running Script module. The port belongs to the current
-/// input, while the execution and its state belong to the module.
-pub enum ScriptCall {
-    Start,
-    Process { port: String, value: Value },
-    Stop,
+/// State for one running module. Call start once, process inputs in order,
+/// then stop. Discard the execution on failure or cancellation. Each call
+/// receives its own host and limits, which must not be retained.
+#[async_trait]
+pub trait ScriptExecution: Send + 'static {
+    /// Initialize the module before its first input, even if no inputs arrive.
+    async fn start(&mut self, host: Arc<dyn ScriptHost>, context: ExecutionContext) -> Result<()>;
+
+    /// Handle one named input. Only [`ScriptHost::output`] produces output.
+    async fn process(
+        &mut self,
+        port: String,
+        value: Value,
+        host: Arc<dyn ScriptHost>,
+        context: ExecutionContext,
+    ) -> Result<()>;
+
+    /// Finish the module and release its state. A cancelled execution may
+    /// be dropped without this call.
+    async fn stop(
+        self: Box<Self>,
+        host: Arc<dyn ScriptHost>,
+        context: ExecutionContext,
+    ) -> Result<()>;
 }
 
-/// A script module or control session. The host grants only this call's
-/// capabilities. Do not retain the host or context after the call ends.
+/// The only way a script can emit a value. The module validates the output
+/// port and delivers the value in the current flow.
 #[async_trait]
-pub trait AsyncExecution: Send + 'static {
+pub trait ScriptHost: Send + Sync + 'static {
+    async fn output(&self, port: &str, value: Value, context: &ExecutionContext) -> Result<()>;
+}
+
+/// A single control invocation. The host grants operations only for this
+/// call. Release VM borrows and module locks before awaiting an operation.
+#[async_trait]
+pub trait ControlExecution: Send + 'static {
     async fn run(
-        &mut self,
+        self: Box<Self>,
         input: Value,
         host: Arc<dyn Host>,
         context: ExecutionContext,
     ) -> Result<Value>;
-
-    /// Run a module method. Only explicit host calls produce outputs.
-    /// Adapters should skip exporting the return value and leave the module
-    /// loop free to interrupt CPU-bound work by dropping this future.
-    async fn run_script(
-        &mut self,
-        call: ScriptCall,
-        host: Arc<dyn Host>,
-        context: ExecutionContext,
-    ) -> Result<()> {
-        match call {
-            ScriptCall::Process { value, .. } => self.run(value, host, context).await.map(drop),
-            ScriptCall::Start | ScriptCall::Stop => Ok(()),
-        }
-    }
 }
 
-/// The application authorizes each requested operation. Inputs and results
-/// use Core values. Release VM borrows and module locks before awaiting a call.
+/// The application authorizes each requested control operation. Inputs and
+/// results use Core values.
 #[async_trait]
 pub trait Host: Send + Sync + 'static {
     /// A submitted request was discarded before its call future was polled.

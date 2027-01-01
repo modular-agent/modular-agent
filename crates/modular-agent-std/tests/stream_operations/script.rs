@@ -32,6 +32,80 @@ async fn error(errors: &mut Log, index: usize) -> String {
 }
 
 #[tokio::test]
+async fn acknowledged_edit_restarts_script_before_next_input() {
+    let p = patch().await;
+    let id = add(
+        &p,
+        "start() { this.n = 0; } process() { return this.output('value', ++this.n); }",
+    )
+    .await;
+    let mut out = p.record(&id, "value").await;
+    p.start().await;
+    for i in 0..2 {
+        p.single(Value::integer(0)).await;
+        out.expect(i, framed([Value::integer(i as i64 + 1)])).await;
+    }
+    let edit = |source: &str| {
+        p.ma.apply_module_configs(
+            id.clone(),
+            serde_json::from_value(json!({"source": source})).unwrap(),
+        )
+    };
+    edit("process(").await.unwrap_err();
+    assert!(p.ma.get_module_config_errors(None).contains_key(&id));
+    edit("start() { this.n = 40; } process() { return this.output('value', ++this.n); }")
+        .await
+        .unwrap();
+    assert!(p.ma.get_module_config_errors(None).is_empty());
+    p.single(Value::integer(0)).await;
+    out.expect(2, framed([Value::integer(41)])).await;
+    p.stop().await;
+}
+
+#[tokio::test]
+async fn forwarding_preserves_the_number_variant() {
+    let p = patch().await;
+    let id = add(
+        &p,
+        r#"async process(port, x) { await this.output("sum", x); }"#,
+    )
+    .await;
+    p.ma.update_module_spec(&id, &json!({"configs": {"outputs": ["sum"]}}))
+        .await
+        .unwrap();
+    let mut out = p.record(&id, "sum").await;
+    let mut errors = p.record(&id, "err").await;
+    p.start().await;
+    for (i, n) in [1.0, 1.5, 1e20].into_iter().enumerate() {
+        p.single(Value::Number(n)).await;
+        out.expect(i, [Start]).await;
+        let (_, item) = out.next().await;
+        assert!(matches!(item, Item(Value::Number(v)) if v == n), "{item:?}");
+        out.expect(i, [End]).await;
+    }
+    p.stop().await;
+    errors.assert_empty();
+}
+
+#[tokio::test]
+async fn computed_unsafe_integer_is_rejected() {
+    let p = patch().await;
+    let id = add(
+        &p,
+        r#"async process(port, x) { await this.output("value", x * 1e20); }"#,
+    )
+    .await;
+    let mut out = p.record(&id, "value").await;
+    let mut errors = p.record(&id, "err").await;
+    p.start().await;
+    p.single(Value::Number(1.0)).await;
+    let message = error(&mut errors, 0).await;
+    assert!(message.contains("Unsafe integer Number"), "{message}");
+    p.stop().await;
+    out.assert_empty();
+}
+
+#[tokio::test]
 async fn default_forwards_shared_values() {
     let p = patch().await;
     let id = p.add(SCRIPT, None).await;
@@ -39,18 +113,22 @@ async fn default_forwards_shared_values() {
     let mut out = p.record(&id, "value").await;
     p.start().await;
     let text = Arc::new("shared".to_string());
-    p.single(Value::object(
-        value_object! { "payload" => Value::String(text.clone()) },
-    ))
-    .await;
+    p.single(Value::String(text.clone())).await;
     out.expect(0, [Start]).await;
-    let (_, Item(value)) = out.next().await else {
-        panic!()
-    };
-    let Some(Value::String(result)) = value.get_prop("payload") else {
-        panic!()
+    let (_, Item(Value::String(result))) = out.next().await else {
+        panic!("expected string")
     };
     assert!(Arc::ptr_eq(&text, &result));
+    out.expect(0, [End]).await;
+
+    let object = value_object! { "payload" => Value::String(text) };
+    p.single(Value::Object(object.clone())).await;
+    out.expect(1, [Start]).await;
+    let (_, Item(Value::Object(result))) = out.next().await else {
+        panic!("expected object")
+    };
+    assert!(object.ptr_eq(&result));
+    out.expect(1, [End]).await;
     p.stop().await;
 }
 
@@ -250,6 +328,7 @@ async fn rejected_settings_never_run_stale_code_and_can_be_fixed() {
                 .await
                 .unwrap_err();
         assert!(matches!(e, Error::InvalidConfig(_)), "{e}");
+        assert_eq!(p.ma.get_module_config_errors(None)[&id], e.to_string());
         if i == 0 {
             assert!(e.to_string().contains("script.js:2:"), "{e}");
         }

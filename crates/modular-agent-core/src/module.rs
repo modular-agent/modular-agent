@@ -4,6 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
+use tokio::sync::watch;
 
 use crate::config::ModuleConfigs;
 use crate::context::ModuleContext;
@@ -55,14 +56,39 @@ impl std::str::FromStr for ModuleLogLevel {
     }
 }
 
+/// A failed edit can still leave an editable change in the patch.
+#[derive(Debug, thiserror::Error)]
+pub enum ModuleEditError {
+    /// The edit was rejected before storage.
+    #[error(transparent)]
+    Rejected(#[from] Error),
+    /// Storage succeeded but application failed, even if the same values
+    /// were submitted again.
+    #[error(transparent)]
+    Changed(Error),
+}
+
+impl ModuleEditError {
+    pub fn into_error(self) -> Error {
+        match self {
+            Self::Rejected(error) | Self::Changed(error) => error,
+        }
+    }
+}
+
+pub type ModuleEditResult = Result<(), ModuleEditError>;
+
 /// Control messages sent to a running module's loop. Input values do not
 /// travel here: they are queued on the module's incoming connections.
 pub(crate) enum ModuleMessage {
     /// Configuration value update.
     Config { key: String, value: Value },
 
-    /// Full configuration update.
-    Configs { configs: ModuleConfigs },
+    /// Configuration patch with an optional application receipt.
+    Configs {
+        configs: ModuleConfigs,
+        reply: Option<tokio::sync::oneshot::Sender<ModuleEditResult>>,
+    },
 
     /// The modules started along with this one are all up.
     PatchStarted,
@@ -97,6 +123,17 @@ pub trait Module: Send + Sync + 'static {
     /// Updates the module specification.
     fn update_spec(&mut self, spec_update: &JsonValue) -> Result<()>;
 
+    /// Report whether a failed edit reached the stored spec. Implementations
+    /// which commit before validation must distinguish application failures.
+    fn edit_spec(&mut self, value: &JsonValue) -> ModuleEditResult {
+        self.update_spec(value).map_err(ModuleEditError::Rejected)
+    }
+
+    /// Like set_configs, with the storage outcome preserved.
+    fn edit_configs(&mut self, configs: ModuleConfigs) -> ModuleEditResult {
+        self.set_configs(configs).map_err(ModuleEditError::Rejected)
+    }
+
     /// Returns the module definition name.
     fn def_name(&self) -> &str;
 
@@ -107,10 +144,22 @@ pub trait Module: Send + Sync + 'static {
     /// Returns `NoConfig` if no configuration is available.
     fn configs(&self) -> Result<&ModuleConfigs>;
 
+    /// A retained configuration failure. The spec remains editable.
+    fn config_error(&self) -> Option<&Error> {
+        None
+    }
+
+    /// Observe diagnostics while process() holds the module lock. AsModule
+    /// supplies a live receiver. Direct implementations of Module with
+    /// changing diagnostics must override this initial snapshot.
+    fn subscribe_config_errors(&mut self) -> watch::Receiver<Option<String>> {
+        watch::channel(self.config_error().map(ToString::to_string)).1
+    }
+
     /// Sets a configuration value.
     fn set_config(&mut self, key: String, value: Value) -> Result<()>;
 
-    /// Sets the entire configuration.
+    /// Merges configuration values, preserving untouched keys.
     fn set_configs(&mut self, configs: ModuleConfigs) -> Result<()>;
 
     /// Gets global configuration for this module.
@@ -188,6 +237,9 @@ pub struct ModuleData {
 
     /// The current lifecycle status of the module.
     pub status: ModuleStatus,
+
+    // Created only for registered instances, never for temporary ma check builds.
+    config_errors: Option<watch::Sender<Option<String>>>,
 }
 
 impl ModuleData {
@@ -207,6 +259,7 @@ impl ModuleData {
             spec,
             patch_id: String::new(),
             status: ModuleStatus::Init,
+            config_errors: None,
         }
     }
 }
@@ -255,6 +308,11 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self>
     where
         Self: Sized;
+
+    /// A retained configuration failure. The spec remains editable.
+    fn config_error(&self) -> Option<&Error> {
+        None
+    }
 
     /// Called when configuration values change.
     ///
@@ -323,6 +381,22 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
     }
 }
 
+/// All config writes, including direct calls on a locked module, arrive here
+/// after storage. Publish the resulting diagnostic even on application failure.
+fn reconfigure<T: AsModule>(module: &mut T) -> ModuleEditResult {
+    let result = module.configs_changed();
+    if let Some(tx) = &module.data().config_errors {
+        let error = AsModule::config_error(module).map(ToString::to_string);
+        let changed = *tx.borrow() != error;
+        if changed && tx.send(error).is_ok() {
+            module
+                .ma()
+                .emit_module_config_errors_changed(module.patch_id().to_owned());
+        }
+    }
+    result.map_err(ModuleEditError::Changed)
+}
+
 /// Records a lifecycle transition and announces it, so hosts can mirror the
 /// status without locking the module.
 fn set_status<T: AsModule>(module: &mut T, status: ModuleStatus) {
@@ -353,15 +427,13 @@ impl<T: AsModule> Module for T {
     }
 
     fn update_spec(&mut self, value: &JsonValue) -> Result<()> {
+        self.edit_spec(value).map_err(ModuleEditError::into_error)
+    }
+
+    fn edit_spec(&mut self, value: &JsonValue) -> ModuleEditResult {
         self.mut_data().spec.update(value)?;
-        // A config patch must reach the module the same way `set_configs`
-        // delivers one: modules that derive ports or further configs from
-        // their config values only rebuild them in `configs_changed`.
-        if value
-            .as_object()
-            .is_some_and(|map| map.contains_key("configs"))
-        {
-            self.configs_changed()?;
+        if value.get("configs").is_some() {
+            reconfigure(self)?;
         }
         Ok(())
     }
@@ -378,29 +450,34 @@ impl<T: AsModule> Module for T {
         self.data().spec.configs.as_ref().ok_or(Error::NoConfig)
     }
 
+    fn config_error(&self) -> Option<&Error> {
+        AsModule::config_error(self)
+    }
+
+    fn subscribe_config_errors(&mut self) -> watch::Receiver<Option<String>> {
+        let initial = AsModule::config_error(self).map(ToString::to_string);
+        self.mut_data()
+            .config_errors
+            .get_or_insert_with(|| watch::Sender::new(initial))
+            .subscribe()
+    }
+
     fn set_config(&mut self, key: String, value: Value) -> Result<()> {
         if let Some(configs) = &mut self.mut_data().spec.configs {
             configs.set(key, value);
-            self.configs_changed()?;
+            reconfigure(self).map_err(ModuleEditError::into_error)?;
         }
         Ok(())
     }
 
     fn set_configs(&mut self, configs: ModuleConfigs) -> Result<()> {
-        // Merge instead of replacing, for the same reason `ModuleSpec::update`
-        // merges config patches: a partial update must not drop untouched
-        // keys, or values a module only emitted (never persisted) would be
-        // clobbered and dynamic configs rebuilt from defaults.
-        let data = self.mut_data();
-        match data.spec.configs.as_mut() {
-            Some(existing) => {
-                for (key, value) in configs {
-                    existing.set(key, value);
-                }
-            }
-            None => data.spec.configs = Some(configs),
-        }
-        self.configs_changed()
+        self.edit_configs(configs)
+            .map_err(ModuleEditError::into_error)
+    }
+
+    fn edit_configs(&mut self, configs: ModuleConfigs) -> ModuleEditResult {
+        self.mut_data().spec.merge_configs(configs);
+        reconfigure(self)
     }
 
     fn patch_id(&self) -> &str {

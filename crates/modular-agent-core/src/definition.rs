@@ -86,7 +86,7 @@ pub type ModuleGlobalConfigSpecs = FnvIndexMap<String, ModuleConfigSpec>;
 ///
 /// Defines the metadata for a configuration option, including its default value,
 /// type, display properties, and access control.
-#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 pub struct ModuleConfigSpec {
     /// Default value for this configuration.
     pub value: Value,
