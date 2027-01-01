@@ -2,9 +2,9 @@
 use std::collections::VecDeque;
 
 use modular_agent_core::{
-    AsModule, Error, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
-    Result, SequenceWriter, StreamReceiver, StreamStart, Value, ValueArray, async_trait,
-    modular_agent,
+    AsModule, Error, ExpressionBinding, InterpreterConfig, ModularAgent, Module, ModuleContext,
+    ModuleData, ModuleOutput, ModuleSpec, Result, SequenceWriter, StreamExpression, StreamReceiver,
+    StreamStart, Value, ValueArray, async_trait, modular_agent,
 };
 
 mod joins;
@@ -15,6 +15,8 @@ const CATEGORY: &str = "Std/Stream";
 const VALUE: &str = "value";
 const ARRAY: &str = "array";
 const N: &str = "n";
+const LANGUAGE: &str = "language";
+const EXPR: &str = "expr";
 
 /// Emit one stream per array, including an empty stream for an empty array.
 #[modular_agent(title = "FromArray", category = CATEGORY, inputs = [ARRAY], outputs = [VALUE])]
@@ -73,6 +75,85 @@ where
         self.output.finish().await
     }
 }
+
+fn map_value(expr: &mut StreamExpression, value: Value) -> Result<Option<Value>> {
+    expr.evaluate(value, None).map(Some)
+}
+
+fn filter_value(expr: &mut StreamExpression, value: Value) -> Result<Option<Value>> {
+    match expr.evaluate(value.clone(), None)? {
+        Value::Boolean(keep) => Ok(keep.then_some(value)),
+        _ => Err(Error::InvalidValue(
+            "Filter expression must return a boolean".into(),
+        )),
+    }
+}
+
+macro_rules! expression_module {
+    ($(#[$doc:meta])* $module:ident, $title:literal, $default_expr:literal, $transform:ident) => {
+        $(#[$doc])*
+        #[modular_agent(
+            title = $title,
+            category = CATEGORY,
+            inputs = [VALUE],
+            outputs = [VALUE],
+            string_config(name = LANGUAGE, default = "javascript", detail),
+            text_config(name = EXPR, default = $default_expr),
+        )]
+        struct $module {
+            data: ModuleData,
+            binding: ExpressionBinding,
+        }
+
+        #[async_trait]
+        impl AsModule for $module {
+            fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
+                let mut module = Self {
+                    data: ModuleData::new(ma, id, spec),
+                    binding: ExpressionBinding::default(),
+                };
+                // Keep a broken saved expression editable. The binding reports
+                // its error on every new stream until the config is fixed.
+                let _ = module.configs_changed();
+                Ok(module)
+            }
+
+            fn configs_changed(&mut self) -> Result<()> {
+                let configs = self.configs()?;
+                let config = InterpreterConfig {
+                    language: configs.get_string_or_default(LANGUAGE),
+                    source: configs.get_string_or_default(EXPR),
+                };
+                self.binding.configure(&self.data.ma, &config)
+            }
+
+            async fn open_stream(
+                &mut self,
+                start: StreamStart,
+            ) -> Result<Option<Box<dyn StreamReceiver>>> {
+                let mut expr = self.binding.start_stream(&start.ctx)?;
+                let output = self.open_sequence(start.ctx, VALUE).await?;
+                Ok(Some(filter_map(output, move |value| $transform(&mut expr, value))))
+            }
+        }
+    };
+}
+
+expression_module!(
+    /// Evaluate an expression for each input x and emit its result in order.
+    MapModule,
+    "Map",
+    "x",
+    map_value
+);
+expression_module!(
+    /// Keep the original input x only when the expression returns true.
+    /// A non-boolean result interrupts this stream and sends an error to err.
+    FilterModule,
+    "Filter",
+    "true",
+    filter_value
+);
 
 /// Emit the first n values of each stream. Close the output as soon as
 /// the limit is reached, even when the input stays open.

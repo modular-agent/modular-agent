@@ -36,6 +36,7 @@ tauri-plugin-log = "2"
 tauri-plugin-store = "2"
 tokio = { version = "1", features = ["full"] }
 modular-agent-core = { workspace = true, features = ["mcp-server", "workspace"] }
+modular-agent-javascript = { workspace = true }
 tauri-plugin-modular-agent = { workspace = true }
 modular-agent-llm = { workspace = true }
 modular-agent-std = { workspace = true }
@@ -48,3 +49,6 @@ tauri-plugin-window-state = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

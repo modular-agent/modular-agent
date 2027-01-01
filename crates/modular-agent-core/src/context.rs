@@ -97,6 +97,16 @@ impl ModuleContext {
         self.cancel.as_deref()
     }
 
+    /// Keep the registry's weak token alive while an evaluator is in flight.
+    /// Wind-down deliveries must still be processed after a flow abort.
+    pub(crate) fn execution_cancel(&self) -> Arc<CancellationToken> {
+        if self.wind_down {
+            Arc::default()
+        } else {
+            self.cancel.clone().unwrap_or_default()
+        }
+    }
+
     /// Returns a new context carrying the given cancellation token.
     pub fn with_cancel_token(&self, token: impl Into<Arc<CancellationToken>>) -> Self {
         Self {

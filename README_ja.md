@@ -41,6 +41,8 @@ Modular Agent は、シンセサイザーのモジュールを配線するよう
 
 実行中のパッチは、内蔵の [MCP サーバー](crates/modular-agent-core/README_ja.md#外部エージェントによる編集mcp-サーバー)を通じて、外部の AI エージェント（Claude Code など）からライブに参照・編集することもできます。
 
+CLI と Desktop には JavaScript が組み込まれています。[JavaScript の使い方（英語）](examples/javascript.md)では、ストリームの変換、Script での状態の保持、MCP からのパッチ操作を試せます。
+
 概念の詳細は [core README](crates/modular-agent-core/README_ja.md)、最初のパッチの作り方は[ドキュメントサイト](https://modular-agent.github.io/docs/ja/)を参照してください。
 
 ## クイックインストール

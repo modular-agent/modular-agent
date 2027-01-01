@@ -1,0 +1,115 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**10 Keep a running total**\n\nThe top button adds 1. The bottom button resets the total to 0. The displays on the right show the total above the last amount added."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 940,
+      "height": 130
+    },
+    {
+      "id": "run-sample",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 0,
+      "y": 174
+    },
+    {
+      "id": "reset",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 354
+    },
+    {
+      "id": "counter",
+      "def_name": "modular_agent_std::script::ScriptModule",
+      "configs": {
+        "language": "javascript",
+        "source": "start() {\n    this.total = 0;\n}\n\nasync process(port, value) {\n    if (port === \"reset\") {\n        this.total = 0;\n    } else {\n        const amount = value ?? 1;\n        this.total += amount;\n        await this.output(\"last\", amount);\n    }\n    await this.output(\"sum\", this.total);\n}",
+        "inputs": [
+          "add",
+          "reset"
+        ],
+        "outputs": [
+          "sum",
+          "last"
+        ]
+      },
+      "x": 300,
+      "y": 0,
+      "width": 480,
+      "height": 420
+    },
+    {
+      "id": "sum",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "x": 850,
+      "y": 0
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 850,
+      "y": 180
+    },
+    {
+      "id": "last",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "x": 850,
+      "y": 360
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-sample",
+      "source_handle": "unit",
+      "target": "counter",
+      "target_handle": "add"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "counter",
+      "target_handle": "add"
+    },
+    {
+      "source": "reset",
+      "source_handle": "unit",
+      "target": "counter",
+      "target_handle": "reset"
+    },
+    {
+      "source": "counter",
+      "source_handle": "sum",
+      "target": "sum",
+      "target_handle": "value"
+    },
+    {
+      "source": "counter",
+      "source_handle": "sum",
+      "target": "out-output",
+      "target_handle": "value"
+    },
+    {
+      "source": "counter",
+      "source_handle": "last",
+      "target": "last",
+      "target_handle": "value"
+    }
+  ]
+}

@@ -77,15 +77,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
-use crate::channel::{ChannelKey, ChannelScope};
-use crate::config::ModuleConfigs;
-use crate::context::ModuleContext;
-use crate::definition::ModuleDefinition;
-use crate::error::{Error, Result};
+use crate::channel::ChannelScope;
+use crate::error::Result;
 use crate::modular_agent::{ModularAgent, ModularAgentEvent};
-use crate::patch::validate_patch_name;
-use crate::spec::{ConnectionSpec, ModuleSpec, PatchSpec};
 use crate::value::Value;
 
 const SERVER_INSTRUCTIONS: &str = r#"Modular Agent flow editor.
@@ -146,7 +142,32 @@ WORKED EXAMPLE - echo an input:
   B: modular_agent_core::channel_module::ExternalChannelOutModule at x=240, y=0
      configs: {"name": "out"}
 Connect A.value -> B.value. Start the patch and write to "in".
-Read "out" with get_external_outputs."#;
+Read "out" with get_external_outputs.
+
+JAVASCRIPT
+Use run_script with the built-in ma object. Example source with input {"name":"Demo"}:
+{ const p = await ma.create_patch(x.name);
+  const prefix = "modular_agent_core::channel_module::";
+  const a = await p.add_module(prefix+"ExternalChannelInModule", {name: p.id+"-in"});
+  const b = await p.add_module(prefix+"ExternalChannelOutModule", {name: p.id+"-out"}, {x: 240});
+  await p.connect(a, "value", b, "value");
+  await p.start();
+  try {
+    await ma.write_channel(p.id+"-in", "hello");
+    return (await ma.wait_external_output(p.id+"-out")).value;
+  } finally { await p.stop(); } }
+Use ma.list_patches() or ma.get_patch(id) for existing patches. Await all operations.
+Patch methods: get_spec(), get_modules(), add_module(def_name, configs?, layout?),
+connect(source, output, target, input), disconnect(same arguments), start(), stop(),
+save(name?), get_errors(options?). Module handles have id, spec, update(patch),
+set_configs(configs), remove(). Use the exact def_name from ma.list_module_definitions().
+ma.wait_external_output(channel, {timeout_ms, since_seq}?) returns the next record
+on that channel in this invocation (default wait 3000 ms). Use unique channels.
+Calls reject on error. Completed changes remain. Check operations in the report.
+
+Inside a patch, the Script module takes JavaScript instance methods as its source:
+async process(port, value) { await this.output("value", value); }
+Optional start() and stop() share this with process(). Only run_script provides ma."#;
 
 /// Configuration for [`mcp_router`].
 #[derive(Clone, Default)]
@@ -169,14 +190,17 @@ pub struct McpServerConfig {
 pub struct McpServerHandle {
     cancel: CancellationToken,
     collector: tokio::task::JoinHandle<()>,
+    controls: TaskTracker,
 }
 
 impl McpServerHandle {
-    /// Terminates active MCP sessions and waits for the event collector to
+    /// Cancels active MCP sessions and waits for Control and the collector to
     /// finish. Call this before shutting down the HTTP server: an open
     /// session's SSE stream otherwise keeps a graceful shutdown waiting.
     pub async fn stop(self) {
         self.cancel.cancel();
+        self.controls.close();
+        self.controls.wait().await;
         if let Err(e) = self.collector.await {
             log::warn!("MCP event collector join error: {}", e);
         }
@@ -199,7 +223,9 @@ pub fn mcp_router(ma: ModularAgent, config: McpServerConfig) -> (axum::Router, M
     // while no session is polling, so a session connecting later still sees
     // recent errors/outputs.
     let ring = Arc::new(EventRing::new());
+    // Subscribe before spawning so an immediate write is captured.
     let collector = tokio::spawn(run_event_collector(
+        ma.subscribe(),
         ma.clone(),
         ring.clone(),
         cancel.child_token(),
@@ -215,19 +241,10 @@ pub fn mcp_router(ma: ModularAgent, config: McpServerConfig) -> (axum::Router, M
         .collect::<Vec<_>>();
     let http_config = http_config.with_allowed_hosts(allowed_hosts);
 
-    let patches_dir = config.patches_dir;
+    let server = McpServer::new(ma, config.patches_dir, ring, cancel.clone());
+    let controls = server.controls.clone();
     let service = StreamableHttpService::new(
-        {
-            let ma = ma.clone();
-            let ring = ring.clone();
-            move || {
-                Ok(McpServer::new(
-                    ma.clone(),
-                    patches_dir.clone(),
-                    ring.clone(),
-                ))
-            }
-        },
+        move || Ok(server.clone()),
         LocalSessionManager::default().into(),
         http_config,
     );
@@ -240,7 +257,14 @@ pub fn mcp_router(ma: ModularAgent, config: McpServerConfig) -> (axum::Router, M
         }));
     }
 
-    (router, McpServerHandle { cancel, collector })
+    (
+        router,
+        McpServerHandle {
+            cancel,
+            collector,
+            controls,
+        },
+    )
 }
 
 // --- Bearer authentication ---
@@ -309,6 +333,7 @@ struct EventRing {
     dropped: AtomicU64,
     errors: Mutex<VecDeque<ErrorRecord>>,
     outputs: Mutex<VecDeque<OutputRecord>>,
+    output_ready: tokio::sync::Notify,
 }
 
 impl EventRing {
@@ -318,6 +343,7 @@ impl EventRing {
             dropped: AtomicU64::new(0),
             errors: Mutex::new(VecDeque::new()),
             outputs: Mutex::new(VecDeque::new()),
+            output_ready: tokio::sync::Notify::new(),
         }
     }
 
@@ -364,6 +390,8 @@ impl EventRing {
             channel,
             value,
         });
+        drop(outputs);
+        self.output_ready.notify_waiters();
     }
 
     /// Oldest-first page of errors after `since_seq`; truncated to `limit`
@@ -411,8 +439,12 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-async fn run_event_collector(ma: ModularAgent, ring: Arc<EventRing>, cancel: CancellationToken) {
-    let mut rx = ma.subscribe();
+async fn run_event_collector(
+    mut rx: broadcast::Receiver<crate::EventEnvelope>,
+    ma: ModularAgent,
+    ring: Arc<EventRing>,
+    cancel: CancellationToken,
+) {
     loop {
         let envelope = tokio::select! {
             _ = cancel.cancelled() => break,
@@ -459,245 +491,57 @@ async fn run_event_collector(ma: ModularAgent, ring: Arc<EventRing>, cancel: Can
     }
 }
 
+mod control;
+mod operations;
+use control::{ControlParams, ControlReport};
+use operations::Operations;
+
+#[derive(Clone)]
 struct McpServer {
-    ma: ModularAgent,
-    patches_dir: Option<PathBuf>,
-    ring: Arc<EventRing>,
+    ops: Arc<Operations>,
+    controls: TaskTracker,
+    shutdown: CancellationToken,
 }
 
 impl McpServer {
-    fn new(ma: ModularAgent, patches_dir: Option<PathBuf>, ring: Arc<EventRing>) -> Self {
+    fn new(
+        ma: ModularAgent,
+        patches_dir: Option<PathBuf>,
+        ring: Arc<EventRing>,
+        shutdown: CancellationToken,
+    ) -> Self {
         Self {
-            ma,
-            patches_dir,
-            ring,
+            ops: Arc::new(Operations {
+                ma,
+                patches_dir,
+                ring,
+            }),
+            shutdown,
+            controls: TaskTracker::new(),
         }
     }
 }
 
-// Text-ack tools return Result<CallToolResult, McpError>; JSON-returning
-// tools return Result<Json<T>, CallToolResult> so the #[tool] macro derives
-// an output_schema from T and Json<T> produces structured_content (plus a
-// JSON-string text fallback for older clients). In both shapes, failures an
-// external agent can fix by itself (wrong names, invalid values) are
-// reported as is_error results (err_text / err), not protocol errors.
-fn ok_text(text: impl Into<String>) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
-}
-
-fn err_text(text: impl Into<String>) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
-}
-
-/// is_error result for the Err arm of structured-output tools.
+// Keep the individual tools' original wire shapes. Json<T> lets rmcp
+// derive an output schema and supply a text fallback for older clients.
+// Validation failures are tool errors that the agent can correct.
 fn err(text: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(text)])
 }
 
-fn ok_json(value: &impl serde::Serialize) -> Result<Json<JsonObject>, CallToolResult> {
-    match serde_json::to_value(value) {
-        Ok(JsonValue::Object(map)) => Ok(Json(map)),
-        Ok(other) => Err(err(format!("Result is not a JSON object: {other}"))),
-        Err(e) => Err(err(format!("Failed to serialize result: {e}"))),
-    }
+fn text_result(
+    result: Result<String, operations::OperationError>,
+) -> Result<CallToolResult, McpError> {
+    Ok(match result {
+        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Err(e) => err(e.message),
+    })
 }
 
-/// Error text for a module id that has no live instance.
-///
-/// A spec-only module (its definition is not registered in this build) is
-/// still listed by get_patch_spec, so pointing the caller there would send
-/// it in circles; name the unregistered definition instead. Only a truly
-/// absent id gets the get_patch_spec hint. `role` is the label used for the
-/// module in the message ("Module", "Source module", ...).
-async fn missing_module_text(ma: &ModularAgent, role: &str, module_id: &str) -> String {
-    match ma.find_stored_module_spec(module_id).await {
-        Some(spec) => format!(
-            "{role} \"{module_id}\" exists in the patch, but its definition \"{}\" is not \
-             registered in this build, so this tool cannot operate on it.",
-            spec.def_name
-        ),
-        None => format!("{role} \"{module_id}\" not found. Use get_patch_spec to list module ids."),
-    }
-}
-
-/// Maps a patch-name error to guidance the calling module can act on.
-fn patch_error_text(e: Error) -> String {
-    match e {
-        Error::PatchNameExists(name) => format!(
-            "Patch name \"{name}\" already exists. Use list_patches to see open patches \
-             (and their ids), then pick a different name or work with the existing patch."
-        ),
-        e => e.to_string(),
-    }
-}
-
-/// Strips `config_specs` (per-config UI metadata) from serialized module
-/// specs: it is bulky and irrelevant for external editing modules.
-fn strip_config_specs(value: &mut JsonValue) {
-    if let Some(obj) = value.as_object_mut() {
-        obj.remove("config_specs");
-    }
-}
-
-fn patch_spec_result(spec: &PatchSpec) -> Result<Json<JsonObject>, CallToolResult> {
-    let Json(mut map) = ok_json(spec)?;
-    if let Some(modules) = map.get_mut("modules").and_then(|a| a.as_array_mut()) {
-        for module in modules {
-            strip_config_specs(module);
-        }
-    }
-    Ok(Json(map))
-}
-
-/// Truncates long default values so the definition listing stays compact.
-fn compact_default(value: &Value) -> String {
-    let mut s = serde_json::to_string(value).unwrap_or_else(|_| "?".into());
-    if s.chars().count() > 40 {
-        s = format!("{}\u{2026}", s.chars().take(40).collect::<String>());
-    }
-    s
-}
-
-fn definition_line(def: &ModuleDefinition) -> String {
-    let title = def.title.as_deref().unwrap_or("-");
-    let category = def.category.as_deref().unwrap_or("-");
-    let description = def
-        .description
-        .as_deref()
-        .and_then(|d| d.lines().next())
-        .unwrap_or("")
-        .trim();
-    let inputs = def
-        .inputs
-        .as_deref()
-        .map(|p| p.join(","))
-        .unwrap_or_default();
-    let outputs = def
-        .outputs
-        .as_deref()
-        .map(|p| p.join(","))
-        .unwrap_or_default();
-    let configs = def
-        .configs
-        .iter()
-        .flatten()
-        .filter(|(_, spec)| !spec.hidden && !spec.readonly)
-        .map(|(key, spec)| {
-            format!(
-                "{key}:{}={}",
-                spec.type_.as_deref().unwrap_or("any"),
-                compact_default(&spec.value)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "{} | {title} ({category}) | {description} | in: {inputs} | out: {outputs} | configs: {configs}",
-        def.name
-    )
-}
-
-/// Rejects global config keys: secrets live in the application settings and
-/// must never be written onto a module instance. Global configs belong to the
-/// definition, so this check never needs a live spec.
-fn reject_global_config_keys<'a>(
-    def: &ModuleDefinition,
-    keys: impl Iterator<Item = &'a String>,
-) -> Result<(), String> {
-    for key in keys {
-        if def
-            .global_configs
-            .as_ref()
-            .is_some_and(|g| g.contains_key(key))
-        {
-            return Err(format!(
-                "\"{key}\" is a GLOBAL configuration of {}. Global configs (API keys, tokens, secrets) \
-                 are set by the user in the application settings and must never be set on a module instance.",
-                def.name
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Checks candidate config keys against a module definition and, when the
-/// instance already exists, against its live spec.
-///
-/// Modules may generate `c0`..`c(n-1)` from their `n` config in
-/// `new()` / `configs_changed()`, so the definition alone does not know which
-/// keys an instance accepts; `live` is the authority whenever it is
-/// available. Keys starting with `_` are the stale keys parked by
-/// [`ModuleDefinition::reconcile_spec`] and are never settable.
-fn validate_config_keys<'a>(
-    def: &ModuleDefinition,
-    live: Option<&ModuleSpec>,
-    keys: impl Iterator<Item = &'a String>,
-) -> Result<(), String> {
-    let keys: Vec<&String> = keys.collect();
-    reject_global_config_keys(def, keys.iter().copied())?;
-
-    let live_keys: Option<Vec<&str>> = live.and_then(|spec| {
-        let config_specs = spec.config_specs.as_ref();
-        let configs = spec.configs.as_ref();
-        if config_specs.is_none() && configs.is_none() {
-            return None;
-        }
-        let mut merged: Vec<&str> = Vec::new();
-        for key in config_specs
-            .into_iter()
-            .flat_map(|cs| cs.keys())
-            .chain(configs.into_iter().flat_map(|c| c.keys()))
-        {
-            if !merged.contains(&key.as_str()) {
-                merged.push(key);
-            }
-        }
-        Some(merged)
-    });
-
-    let valid_list = || {
-        let valid: Vec<&str> = match &live_keys {
-            Some(live_keys) => live_keys.clone(),
-            None => def
-                .configs
-                .iter()
-                .flatten()
-                .map(|(k, _)| k.as_str())
-                .collect(),
-        };
-        valid
-            .into_iter()
-            .filter(|k| !k.starts_with('_'))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    for key in keys {
-        if key.starts_with('_') {
-            return Err(format!(
-                "Config \"{key}\" of {} is reserved: keys starting with \"_\" hold values parked by a \
-                 definition change and cannot be set. Valid configs: [{}]",
-                def.name,
-                valid_list()
-            ));
-        }
-        let known = match &live_keys {
-            Some(live_keys) => live_keys.contains(&key.as_str()),
-            None => def.configs.as_ref().is_some_and(|c| c.contains_key(key)),
-        };
-        if !known {
-            return Err(format!(
-                "Unknown config \"{key}\" for {}. Valid configs: [{}]",
-                def.name,
-                valid_list()
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn json_to_value(key: &str, value: JsonValue) -> Result<Value, String> {
-    serde_json::from_value(value).map_err(|e| format!("Invalid value for config \"{key}\": {e}"))
+fn json_result<T>(
+    result: Result<T, operations::OperationError>,
+) -> Result<Json<T>, CallToolResult> {
+    result.map(Json).map_err(|e| err(e.message))
 }
 
 // --- Tool parameter types ---
@@ -881,17 +725,31 @@ struct GetExternalOutputsResponse {
 
 #[tool_router]
 impl McpServer {
+    /// Run JavaScript to inspect, edit and test patches in one request.
+    /// Use x for input and the built-in ma object, e.g. await ma.create_patch("Demo").
+    /// Has the same access as the individual patch tools. Return a JSON value.
+    /// Changes survive errors. Await every operation, including patch.stop().
+    #[tool]
+    async fn run_script(
+        &self,
+        Parameters(p): Parameters<ControlParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<Json<ControlReport>, CallToolResult> {
+        let _session = self.controls.token();
+        let report = control::run(self.ops.clone(), p, context.ct, &self.shutdown).await;
+        if report.error.is_some() {
+            return Err(CallToolResult::structured_error(
+                serde_json::to_value(report).map_err(|e| err(e.to_string()))?,
+            ));
+        }
+        Ok(Json(report))
+    }
+
     /// List all available module definitions in a compact one-line-per-module
     /// format. Hidden/readonly configs and global configs are omitted.
     #[tool]
     async fn list_module_definitions(&self) -> Result<CallToolResult, McpError> {
-        let defs = self.ma.get_module_definitions();
-        let mut lines = vec![
-            "Format: def_name | Title (Category) | description | in: input_ports | out: output_ports | configs: key:type=default, ...".to_string(),
-            String::new(),
-        ];
-        lines.extend(defs.values().map(definition_line));
-        ok_text(lines.join("\n"))
+        text_result(self.ops.list_module_definitions().await)
     }
 
     /// Get the full JSON definition of a single module (ports, configs with
@@ -901,27 +759,13 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<GetModuleDefinitionParams>,
     ) -> Result<Json<JsonObject>, CallToolResult> {
-        match self.ma.get_module_definition(&p.def_name) {
-            Some(def) => ok_json(&def),
-            None => Err(err(format!(
-                "Unknown module definition \"{}\". Use list_module_definitions to see available definitions.",
-                p.def_name
-            ))),
-        }
+        json_result(self.ops.get_module_definition(p).await)
     }
 
     /// List all currently open patches (id, name, running state).
     #[tool]
     async fn list_patches(&self) -> Result<Json<ListPatchesResponse>, CallToolResult> {
-        let patches = self
-            .ma
-            .get_patch_infos()
-            .await
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<_, _>>()
-            .map_err(|e| err(format!("Failed to serialize result: {e}")))?;
-        Ok(Json(ListPatchesResponse { patches }))
+        json_result(self.ops.list_patches().await)
     }
 
     /// Create a new empty patch with the given name. Returns the patch id
@@ -931,13 +775,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<CreatePatchParams>,
     ) -> Result<Json<CreatePatchResponse>, CallToolResult> {
-        if let Err(e) = validate_patch_name(&p.name) {
-            return Err(err(e.to_string()));
-        }
-        match self.ma.new_patch_with_name(p.name) {
-            Ok(id) => Ok(Json(CreatePatchResponse { patch_id: id })),
-            Err(e) => Err(err(patch_error_text(e))),
-        }
+        json_result(self.ops.create_patch(p).await)
     }
 
     /// Get the live spec of a patch: all modules (with ids, configs, layout)
@@ -947,13 +785,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<PatchIdParams>,
     ) -> Result<Json<JsonObject>, CallToolResult> {
-        match self.ma.get_patch_spec(&p.patch_id).await {
-            Some(spec) => patch_spec_result(&spec),
-            None => Err(err(format!(
-                "Patch \"{}\" not found. Use list_patches to see open patches.",
-                p.patch_id
-            ))),
-        }
+        json_result(self.ops.get_patch_spec(p).await)
     }
 
     /// Add a module to a patch. Returns the created module spec including
@@ -963,116 +795,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<AddModuleParams>,
     ) -> Result<Json<JsonObject>, CallToolResult> {
-        let Some(def) = self.ma.get_module_definition(&p.def_name) else {
-            return Err(err(format!(
-                "Unknown module definition \"{}\". Use list_module_definitions to see available definitions.",
-                p.def_name
-            )));
-        };
-        if let Some(configs) = &p.configs
-            && let Err(e) = reject_global_config_keys(&def, configs.keys())
-        {
-            return Err(err(e));
-        }
-
-        // Configs the definition declares go into the spec the module is built
-        // from. The rest may still be valid - a module can generate
-        // configs from `n` in new() - so they are applied and validated once
-        // the instance exists. Values are converted up front either way, so a
-        // type error fails before anything is created.
-        let mut spec = def.to_spec();
-        let mut deferred: Vec<(String, Value)> = Vec::new();
-        if let Some(configs) = p.configs {
-            for (key, value) in configs {
-                let value = match json_to_value(&key, value) {
-                    Ok(v) => v,
-                    Err(e) => return Err(err(e)),
-                };
-                match spec.configs.as_mut() {
-                    Some(spec_configs) if spec_configs.contains_key(&key) => {
-                        spec_configs.set(key, value);
-                    }
-                    _ => deferred.push((key, value)),
-                }
-            }
-        }
-        for (key, value) in [
-            ("x", p.x),
-            ("y", p.y),
-            ("width", p.width),
-            ("height", p.height),
-        ] {
-            if let Some(value) = value {
-                spec.extensions.insert(key.into(), serde_json::json!(value));
-            }
-        }
-
-        let patch_id = p.patch_id.clone();
-        let module_id = match self.ma.add_module(p.patch_id, spec).await {
-            Ok(id) => id,
-            Err(e) => return Err(err(e.to_string())),
-        };
-
-        let mut warning = None;
-        if !deferred.is_empty() {
-            let constructed = self.ma.get_module_spec(&module_id).await;
-            let validated = match &constructed {
-                Some(constructed) => validate_config_keys(
-                    &def,
-                    Some(constructed),
-                    deferred.iter().map(|(key, _)| key),
-                ),
-                None => Err(format!(
-                    "Module \"{module_id}\" vanished right after it was added"
-                )),
-            };
-            if let Err(e) = validated {
-                let mut message = format!(
-                    "{e}\nSome modules derive extra configs and ports from another config (e.g. \"n\"). \
-                     Set that config when adding the module, then read the returned spec for the keys \
-                     it generated."
-                );
-                if let Err(rollback) = self.ma.remove_module(&patch_id, &module_id).await {
-                    log::warn!("Failed to roll back module {module_id}: {rollback}");
-                    message.push_str(&format!(
-                        "\nRolling the module back failed, so it remains in the patch as \"{module_id}\": {rollback}"
-                    ));
-                }
-                return Err(err(message));
-            }
-
-            let mut merged: ModuleConfigs = constructed
-                .and_then(|spec| spec.configs)
-                .unwrap_or_default();
-            for (key, value) in deferred {
-                merged.set(key, value);
-            }
-            // A config error here is reported by a module that has already
-            // committed the new values, so the module stays and the error is a
-            // warning on the created spec.
-            if let Err(e) = self.ma.set_module_configs(module_id.clone(), merged).await {
-                warning = Some(format!(
-                    "Module created, but applying configs reported: {e}"
-                ));
-            }
-        }
-
-        match self.ma.get_module_spec(&module_id).await {
-            Some(created) => {
-                let mut value = match serde_json::to_value(&created) {
-                    Ok(v) => v,
-                    Err(e) => return Err(err(format!("Failed to serialize module spec: {e}"))),
-                };
-                strip_config_specs(&mut value);
-                if let Some(warning) = warning
-                    && let Some(object) = value.as_object_mut()
-                {
-                    object.insert("warning".into(), JsonValue::String(warning));
-                }
-                ok_json(&value)
-            }
-            None => ok_json(&serde_json::json!({ "module_id": module_id })),
-        }
+        json_result(self.ops.add_module(p).await)
     }
 
     /// Update a module's spec: configs (merged), disabled flag,
@@ -1082,33 +805,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<UpdateModuleSpecParams>,
     ) -> Result<CallToolResult, McpError> {
-        let patch = p.patch;
-        if patch.contains_key("id") || patch.contains_key("def_name") {
-            return err_text("\"id\" and \"def_name\" cannot be changed");
-        }
-
-        let Some(current) = self.ma.get_module_spec(&p.module_id).await else {
-            return err_text(missing_module_text(&self.ma, "Module", &p.module_id).await);
-        };
-        if let Some(configs_patch) = patch.get("configs") {
-            let JsonValue::Object(configs_patch) = configs_patch else {
-                return err_text("\"configs\" must be a JSON object");
-            };
-            if let Some(def) = self.ma.get_module_definition(&current.def_name)
-                && let Err(e) = validate_config_keys(&def, Some(&current), configs_patch.keys())
-            {
-                return err_text(e);
-            }
-        }
-
-        match self
-            .ma
-            .update_module_spec(&p.module_id, &JsonValue::Object(patch))
-            .await
-        {
-            Ok(()) => ok_text("Module spec updated"),
-            Err(e) => err_text(e.to_string()),
-        }
+        text_result(self.ops.update_module_spec(p).await)
     }
 
     /// Set config values on a module (merged into its current configs).
@@ -1117,28 +814,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<SetModuleConfigsParams>,
     ) -> Result<CallToolResult, McpError> {
-        let Some(current) = self.ma.get_module_spec(&p.module_id).await else {
-            return err_text(missing_module_text(&self.ma, "Module", &p.module_id).await);
-        };
-        if let Some(def) = self.ma.get_module_definition(&current.def_name)
-            && let Err(e) = validate_config_keys(&def, Some(&current), p.configs.keys())
-        {
-            return err_text(e);
-        }
-
-        let mut merged: ModuleConfigs = current.configs.unwrap_or_default();
-        for (key, value) in p.configs {
-            let value = match json_to_value(&key, value) {
-                Ok(v) => v,
-                Err(e) => return err_text(e),
-            };
-            merged.set(key, value);
-        }
-
-        match self.ma.set_module_configs(p.module_id, merged).await {
-            Ok(()) => ok_text("Module configs updated"),
-            Err(e) => err_text(e.to_string()),
-        }
+        text_result(self.ops.set_module_configs(p).await)
     }
 
     /// Remove a module (and all its connections) from a patch.
@@ -1147,10 +823,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<RemoveModuleParams>,
     ) -> Result<CallToolResult, McpError> {
-        match self.ma.remove_module(&p.patch_id, &p.module_id).await {
-            Ok(()) => ok_text("Module removed"),
-            Err(e) => err_text(e.to_string()),
-        }
+        text_result(self.ops.remove_module(p).await)
     }
 
     /// Connect a source module's output port to a target module's input port
@@ -1160,61 +833,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<ConnectionParams>,
     ) -> Result<CallToolResult, McpError> {
-        let Some(source_spec) = self.ma.get_module_spec(&p.source).await else {
-            return err_text(missing_module_text(&self.ma, "Source module", &p.source).await);
-        };
-        let Some(target_spec) = self.ma.get_module_spec(&p.target).await else {
-            return err_text(missing_module_text(&self.ma, "Target module", &p.target).await);
-        };
-
-        let outputs = source_spec.outputs.unwrap_or_default();
-        if p.source_handle != "err" && !outputs.contains(&p.source_handle) {
-            return err_text(format!(
-                "Invalid source_handle \"{}\" for module {} ({}). Valid source handles: [{}] or \"err\".",
-                p.source_handle,
-                p.source,
-                source_spec.def_name,
-                outputs.join(", ")
-            ));
-        }
-
-        let inputs = target_spec.inputs.unwrap_or_default();
-        let config_keys: Vec<String> = target_spec
-            .configs
-            .as_ref()
-            .map(|c| c.keys().cloned().collect())
-            .unwrap_or_default();
-        let target_valid = match p.target_handle.strip_prefix("config:") {
-            Some(key) => config_keys.iter().any(|k| k == key),
-            None => inputs.contains(&p.target_handle),
-        };
-        if !target_valid {
-            let config_handles = config_keys
-                .iter()
-                .map(|k| format!("config:{k}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return err_text(format!(
-                "Invalid target_handle \"{}\" for module {} ({}). Valid target handles: [{}] or [{}].",
-                p.target_handle,
-                p.target,
-                target_spec.def_name,
-                inputs.join(", "),
-                config_handles
-            ));
-        }
-
-        let connection = ConnectionSpec {
-            source: p.source,
-            source_handle: p.source_handle,
-            target: p.target,
-            target_handle: p.target_handle,
-            ..Default::default()
-        };
-        match self.ma.add_connection(&p.patch_id, connection).await {
-            Ok(()) => ok_text("Connection added"),
-            Err(e) => err_text(e.to_string()),
-        }
+        text_result(self.ops.add_connection(p).await)
     }
 
     /// Remove a connection from a patch. All four fields must match an
@@ -1224,17 +843,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<ConnectionParams>,
     ) -> Result<CallToolResult, McpError> {
-        let connection = ConnectionSpec {
-            source: p.source,
-            source_handle: p.source_handle,
-            target: p.target,
-            target_handle: p.target_handle,
-            ..Default::default()
-        };
-        match self.ma.remove_connection(&p.patch_id, &connection).await {
-            Ok(()) => ok_text("Connection removed"),
-            Err(e) => err_text(e.to_string()),
-        }
+        text_result(self.ops.remove_connection(p).await)
     }
 
     /// Save a patch to disk as <patches_dir>/<name>.json.
@@ -1243,59 +852,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<SavePatchParams>,
     ) -> Result<CallToolResult, McpError> {
-        let Some(patches_dir) = &self.patches_dir else {
-            return err_text(
-                "Saving is unavailable: this MCP server was started without a patches directory.",
-            );
-        };
-
-        let current_name = self
-            .ma
-            .get_patch_info(&p.patch_id)
-            .await
-            .and_then(|info| info.name);
-        let Some(name) = p.name.or(current_name.clone()) else {
-            return err_text("Patch has no name; pass the \"name\" parameter to save it.");
-        };
-        if let Err(e) = validate_patch_name(&name) {
-            return err_text(e.to_string());
-        }
-        let renamed_from = match &current_name {
-            Some(old) if old != &name => Some(old.clone()),
-            _ => None,
-        };
-        if renamed_from.is_some()
-            && let Err(e) = self.ma.rename_patch(&p.patch_id, name.clone()).await
-        {
-            return err_text(patch_error_text(e));
-        }
-
-        let path = patches_dir.join(format!("{name}.json"));
-        if let Some(parent) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            return err_text(format!("Failed to create patch directory: {e}"));
-        }
-        let path_str = path.to_string_lossy().to_string();
-        match self.ma.save_patch(&p.patch_id, &path_str).await {
-            Ok(()) => {
-                // A rename-on-save is a move: drop the old file so the two
-                // names cannot diverge.
-                if let Some(old_name) = renamed_from {
-                    let old_path = patches_dir.join(format!("{old_name}.json"));
-                    if old_path.exists()
-                        && let Err(e) = std::fs::remove_file(&old_path)
-                    {
-                        log::warn!(
-                            "Failed to remove old patch file {}: {e}",
-                            old_path.display()
-                        );
-                    }
-                }
-                ok_text(format!("Saved patch \"{name}\""))
-            }
-            Err(e) => err_text(e.to_string()),
-        }
+        text_result(self.ops.save_patch(p).await)
     }
 
     /// Start all modules in a patch (run the workflow).
@@ -1304,10 +861,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<PatchIdParams>,
     ) -> Result<CallToolResult, McpError> {
-        match self.ma.start_patch(&p.patch_id).await {
-            Ok(()) => ok_text("Patch started"),
-            Err(e) => err_text(e.to_string()),
-        }
+        text_result(self.ops.start_patch(p).await)
     }
 
     /// Stop all modules in a patch.
@@ -1316,10 +870,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<PatchIdParams>,
     ) -> Result<CallToolResult, McpError> {
-        match self.ma.stop_patch(&p.patch_id).await {
-            Ok(()) => ok_text("Patch stopped"),
-            Err(e) => err_text(e.to_string()),
-        }
+        text_result(self.ops.stop_patch(p).await)
     }
 
     /// Write a test value to a channel that an ExternalChannelInModule of a
@@ -1330,14 +881,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<WriteChannelParams>,
     ) -> Result<CallToolResult, McpError> {
-        let value: Value = match serde_json::from_value(p.value) {
-            Ok(v) => v,
-            Err(e) => return err_text(format!("Invalid value: {e}")),
-        };
-        self.ma
-            .write_channel(&ChannelKey::global(p.channel), ModuleContext::new(), value)
-            .await;
-        ok_text("Input written")
+        text_result(self.ops.write_channel(p).await)
     }
 
     /// Get recent module errors (from running patches). Poll with since_seq
@@ -1348,22 +892,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<GetModuleErrorsParams>,
     ) -> Result<Json<GetModuleErrorsResponse>, CallToolResult> {
-        let since_seq = p.since_seq.unwrap_or(0);
-        let errors = self.ring.collect_errors(
-            p.patch_id.as_deref(),
-            since_seq,
-            p.limit.unwrap_or(DEFAULT_POLL_LIMIT),
-        );
-        // The cursor is the seq of the last record actually returned, not
-        // a global counter read: a record whose seq is already allocated
-        // but not yet pushed would otherwise be skipped forever by the
-        // next poll.
-        let latest_seq = errors.last().map_or(since_seq, |r| r.seq);
-        Ok(Json(GetModuleErrorsResponse {
-            latest_seq,
-            dropped: self.ring.dropped(),
-            errors,
-        }))
+        json_result(self.ops.get_module_errors(p).await)
     }
 
     /// Get recent external output values (from running patches). Poll with
@@ -1375,25 +904,7 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<GetExternalOutputsParams>,
     ) -> Result<Json<GetExternalOutputsResponse>, CallToolResult> {
-        let since_seq = p.since_seq.unwrap_or(0);
-        let outputs = self.ring.collect_outputs(
-            p.channel.as_deref(),
-            since_seq,
-            p.limit.unwrap_or(DEFAULT_POLL_LIMIT),
-        );
-        let latest_seq = outputs.last().map_or(since_seq, |r| r.seq);
-        // OutputRecord carries an Value, which has no JsonSchema, so
-        // records are pre-serialized and typed as plain JSON in the schema.
-        let outputs = outputs
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| err(format!("Failed to serialize output record: {e}")))?;
-        Ok(Json(GetExternalOutputsResponse {
-            latest_seq,
-            dropped: self.ring.dropped(),
-            outputs,
-        }))
+        json_result(self.ops.get_external_outputs(p).await)
     }
 }
 
@@ -1412,6 +923,8 @@ impl ServerHandler for McpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ChannelKey, Error, ModuleConfigs, ModuleContext, ModuleDefinition, ModuleSpec};
+    use operations::validate_config_keys;
 
     #[test]
     fn config_key_validation_rejects_global_and_unknown_keys() {
@@ -1687,12 +1200,11 @@ mod tests {
         let ring = Arc::new(EventRing::new());
         let cancel = CancellationToken::new();
         let collector = tokio::spawn(run_event_collector(
+            ma.subscribe(),
             ma.clone(),
             ring.clone(),
             cancel.clone(),
         ));
-        // Let the collector subscribe before anything is written.
-        tokio::task::yield_now().await;
 
         let patch_id = ma.new_patch().unwrap();
         ma.write_channel(
@@ -1827,7 +1339,12 @@ mod tests {
             let ma = ModularAgent::init().expect("init");
             ma.ready().await.expect("ready");
             let patch_id = ma.new_patch().expect("patch");
-            let server = McpServer::new(ma.clone(), None, Arc::new(EventRing::new()));
+            let server = McpServer::new(
+                ma.clone(),
+                None,
+                Arc::new(EventRing::new()),
+                CancellationToken::new(),
+            );
             (ma, server, patch_id)
         }
 
@@ -2015,6 +1532,25 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn shared_edit_distinguishes_validation_errors_from_committed_changes() {
+            let (ma, server, patch_id) = setup().await;
+            let result =
+                add_numbered(&server, &patch_id, json_map(serde_json::json!({"n": 3}))).await;
+            let module_id = result_json(&result)["id"].as_str().unwrap().to_owned();
+            for (key, partial) in [("missing", false), ("c2", true)] {
+                let edit = server
+                    .ops
+                    .set_module_configs(SetModuleConfigsParams {
+                        module_id: module_id.clone(),
+                        configs: json_map(serde_json::json!({(key): INVALID_CONDITION})),
+                    })
+                    .await;
+                assert_eq!(edit.unwrap_err().partial, partial);
+            }
+            ma.quit();
+        }
+
+        #[tokio::test]
         async fn update_module_spec_tool_reports_committed_config_error() {
             let (ma, server, patch_id) = setup().await;
 
@@ -2091,6 +1627,7 @@ mod tests {
         #[test]
         fn list_tools_carries_output_schema_for_converted_tools() {
             let tools = McpServer::tool_router().list_all();
+            assert!(!tools.iter().any(|t| t.name == "run_control"));
             let tool = |name: &str| {
                 tools
                     .iter()
@@ -2098,6 +1635,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("tool {name} not found"))
             };
             for name in [
+                "run_script",
                 "get_module_definition",
                 "list_patches",
                 "create_patch",

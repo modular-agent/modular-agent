@@ -2,7 +2,9 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use modular_agent_core::ModularAgent;
 use modular_agent_core::workspace::Settings;
+use modular_agent_javascript::JavaScriptInterpreter;
 
 mod check;
 mod events;
@@ -11,6 +13,12 @@ mod logging;
 mod modules;
 mod run;
 mod serve;
+
+fn init_agent() -> Result<ModularAgent> {
+    let ma = ModularAgent::init()?;
+    JavaScriptInterpreter::register(&ma);
+    Ok(ma)
+}
 
 #[derive(Parser)]
 #[command(name = "ma", about = "Run modular agent patches")]

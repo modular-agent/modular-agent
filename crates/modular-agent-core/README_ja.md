@@ -330,7 +330,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 
 > 外部チャネル input に書いた値を、そのまま外部チャネル output に送るパッチを作ってください。
 
-サーバーは 17 のツールを公開します:
+サーバーは 17 の個別ツールと、複数の操作をまとめて実行できる `run_script` を公開します。
 
 - **定義参照** — `list_module_definitions`、`get_module_definition`
 - **パッチ CRUD** — `list_patches`、`create_patch`、`get_patch_spec`、`save_patch`
@@ -340,6 +340,55 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
 典型的なセッション: `list_module_definitions` でカタログを取得し、`create_patch` → `add_module` ×2 (ExternalChannelIn, ExternalChannelOut) → `add_connection` → `save_patch`。さらに `start_patch` で実行し、`write_channel` でテスト値を投入して `get_external_outputs` / `get_module_errors` をポーリングすれば、フローをエンドツーエンドで動作確認できます。両ポーリングツールは `latest_seq`（そのレスポンスで返した最後のレコードの seq）を返し、次の呼び出しで `since_seq` として渡すと新しいレコードだけを受け取れます。`dropped > 0` はイベントコレクタが broadcast ストリームに追いつけず、一部のイベントをキャプチャできなかったことを示します。なお、キャプチャバッファ自体は種別ごとに最新 200 レコードのみ保持するため、ポーリングが間に合わなかったレコードは `dropped` に反映されずに押し出されることがあります。構造変更は `ModularAgentEvent::PatchStructureChanged` を emit するため、ホスト（modular-agent-desktop など）は UI をライブ更新できます。
 
 `mcp_router` は Router を作るだけで、listener はホストが持ち、どこで待ち受けるかもホストが決めます。`token` を設定した場合、すべてのリクエストに `Authorization: Bearer <token>` ヘッダーが必須で、ない場合は 401 で拒否されます。トークンなしでは認証がないため、loopback での待ち受けに留めてください。`Host` が loopback でも `allowed_hosts` にも無いリクエストは拒否されます（DNS rebinding 対策）。`modular-agent-desktop` では Settings → Core から `127.0.0.1` で公開し（トークンは自動生成）、`ma` では `--listen` で公開します。`ma` はトークンを `MA_TOKEN` から読み、loopback 以外での待ち受けにはこれを必須とします。
+
+### JavaScript でパッチを操作する Control
+
+CLI と Desktop では `run_script` を使って、1 回の MCP リクエストでパッチの編集と動作確認ができます。
+独自のホストで使用する場合は、`InterpreterPurpose::Control` に対応するインタープリターを
+`javascript` として登録してください。個別ツールは未登録でも使用できます。
+
+例えば、新しいパッチを作成して仕様を取得するには、次の引数で `run_script` を呼び出します。
+
+```json
+{
+  "source": "{ const patch = await ma.create_patch(x.name); return await patch.get_spec(); }",
+  "input": {"name": "Demo"},
+  "timeout_ms": 30000
+}
+```
+
+`source` には JavaScript の式、または `return` を含むブロックを書きます。
+`ma` はインポートせずに使えます。`x` は `input` の値で、既定値は `null` です。各操作は `await` で待ちます。
+
+| 対象 | メソッド |
+| --- | --- |
+| `ma` | `create_patch(name)`、`list_patches()`、`get_patch(id)`、`list_module_definitions()`、`get_module_definition(name)` |
+| パッチ | `get_spec()`、`get_modules()`、`add_module(name, configs?, layout?)`、`connect(source, output, target, input)`、`disconnect(source, output, target, input)`、`start()`、`stop()`、`save(name?)`、`get_errors(options?)` |
+| モジュール | `update(changes)`、`set_configs(configs)`、`remove()` |
+| `ma` のチャネル操作 | `write_channel(channel, value)`、`wait_external_output(channel, options?)`、`get_external_outputs(options?)` |
+
+モジュール名には `ma.list_module_definitions()` に表示される `def_name`（例 `modular_agent_core::channel_module::ExternalChannelInModule`）をそのまま指定します。
+`layout` には `x`、`y`、`width`、`height` を指定できます。`connect` と `disconnect` には同じパッチのモジュールを渡します。
+パッチの `id`、`name`、`running` とモジュールの `id`、`patch_id`、`spec` は取得時点の値です。
+別の呼び出しで作業を続けるときは、`patch.id` を返しておき、`await ma.get_patch(id)` で再取得します。
+失敗は `try / catch` で処理できます。
+既存パッチの編集や実行もできるため、信頼できるエージェントだけを接続してください。
+
+`ma` は MCP 専用です。パッチ内の [Script モジュール](../../examples/javascript.md#keep-a-running-total-with-script) では、
+`async process(port, value) { … }` を定義し、`await this.output(port, value)` で値を送信します。
+`start()` と `stop()` も定義でき、入力間で共有する状態は `this` に保持できます。
+
+[echo.js](../../examples/control/echo.js) の内容を `source` に、未使用のパッチ名を `input.name` に渡すと、
+入出力モジュールを接続し、起動、2 件のメッセージの送受信と照合、停止までを実行します。
+`await ma.wait_external_output(channel)` は今回の呼び出しの開始後に記録された次の出力を返します。
+値は戻り値の `value` で取得できます。順番に待つ場合、チャネルごとに読み取り位置が自動で進みます。
+第 2 引数の `{timeout_ms, since_seq}` で待機時間（既定 3 秒）や読み取り位置を指定できます。
+
+応答の `result` は戻り値、`error` は未捕捉のエラー、`operations` は操作履歴です。
+途中で失敗しても完了した変更は残ります。呼び出し全体の期限（既定 30 秒）やキャンセルで停止すると、
+`finally` 内の処理も中断されることがあります。`list_patches` で状態を確認し、必要に応じて
+`stop_patch` を呼び出してください。明示的にキャンセルした場合は応答が破棄されるため、
+操作の状態をサーバーの INFO ログに記録します。
 
 ## ドキュメント
 

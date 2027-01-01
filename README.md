@@ -41,6 +41,8 @@ Modular Agent is a desktop app and Rust framework for composing modules into an 
 
 Running patches can also be inspected and edited live by external AI agents (e.g. Claude Code) through the built-in [MCP server](crates/modular-agent-core/README.md#external-agent-editing-mcp-server).
 
+Both the CLI and Desktop include JavaScript. The [JavaScript guide](examples/javascript.md) shows how to transform streams, keep state in a Script module, and control patches over MCP.
+
 The [core README](crates/modular-agent-core/README.md) covers these concepts in depth; the [documentation site](https://modular-agent.github.io/docs/) walks through building your first patches.
 
 ## Quick Install

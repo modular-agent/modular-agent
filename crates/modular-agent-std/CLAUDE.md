@@ -14,7 +14,8 @@ The inventory test in `tests/main_test.rs` checks the standard modules registere
 | Std/Data | Object operations | Get Value, Set Value, To Object, To JSON, From JSON |
 | Std/Input | UI inputs | Unit/String/Integer/Boolean/Number/Text/Object Input |
 | Std/Log | Operational logging (`ModuleLog` event) | Log |
-| Std/Stream | Stream generation, branching, aggregation and joins | FromArray, Take, Distribute, Collect, Zip, Merge, CombineLatest |
+| Std/Script | Stateful processing with named input and output ports | Script |
+| Std/Stream | Stream generation, transformation, branching, aggregation and joins | FromArray, Map, Filter, Take, Distribute, Collect, Zip, Merge, CombineLatest |
 | Std/String | Text operations | Template String, String Join, String Length Split |
 | Std/Display | Debugging | Display Value, Debug Value |
 | Std/Utils | Utilities | Counter |

@@ -14,7 +14,7 @@ pub(crate) struct CheckArgs {
 }
 
 pub(crate) fn check(args: CheckArgs) -> Result<()> {
-    let ma = ModularAgent::init()?;
+    let ma = crate::init_agent()?;
 
     let mut files = Vec::new();
     for path in &args.paths {

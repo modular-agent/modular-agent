@@ -5,6 +5,7 @@ pub mod data;
 pub mod display;
 pub mod input;
 pub mod log;
+pub mod script;
 pub mod stream;
 #[cfg(feature = "stream-examples")]
 mod stream_examples;

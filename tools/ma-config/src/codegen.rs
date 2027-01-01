@@ -38,7 +38,7 @@ pub fn update_manifest(
         deps.remove(&key);
     }
 
-    // core and the plugin are in-tree and not selectable, so they are always
+    // Core, the JavaScript interpreter and the plugin are not selectable, so they are always
     // plain workspace dependencies.
     let mut core_dep = InlineTable::new();
     core_dep.insert("workspace", Value::from(true));
@@ -52,13 +52,14 @@ pub fn update_manifest(
         Item::Value(Value::InlineTable(core_dep)),
     );
 
+    let mut add_workspace_dep = |name: &str| {
+        let mut dep = InlineTable::new();
+        dep.insert("workspace", Value::from(true));
+        deps.insert(name, Item::Value(Value::InlineTable(dep)));
+    };
+    add_workspace_dep("modular-agent-javascript");
     if app.needs_plugin() {
-        let mut plugin_dep = InlineTable::new();
-        plugin_dep.insert("workspace", Value::from(true));
-        deps.insert(
-            "tauri-plugin-modular-agent",
-            Item::Value(Value::InlineTable(plugin_dep)),
-        );
+        add_workspace_dep("tauri-plugin-modular-agent");
     }
 
     for module in &config.modules {
@@ -445,6 +446,7 @@ mod tests {
              features = [\"mcp-server\", \"workspace\"] }"
         ));
         assert!(out.contains("tauri-plugin-modular-agent = { workspace = true }"));
+        assert!(out.contains("modular-agent-javascript = { workspace = true }"));
         // Modules dropped from the selection lose their dependency line.
         assert!(!out.contains("modular-agent-gone"));
     }
@@ -459,6 +461,7 @@ mod tests {
             )],
         };
         let out = manifest_after("in-tree-features", AppKind::Cli, &config);
+        assert!(out.contains("modular-agent-javascript = { workspace = true }"));
 
         assert!(out.contains(
             "modular-agent-std = { path = \"../../crates/modular-agent-std\", \

@@ -19,6 +19,7 @@ use crate::definition::{ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 use crate::edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, EdgeQueue, Inlet};
 use crate::error::{Error, Result};
 use crate::id::{assign_node_id, new_id, update_ids};
+use crate::interpreter::Interpreters;
 use crate::message;
 use crate::module::{Module, ModuleLogLevel, ModuleMessage, ModuleStatus, module_new};
 use crate::patch::{Patch, PatchInfo};
@@ -135,6 +136,9 @@ pub struct ModularAgent {
     // module def name -> module definition
     pub(crate) defs: Arc<Mutex<ModuleDefinitions>>,
 
+    // Language factories registered by the application, shared by this agent's clones.
+    pub(crate) interpreters: Arc<Mutex<Interpreters>>,
+
     // patches (patch id -> patch)
     pub(crate) patches: Arc<Mutex<FnvIndexMap<String, Arc<AsyncMutex<Patch>>>>>,
 
@@ -211,6 +215,7 @@ impl ModularAgent {
             channels: Default::default(),
             connections: Default::default(),
             defs: Default::default(),
+            interpreters: Default::default(),
             patches: Default::default(),
             patch_names: Default::default(),
             global_configs_map: Default::default(),

@@ -1,6 +1,6 @@
 # Stream examples
 
-The eight patches in `standard` and `extra` run locally without API keys or external services.
+The ten patches in `standard` and `extra` run locally without API keys or external services.
 None starts automatically.
 
 ## Try a patch in Desktop
@@ -10,7 +10,7 @@ Run the patch and press **Unit Input** on the left. The note at the top explains
 The **Display Value** modules on the right show the latest results. Open the log to see
 multiple results in order. Editing an input field also sends its new value.
 
-- **standard** contains three patches that work with a default build.
+- **standard** contains five patches that work with a default build.
 - **extra** contains five patches that use [six example modules](../../crates/modular-agent-std/src/stream_examples.rs).
   To enable both sets in the [Desktop development environment](../../apps/desktop/README.md), run the following commands from the repository root.
 
@@ -39,6 +39,40 @@ cargo test --locked -p modular-agent-std --features stream-examples --test strea
 | 06 [match](.modular_agent/patches/extra/match.json) | Send requests with the top button, then replies with the bottom one. Repeat in reverse order. | Sending requests first produces `["B(x)","Sapporo"]` followed by `["A(x)","Kyoto"]`. Sending replies first reverses the order while preserving the pairs. |
 | 07 [feedback](.modular_agent/patches/extra/feedback.json) | Press the three buttons from top to bottom. | The log shows `[1,2]`, then `[-1]` and `[1]`, then `[-2]` and `[]`. The feedback wire carries even an empty stream. |
 | 08 [agent](.modular_agent/patches/extra/agent.json) | Send the questions, then complete pending requests in order `1 → 0 → 0`. | B gets the Sapporo forecast first. Only A asks a follow-up about Kyoto. Each conversation gets one final reply. |
+| 09 [map-filter](.modular_agent/patches/standard/map-filter.json) | Send `[1,2,3]`. | Map doubles each item with `x * 2`. Filter keeps values where `x > 2`. Collect emits `[4,6]`. |
+| 10 [script](.modular_agent/patches/standard/script.json) | Press the top button twice, then the bottom one once. | Script remembers the running total. The upper-right display shows `1`, `2` and `0` in sequence. |
+
+### Edit a JavaScript expression
+
+In `standard/map-filter`, change Filter's `expr` to `x > 6` and press the button.
+The result is `[]`. Restore `x > 2`, save, reopen the patch and run it again to get `[4,6]`.
+
+Leave `language` at its default of `javascript` on both nodes. Changes apply to the next stream.
+If Filter returns a non-boolean value or an expression throws, only that stream stops.
+The error goes to `err`. See the [JavaScript guide](../javascript.md) for input types,
+partial updates with `update` and troubleshooting.
+
+### Keep a running total with Script
+
+Run `standard/script` in Desktop. The top button sends a signal to `add` and increments
+the total by one. The bottom button sends a signal to `reset` and clears the total.
+The upper-right display shows `sum` and the lower one shows `last`, the last amount added.
+
+Script initializes `this.total` in `start()`, checks the input port in `process(port, value)`
+and sends the total with `await this.output("sum", this.total)`. In `source`, change
+`value ?? 1` to `value ?? 2`, save and reopen the patch. The first press now adds two.
+If you rename ports in the advanced `inputs` or `outputs` settings, update the code and wiring too.
+
+The CLI loads the same saved patch. After [building the CLI](#send-input-from-the-cli),
+run this command from the repository root to send two numbers and get `2` followed by `5`.
+
+```sh
+printf '2\n3\n' | ./target/debug/ma run --workspace examples/streams --json --drain 1s standard/script
+```
+
+In PowerShell, replace `printf '2\n3\n'` with `2, 3`. Rerun the command to reload any edits
+to `configs.source` in the JSON. Each run starts at zero.
+See [Keep a running total with Script](../javascript.md#keep-a-running-total-with-script).
 
 ### Step through two conversations
 
@@ -58,6 +92,7 @@ JSON value. The `--drain` option allows time for results after standard input cl
 ```sh
 cargo build --locked -p modular-agent-cli --features modular-agent-std/stream-examples
 ./target/debug/ma check examples/streams
+echo '[1,2,3]' | ./target/debug/ma run --workspace examples/streams --json --drain 1s standard/map-filter
 echo '[1,2,3,4]' | ./target/debug/ma run --workspace examples/streams --json --drain 1s extra/branches
 echo '[1,2,"x"]' | ./target/debug/ma run --workspace examples/streams --json --drain 1s extra/map-error
 ```

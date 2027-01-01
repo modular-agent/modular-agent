@@ -1,12 +1,19 @@
 #![recursion_limit = "256"]
 
+use modular_agent_javascript::JavaScriptInterpreter;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_log::{Target, TargetKind};
+use tauri_plugin_modular_agent::ModularAgentExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 mod modules;
 
 mod modular_agent_desktop;
+
+/// Install Desktop's interpreters before loading any workspace patches.
+pub fn setup_agent<R: tauri::Runtime>(app: &tauri::App<R>) {
+    JavaScriptInterpreter::register(app.ma());
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -74,6 +81,7 @@ pub fn run() {
         .plugin(tauri_plugin_modular_agent::init())
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .setup(move |app| {
+            setup_agent(app);
             log::info!("Workspace: {}", workspace_dir.display());
             instance.serve(app.handle().clone());
 

@@ -429,9 +429,11 @@ impl<T: AsModule> Module for T {
 
     async fn stop(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Stop);
-        <T as AsModule>::stop(self).await?;
+        // The module loop is already gone. A failed cleanup must not
+        // leave the module in Stop and prevent a subsequent start.
+        let result = <T as AsModule>::stop(self).await;
         set_status(self, ModuleStatus::Init);
-        Ok(())
+        result
     }
 
     async fn patch_started(&mut self) -> Result<()> {

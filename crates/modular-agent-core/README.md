@@ -331,7 +331,7 @@ Then ask, for example:
 
 > Create a patch that forwards values from the external channel input to the external channel output.
 
-The server exposes 17 tools:
+The server exposes 17 individual tools and `run_script`.
 
 - **Definitions** — `list_module_definitions`, `get_module_definition`
 - **Patch CRUD** — `list_patches`, `create_patch`, `get_patch_spec`, `save_patch`
@@ -341,6 +341,64 @@ The server exposes 17 tools:
 A typical session: `list_module_definitions` to discover the catalog, then `create_patch` → `add_module` ×2 (ExternalChannelIn, ExternalChannelOut) → `add_connection` → `save_patch`. The flow can then be verified end to end: `start_patch`, feed a test value with `write_channel`, and poll `get_external_outputs` / `get_module_errors`. Both polling tools return `latest_seq` — the seq of the last record returned — which the client passes back as `since_seq` on the next call to receive only new records; `dropped > 0` means the event collector fell behind the broadcast stream and some events were never captured. Separately, the capture buffer keeps only the most recent 200 records per kind, so records not polled in time can age out without affecting `dropped`. Structure changes emit `ModularAgentEvent::PatchStructureChanged` so hosts (e.g. modular-agent-desktop) can refresh their UI live.
 
 `mcp_router` only builds the router; the host owns the listener and decides where it binds. When `token` is set, every request must carry an `Authorization: Bearer <token>` header and is rejected with 401 otherwise; without a token the server is unauthenticated, so keep it on loopback. Requests whose `Host` is neither loopback nor in `allowed_hosts` are rejected (DNS rebinding protection). `modular-agent-desktop` serves it on `127.0.0.1` via Settings → Core (with an auto-generated token); `ma` via `--listen`, taking the token from `MA_TOKEN`, which it requires beyond loopback.
+
+### JavaScript Control
+
+Use `run_script` to combine tool calls in a single MCP request. The CLI and Desktop register
+JavaScript on startup. Other hosts must register a `javascript` interpreter supporting
+`InterpreterPurpose::Control` on the agent. The individual tools work without an interpreter.
+
+Pass the following object as the tool arguments to create a named patch and inspect it.
+
+```json
+{
+  "source": "{ const patch = await ma.create_patch(x.name); return await patch.get_spec(); }",
+  "input": {"name": "Demo"},
+  "timeout_ms": 30000
+}
+```
+
+Write a JavaScript expression or a block with an explicit return. The built-in `ma` object
+needs no import. Use `x` for the input (default null). Await each operation.
+
+| Object | Methods |
+| --- | --- |
+| `ma` | `create_patch(name)`, `list_patches()`, `get_patch(id)`, `list_module_definitions()`, `get_module_definition(name)` |
+| Patch | `get_spec()`, `get_modules()`, `add_module(name, configs?, layout?)`, `connect(source, output, target, input)`, `disconnect(source, output, target, input)`, `start()`, `stop()`, `save(name?)`, `get_errors(options?)` |
+| Module | `update(changes)`, `set_configs(configs)`, `remove()` |
+| Channels on `ma` | `write_channel(channel, value)`, `wait_external_output(channel, options?)`, `get_external_outputs(options?)` |
+
+Use the exact `def_name` from `ma.list_module_definitions()`, such as `modular_agent_core::channel_module::ExternalChannelInModule`.
+The optional layout takes `x`, `y`, `width` and `height`. Pass module objects from the same
+patch to `connect` and `disconnect`. Patch fields (`id`, `name`, `running`) and module fields
+(`id`, `patch_id`, `spec`) are snapshots. Read them again after edits. To resume in a later
+invocation, return `patch.id` and use `await ma.get_patch(id)`. Failures reject the promise.
+
+The `ma` object is specific to MCP. Inside a patch, define `async process(port, value) { … }`
+in the Script module and send values with `await this.output(port, value)`. You can define
+`start()` and `stop()` and keep state on `this` between inputs.
+
+Each invocation gets fresh JavaScript state. It has the same access to live patches as
+the individual tools, including edits, saves and module side effects. Only connect trusted
+agents. Scripts cannot invoke `run_script` recursively or change global settings.
+
+For a complete test, pass the contents of [echo.js](../../examples/control/echo.js) as
+`source` and a unique patch name in `input.name`. It creates two modules, connects and
+starts them, checks two messages and stops the patch. Run the same example locally with
+`cargo test -p modular-agent-cli --test control control_example`.
+
+`await ma.wait_external_output(channel)` returns the next record (`seq`, `time_ms`,
+`channel`, `value`) captured since session start. Sequential waits advance a separate
+cursor per channel. Pass `{timeout_ms, since_seq}` to override the default 3000 ms wait
+or the cursor. Use unique channels. The bounded history is shared with `get_external_outputs`.
+
+The response contains `result`, `error` and `operations`. Each submitted call reports
+`completed`, `failed`, `partial` (a change survived an error), `interrupted` (check the
+live state) or `not_started`. Check `message` for warnings and caught errors. Uncaught
+failures and the session deadline (default 30 seconds) return an MCP error result with
+the same report. Explicit MCP cancellation discards the reply, so the server logs
+operation statuses at INFO. Changes persist. Cancellation and deadlines can interrupt
+even a `finally` block. Use `list_patches` and `stop_patch` to check and stop a running patch.
 
 ## Documentation
 

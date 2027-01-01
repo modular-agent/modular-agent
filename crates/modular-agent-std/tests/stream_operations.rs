@@ -1,4 +1,6 @@
 //! MA/docs/17 sections 2–4, with the normal Core and Std module registry.
+#[path = "stream_operations/expressions.rs"]
+mod expressions;
 #[path = "stream_operations/feedback.rs"]
 mod feedback;
 #[path = "stream_operations/joins.rs"]
@@ -7,6 +9,8 @@ mod joins;
 mod patch;
 #[path = "stream_operations/properties.rs"]
 mod properties;
+#[path = "stream_operations/script.rs"]
+mod script;
 
 use modular_agent_core::{ModularAgentEvent, Value, value_array};
 use patch::{Event::*, Operation::*, *};

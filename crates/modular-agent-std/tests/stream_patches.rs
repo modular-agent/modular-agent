@@ -6,6 +6,7 @@ use modular_agent_core::{
     ChannelKey, ModularAgent, ModularAgentEvent, ModuleConfigs, ModuleContext, PatchSpec,
     SequenceWriter, Value,
 };
+use modular_agent_javascript::JavaScriptInterpreter;
 use modular_agent_std as _;
 use serde_json::{Value as Json, json};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -28,6 +29,7 @@ impl Patch {
             env!("CARGO_MANIFEST_DIR")
         );
         let ma = ModularAgent::init().unwrap();
+        JavaScriptInterpreter::register(&ma);
         let id = ma.open_patch_from_file(&path, None).await.unwrap();
         let spec = ma.get_patch_spec(&id).await.unwrap();
         let mut nodes = HashMap::new();
@@ -130,15 +132,29 @@ async fn boundaries() {
 
 #[test]
 fn saved_patch_preserves_configs_node_ids_and_connections() {
-    let original =
-        include_str!("../../../examples/streams/.modular_agent/patches/standard/distribute.json");
-    let saved = PatchSpec::from_json(original).unwrap().to_json().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Json>(&saved).unwrap(),
-        serde_json::from_str::<Json>(original).unwrap()
-    );
-    let reloaded = PatchSpec::from_json(&saved).unwrap();
-    assert_eq!(reloaded.to_json().unwrap(), saved);
+    for original in [
+        include_str!("../../../examples/streams/.modular_agent/patches/standard/distribute.json"),
+        include_str!("../../../examples/streams/.modular_agent/patches/standard/map-filter.json"),
+        include_str!("../../../examples/streams/.modular_agent/patches/standard/script.json"),
+    ] {
+        let saved = PatchSpec::from_json(original).unwrap().to_json().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Json>(&saved).unwrap(),
+            serde_json::from_str::<Json>(original).unwrap()
+        );
+        let reloaded = PatchSpec::from_json(&saved).unwrap();
+        assert_eq!(reloaded.to_json().unwrap(), saved);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn map_filter() {
+    let mut p = Patch::open("standard/map-filter").await;
+    p.press("run-sample").await;
+    assert_eq!(p.output(), [json!([4, 6])]);
+    p.send("input", json!([1, 0])).await;
+    assert_eq!(p.output(), [json!([])]);
+    p.stop().await;
 }
 
 #[tokio::test(start_paused = true)]

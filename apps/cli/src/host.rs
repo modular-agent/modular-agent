@@ -71,7 +71,7 @@ impl Host {
         server: &ServerArgs,
         fallback_patches_dir: Option<PathBuf>,
     ) -> Result<Self> {
-        let ma = ModularAgent::init()?;
+        let ma = crate::init_agent()?;
         ma.ready().await?;
         let events_stop = CancellationToken::new();
         let events = events::spawn(&ma, events_stop.clone());
