@@ -1,0 +1,25 @@
+{
+  // Save as models.json in the user or workspace .modular_agent directory.
+  // Replace the local endpoint and model ID with those of your server.
+  "providers": {
+    "openai": {
+      "apiKey": "${OPENAI_API_KEY}"
+    },
+    "lmstudio": {
+      "baseUrl": "http://localhost:1234/v1",
+      "api": "openai-completions",
+      "options": { "temperature": 0.7 },
+      "models": [
+        {
+          "id": "qwen3-30b-a3b",
+          "options": { "top_p": 0.8 }
+        }
+      ]
+    },
+    "ollama": {
+      "baseUrl": "http://localhost:11434/v1",
+      "api": "openai-completions",
+      "models": [{ "id": "gemma3:12b" }]
+    }
+  }
+}

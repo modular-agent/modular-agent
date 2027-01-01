@@ -84,16 +84,18 @@ irm https://raw.githubusercontent.com/modular-agent/modular-agent/main/scripts/i
 | [`crates/modular-agent-core`](crates/modular-agent-core) | `modular-agent-core` | オーケストレーションエンジン、モジュールランタイム、パッチローダ |
 | [`crates/modular-agent-macros`](crates/modular-agent-macros) | `modular-agent-macros` | `#[modular_agent]` 手続きマクロ |
 | [`crates/modular-agent-std`](crates/modular-agent-std) | `modular-agent-std` | 標準ユーティリティモジュール |
+| [`crates/modular-agent-llm`](crates/modular-agent-llm) | `modular-agent-llm` | OpenAI 互換の Chat Completions |
 | [`crates/tauri-plugin-modular-agent`](crates/tauri-plugin-modular-agent) | `tauri-plugin-modular-agent` | Tauri プラグインブリッジ（Rust + guest-js） |
 | [`tools/ma-config`](tools/ma-config) | `ma-config` | モジュール選択 / ビルド設定 TUI |
 
 ## モジュールライブラリ
 
-モジュールはパッケージ単位で提供されます。標準ビルドにはこのリポジトリの `std` が含まれます。それ以外は [github.com/modular-agent](https://github.com/modular-agent) 配下の各リポジトリにあり、使いたいものを `custom_modules/` に clone して ma-config ウィザードで選択します。詳細は [custom_modules/README.md](custom_modules/README.md) を参照してください。
+標準ビルドには `std` と `llm` が含まれます。追加のパッケージは [github.com/modular-agent](https://github.com/modular-agent) 配下から `custom_modules/` に clone して ma-config ウィザードで選択します。詳細は [custom_modules/README.md](custom_modules/README.md) を参照してください。
 
 | カテゴリ | パッケージ | モジュール |
 |---|---|---|
 | In-tree | [modular-agent-std](crates/modular-agent-std) | 標準ユーティリティ: 配列、文字列、テンプレート、オブジェクト、入力、表示、ログなど（37 種類） |
+| In-tree | [modular-agent-llm](crates/modular-agent-llm) | OpenAI や互換サーバーを利用する Chat Completions |
 | 汎用 | [modular-agent-web](https://github.com/modular-agent/modular-agent-web) | Web/HTTP、スクレイピング、検索、YouTube |
 | 汎用 | [modular-agent-monty](https://github.com/modular-agent/modular-agent-monty) | Monty スクリプトモジュール |
 | 汎用 | [modular-agent-zapcode](https://github.com/modular-agent/modular-agent-zapcode) | ZapCode TypeScript スクリプトモジュール |

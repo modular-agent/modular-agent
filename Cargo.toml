@@ -4,6 +4,7 @@ members = [
     "crates/modular-agent-macros",
     "crates/modular-agent-core",
     "crates/modular-agent-std",
+    "crates/modular-agent-llm",
     "crates/tauri-plugin-modular-agent",
     "apps/desktop/src-tauri",
     "apps/cli",
@@ -27,6 +28,7 @@ repository = "https://github.com/modular-agent/modular-agent"
 modular-agent-macros = { version = "0.35.0", path = "crates/modular-agent-macros" }
 modular-agent-core = { version = "0.35.0", path = "crates/modular-agent-core" }
 modular-agent-std = { version = "0.35.0", path = "crates/modular-agent-std" }
+modular-agent-llm = { version = "0.35.0", path = "crates/modular-agent-llm" }
 tauri-plugin-modular-agent = { version = "0.35.0", path = "crates/tauri-plugin-modular-agent" }
 
 # Shared external dependencies. Crates whose feature sets diverge (e.g. tokio) keep their own entries.

@@ -18,3 +18,7 @@ modules:
     description: Standard modules for inputs, arrays, objects, text and display
     in_tree: true
     default_for: [desktop, cli]
+  - name: modular-agent-llm
+    description: OpenAI-compatible Chat Completions
+    in_tree: true
+    default_for: [desktop, cli]
