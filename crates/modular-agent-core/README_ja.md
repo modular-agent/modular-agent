@@ -22,7 +22,7 @@
 
 modular-agent-core は [Modular Agent](https://github.com/modular-agent/modular-agent) プロジェクトのオーケストレーションエンジンです。モジュールは **Patch** — JSON で定義される、接続されたモジュールのグラフ — として配線され、値はその中を非同期にストリームします。このクレートはランタイム（モジュールのライフサイクル、メッセージルーティング、パッチのロード）とモジュール定義用の `#[modular_agent]` マクロを提供します。依存関係を意図的に最小限に抑えており、CLI ツール、デスクトップアプリ、サーバーに組み込めます。
 
-モジュールの実装は別クレートにあります: 同一リポジトリ内の [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std)（ユーティリティ）、および各自のリポジトリで増え続ける[モジュールライブラリ](https://github.com/modular-agent/modular-agent/blob/main/README_ja.md#モジュールライブラリ)群です。[Modular Agent デスクトップアプリ](https://github.com/modular-agent/modular-agent/tree/main/apps/desktop)は、このクレートの上に構築されたビジュアルエディタです。
+[同梱のモジュール](https://github.com/modular-agent/modular-agent/blob/main/README_ja.md#モジュールライブラリ)は、Core とは別のクレートで実装しています。[Modular Agent デスクトップアプリ](https://github.com/modular-agent/modular-agent/tree/main/apps/desktop)は、このクレートの上に構築されたビジュアルエディタです。
 
 ## インストール
 
@@ -411,8 +411,7 @@ CLI と Desktop では `run_script` を使って、1 回の MCP リクエスト�
 ### In-tree モジュールライブラリ
 
 - [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) - 標準ユーティリティモジュール
-
-さらに多くのモジュールライブラリ — Web、メッセージング、メディア、データベース — が各自のリポジトリにあります。[全一覧](https://github.com/modular-agent/modular-agent/blob/main/README_ja.md#モジュールライブラリ)を参照してください。
+- [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) - OpenAI 互換の Chat Completions
 
 ### プラグイン
 

@@ -22,7 +22,7 @@ A Rust framework that composes modules into an agent with stream-based message o
 
 modular-agent-core is the orchestration engine of the [Modular Agent](https://github.com/modular-agent/modular-agent) project: modules are wired into **patches** — JSON-defined graphs of connected modules — and values stream through them asynchronously. This crate provides the runtime (module lifecycle, message routing, patch loading) and the `#[modular_agent]` macro for defining modules; it deliberately has minimal dependencies so it can be embedded into CLI tools, desktop apps, or servers.
 
-Module implementations live in separate crates: [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) (utilities) in the same repository, plus a growing set of [module libraries](https://github.com/modular-agent/modular-agent#module-libraries) in their own repositories. The [Modular Agent desktop app](https://github.com/modular-agent/modular-agent/tree/main/apps/desktop) is a visual editor built on this crate.
+The [bundled modules](https://github.com/modular-agent/modular-agent#module-libraries) live in separate crates in this repository. The [Modular Agent desktop app](https://github.com/modular-agent/modular-agent/tree/main/apps/desktop) is a visual editor built on this crate.
 
 ## Installation
 
@@ -421,8 +421,7 @@ even a `finally` block. Use `list_patches` and `stop_patch` to check and stop a 
 ### In-tree Module Libraries
 
 - [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) - Standard utility modules
-
-Many more module libraries — web, messaging, media, databases — live in their own repositories; see the [full list](https://github.com/modular-agent/modular-agent#module-libraries).
+- [modular-agent-llm](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-llm) - OpenAI-compatible Chat Completions
 
 ### Plugins
 

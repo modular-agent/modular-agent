@@ -83,16 +83,14 @@ Other npm scripts: `npm run check` (svelte-check), `npm run format` (prettier), 
 
 ## Custom Build (ma-config)
 
-The default build links [modular-agent-std](../../crates/modular-agent-std) and [modular-agent-llm](../../crates/modular-agent-llm). Additional module packages can be selected at build time.
+The default build links [modular-agent-std](../../crates/modular-agent-std) and [modular-agent-llm](../../crates/modular-agent-llm). Existing [external modules](../../custom_modules/README.md) are incompatible with 0.37.0.
+To change the selection of bundled modules, run the wizard from `apps/desktop`.
 
-1. Clone the module repositories you want into `custom_modules/` at the repository root. See [custom_modules/README.md](../../custom_modules/README.md) for the repository list.
-2. Run the **ma-config** TUI wizard to select modules and per-crate features (only cloned modules are offered):
+```bash
+cargo run --manifest-path ../../tools/ma-config/Cargo.toml -- desktop
+```
 
-   ```bash
-   cargo run --manifest-path ../../tools/ma-config/Cargo.toml -- desktop
-   ```
-
-3. Rebuild with `npm run tauri dev` or `npm run tauri build`.
+Rebuild with `npm run tauri dev` or `npm run tauri build`.
 
 How it works:
 

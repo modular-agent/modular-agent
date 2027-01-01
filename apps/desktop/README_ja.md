@@ -83,16 +83,14 @@ Cargo の成果物はリポジトリルートの workspace 共通 `target/` に�
 
 ## カスタムビルド (ma-config)
 
-標準ビルドには [modular-agent-std](../../crates/modular-agent-std) と [modular-agent-llm](../../crates/modular-agent-llm) が含まれます。追加のモジュールはビルド時に選択できます。
+標準ビルドには [modular-agent-std](../../crates/modular-agent-std) と [modular-agent-llm](../../crates/modular-agent-llm) が含まれます。既存の[外部モジュール](../../custom_modules/README.md)は 0.37.0 に未対応です。
+同梱のモジュールを選び直す場合は、`apps/desktop` から次のコマンドを実行してください。
 
-1. 使いたいモジュールリポジトリをリポジトリルートの `custom_modules/` に clone します。リポジトリ一覧は [custom_modules/README.md](../../custom_modules/README.md) を参照してください。
-2. **ma-config** TUI ウィザードを実行し、モジュールと crate ごとの feature を選択します（clone 済みのモジュールだけが表示されます）:
+```bash
+cargo run --manifest-path ../../tools/ma-config/Cargo.toml -- desktop
+```
 
-   ```bash
-   cargo run --manifest-path ../../tools/ma-config/Cargo.toml -- desktop
-   ```
-
-3. `npm run tauri dev` または `npm run tauri build` でリビルドします。
+`npm run tauri dev` または `npm run tauri build` でリビルドします。
 
 仕組み:
 

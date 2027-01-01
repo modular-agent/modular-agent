@@ -14,7 +14,7 @@ The `ma` binary lands in the workspace-level `target/` directory at the reposito
 
 ### Custom Configuration with ma-config
 
-`ma-config` is a TUI wizard that lets you select which module crates to include and which Cargo features they build with. Module crates from outside this repository are linked from `custom_modules/<name>` at the repository root, and only clones that are already there are offered — see `custom_modules/README.md` for the list of module repositories and the `git clone` commands.
+`ma-config` is a TUI wizard that lets you select which module crates to include and which Cargo features they build with. In 0.37.0, select only bundled modules. Existing [external modules](../../custom_modules/README.md) are incompatible with this version.
 
 ```bash
 cargo run --manifest-path tools/ma-config/Cargo.toml -- cli
@@ -165,8 +165,7 @@ The default build includes the standard modules from this repository.
 | Crate | Description |
 | --- | --- |
 | [modular-agent-std](https://github.com/modular-agent/modular-agent/tree/main/crates/modular-agent-std) | Inputs, templates, strings, arrays, data and display |
-
-More module packages — web scraping, Slack and Mattermost messaging, SQL databases, screen capture, script modules, and others — live in their own repositories. Clone the ones you want into `custom_modules/` at the repository root and select them with the `ma-config` wizard (see above); [custom_modules/README.md](../../custom_modules/README.md) lists the repositories.
+| [modular-agent-llm](../../crates/modular-agent-llm) | OpenAI-compatible Chat Completions |
 
 ## Development
 
@@ -179,7 +178,7 @@ name: my-custom
 description: My custom modules
 ```
 
-Clone the package into `custom_modules/my-custom` — the directory name has to match `name` — and re-run `ma-config`, which scans `custom_modules/` and offers every clone it finds. `available_features`, `default_features`, `default_for` and `conflicts` are optional; see `custom_modules/README.md` for the full schema and for the module repositories published under `modular-agent`.
+Clone the package into `custom_modules/my-custom` — the directory name has to match `name` — and re-run `ma-config`, which scans `custom_modules/` and offers every clone it finds. `available_features`, `default_features`, `default_for` and `conflicts` are optional; see `custom_modules/README.md` for the full schema.
 
 ## License
 

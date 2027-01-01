@@ -24,6 +24,10 @@
 
 </div>
 
+> [!WARNING]
+> **Breaking changes in 0.37.0.** The new stream runtime and module API are incompatible with existing external packages in `custom_modules/`.
+> Before running an older patch, make a copy and check that its modules and connections are still available.
+
 Connect modules on a canvas to transform and display incoming values in real time.
 
 <div align="center">
@@ -47,12 +51,9 @@ The [core README](crates/modular-agent-core/README.md) covers these concepts in 
 
 ## Quick Install
 
-With the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (Rust,
-Node.js, and the platform toolchain) in place, one command clones the repository
-and builds from source — it asks whether to build the desktop app or the `ma` CLI,
-and whether to include the
-[recommended module packages](custom_modules/README.md#recommended-module-repositories).
-A first desktop build typically takes 20-40 minutes and ~10 GB of disk:
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (Rust, Node.js and your platform toolchain).
+The installer clones `main` and asks you to choose Desktop or the `ma` CLI. Both use only the bundled modules.
+A first desktop build typically takes 20–40 minutes and about 10 GB of disk space.
 
 macOS / Linux:
 
@@ -66,11 +67,9 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/modular-agent/modular-agent/main/scripts/install.ps1 | iex
 ```
 
-To update later, run the same command again from the same directory: it pulls the
-existing clones and rebuilds with the same configuration.
-
-For manual build steps and changing the module selection, see the
-[installation guide](https://modular-agent.github.io/docs/getting-started/installation/).
+To update, rerun the command from the same directory. If you previously selected external modules,
+keep your existing clone and run the command from **a new empty directory**. Leave the old
+`ma-config.toml` in the original clone. See [custom module compatibility](custom_modules/README.md).
 
 ## Documentation
 
@@ -81,7 +80,7 @@ For manual build steps and changing the module selection, see the
 - [`ma` CLI](apps/cli) — run patches from the command line
 - [modular-agent-core](crates/modular-agent-core) — the engine as an embeddable library ([crates.io](https://crates.io/crates/modular-agent-core) / [docs.rs](https://docs.rs/modular-agent-core))
 - [tauri-plugin-modular-agent](crates/tauri-plugin-modular-agent) — embed the engine in your own Tauri app
-- [Module libraries](#module-libraries) — everything that can be patched in; [custom_modules/README.md](custom_modules/README.md) explains how out-of-tree packages are built
+- [Module libraries](#module-libraries)
 - [CONTRIBUTING.md](CONTRIBUTING.md) / [GitHub Discussions](https://github.com/orgs/modular-agent/discussions)
 
 ## Contents
@@ -93,27 +92,17 @@ For manual build steps and changing the module selection, see the
 | [`crates/modular-agent-core`](crates/modular-agent-core) | `modular-agent-core` | Orchestration engine, module runtime, patch loader |
 | [`crates/modular-agent-macros`](crates/modular-agent-macros) | `modular-agent-macros` | `#[modular_agent]` procedural macro |
 | [`crates/modular-agent-std`](crates/modular-agent-std) | `modular-agent-std` | Standard utility modules |
+| [`crates/modular-agent-javascript`](crates/modular-agent-javascript) | `modular-agent-javascript` | Embedded JavaScript interpreter |
 | [`crates/modular-agent-llm`](crates/modular-agent-llm) | `modular-agent-llm` | OpenAI-compatible Chat Completions |
 | [`crates/tauri-plugin-modular-agent`](crates/tauri-plugin-modular-agent) | `tauri-plugin-modular-agent` | Tauri plugin bridge (Rust + guest-js) |
 | [`tools/ma-config`](tools/ma-config) | `ma-config` | Module selection / build configuration TUI |
 
 ## Module Libraries
 
-The default build includes `std` and `llm`. For additional packages, clone the repositories you want from [github.com/modular-agent](https://github.com/modular-agent) into `custom_modules/` and select them with the ma-config wizard. See [custom_modules/README.md](custom_modules/README.md) for details.
+Desktop and the CLI include two module packages.
 
-| Category | Package | Modules |
-|---|---|---|
-| In-tree | [modular-agent-std](crates/modular-agent-std) | Standard utilities: arrays, strings, templates, objects, inputs, display and logging (37 modules) |
-| In-tree | [modular-agent-llm](crates/modular-agent-llm) | Chat Completions with OpenAI or a compatible server |
-| General | [modular-agent-web](https://github.com/modular-agent/modular-agent-web) | Web/HTTP, scraping, search, YouTube modules |
-| General | [modular-agent-monty](https://github.com/modular-agent/modular-agent-monty) | Monty script modules |
-| General | [modular-agent-zapcode](https://github.com/modular-agent/modular-agent-zapcode) | ZapCode TypeScript script modules |
-| Messaging | [modular-agent-slack](https://github.com/modular-agent/modular-agent-slack) | Slack messaging modules |
-| Messaging | [modular-agent-mattermost](https://github.com/modular-agent/modular-agent-mattermost) | Mattermost messaging modules |
-| Data / Media | [modular-agent-lifelog](https://github.com/modular-agent/modular-agent-lifelog) | Screen capture, window tracking modules |
-| Databases | [modular-agent-sqlx](https://github.com/modular-agent/modular-agent-sqlx) | SQL database modules (PostgreSQL, MySQL, SQLite) |
-
-Nothing is limited to this organization — any repository holding a module crate can be cloned into `custom_modules/` and picked up by the wizard.
+- [modular-agent-std](crates/modular-agent-std) transforms, branches and aggregates streams and runs JavaScript.
+- [modular-agent-llm](crates/modular-agent-llm) sends Chat Completions requests to OpenAI or a compatible server.
 
 ## Contributing
 
