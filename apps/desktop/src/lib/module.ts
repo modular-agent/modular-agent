@@ -13,20 +13,12 @@ import {
 } from "tauri-plugin-modular-agent-api";
 
 import { coreSettingsStore } from "./core-settings-store.svelte";
-import { frameSpecToNode, positionInFrame } from "./frames";
 import {
   getAutoStartPatches,
   getCoreSettings as getCoreSettingsUtils,
   setCoreSettings as setCoreSettingsUtils,
 } from "./modular_agent";
-import type {
-  CanvasNode,
-  PatchFlow,
-  PatchEdge,
-  PatchNode,
-  CoreSettings,
-  PatchInfoExt,
-} from "./types";
+import type { PatchFlow, PatchEdge, PatchNode, CoreSettings, PatchInfoExt } from "./types";
 
 export async function newPatchWithName(name: string): Promise<string> {
   return await invoke("new_patch_with_name_cmd", { name });
@@ -55,9 +47,8 @@ export async function stopPatch(id: string): Promise<void> {
 // Patch
 
 export function patchToFlow(info: PatchInfo, spec: PatchSpec): PatchFlow {
-  // Frames first: a module in a frame is placed relative to the frame's node.
-  const frames = (spec.frames ?? []).map(frameSpecToNode);
-  const nodes = spec.modules.map((module) => moduleSpecToNode(module, frames));
+  // Deserialize modules first
+  const nodes = spec.modules.map((module) => moduleSpecToNode(module));
 
   // Create a map to retrieve available handles from node IDs
   const nodeHandles = new Map<string, { inputs: string[]; outputs: string[]; configs: string[] }>();
@@ -101,7 +92,7 @@ export function patchToFlow(info: PatchInfo, spec: PatchSpec): PatchFlow {
   return {
     id: info.id,
     name: info.name,
-    nodes: [...frames, ...nodes],
+    nodes: nodes,
     edges: validConnections.map((conn) =>
       connectionSpecToEdge(conn, nodeDataMap.get(conn.source)?.port_colors),
     ),
@@ -128,11 +119,7 @@ export function defaultNodeSize(
   return { width: hintWidth * gridSize, height: hintHeight * gridSize };
 }
 
-/**
- * The node of a module. `nodes` are the ones on the canvas, which is where the
- * frame the module is in is looked up: its node becomes the parent.
- */
-export function moduleSpecToNode(spec: ModuleSpec, nodes: CanvasNode[] = []): PatchNode {
+export function moduleSpecToNode(spec: ModuleSpec): PatchNode {
   // Specs created outside the editor (MCP, hand-written JSON) may lack a size;
   // give them the same hints-based default as GUI-added nodes.
   const fallback =
@@ -147,7 +134,10 @@ export function moduleSpecToNode(spec: ModuleSpec, nodes: CanvasNode[] = []): Pa
     id: spec.id ?? crypto.randomUUID(),
     type: "module",
     data: { ...spec },
-    ...positionInFrame({ x: spec.x ?? 0, y: spec.y ?? 0 }, spec.frame, nodes),
+    position: {
+      x: spec.x ?? 0,
+      y: spec.y ?? 0,
+    },
     width: spec.width || fallback?.width,
     height: spec.height || fallback?.height,
     ...(background ? { zIndex: -1001 } : {}),
@@ -232,7 +222,6 @@ const EDGE_COLOR_MAP: Record<string, string> = {
   // object-like
   object: "var(--color-module-4)",
   doc: "var(--color-module-4)",
-  message: "var(--color-module-4)",
   // image
   image: "var(--color-module-4)",
   // error
@@ -243,7 +232,7 @@ export function getEdgeColor(sourceHandle: string | null | undefined): string | 
   if (!sourceHandle) return null;
   let color = EDGE_COLOR_MAP[sourceHandle];
   if (color) return color;
-  // Plural fallback: "messages" -> "message", "strings" -> "string"
+  // Plural fallback: "strings" -> "string"
   if (sourceHandle.endsWith("s")) {
     color = EDGE_COLOR_MAP[sourceHandle.slice(0, -1)];
   }
@@ -323,25 +312,10 @@ export function inferTypeForDisplay(spec: ModuleConfigSpec | undefined, value: a
     if (tys.size === 1) {
       return tys.values().next().value ?? "object";
     }
-    if (tys.has("message")) {
-      return "messages";
-    }
     if (tys.has("text")) {
       return "text";
     }
     return tys.values().next().value ?? "object";
-  } else if (typeof value === "object") {
-    // A real Message always carries `role` (core serializer writes it
-    // unconditionally); `content` alone is not enough — search results,
-    // scraped pages, etc. also have a `content` field.
-    if (
-      value?.content !== undefined &&
-      (typeof value.role === "string" || typeof value.type === "string")
-    ) {
-      return "message";
-    } else {
-      return "object";
-    }
   }
   return "object";
 }

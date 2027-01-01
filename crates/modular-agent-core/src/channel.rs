@@ -12,8 +12,9 @@ use std::sync::atomic::Ordering;
 use crate::context::ModuleContext;
 use crate::edge::{EdgePolicy, EdgeQueue};
 use crate::error::{Error, Result};
-use crate::instance::InstanceId;
+use crate::message::{self, Part, Route};
 use crate::modular_agent::ModularAgent;
+use crate::sequence::SequenceWriter;
 use crate::value::Value;
 
 /// Who shares a channel.
@@ -24,14 +25,6 @@ pub enum ChannelScope {
     Global,
     /// One channel per name in the patch with this id.
     Patch(String),
-    /// One channel per name in one instance of a frame of a patch: what a
-    /// Local In / Out copied for the instance uses, so instances do not
-    /// hear each other.
-    Instance {
-        patch_id: String,
-        frame_id: String,
-        instance: InstanceId,
-    },
 }
 
 /// Identifies a channel: a name within a scope.
@@ -57,24 +50,6 @@ impl ChannelKey {
             name: name.into(),
         }
     }
-
-    /// The channel `name` of one instance of the frame `frame_id` of the
-    /// patch `patch_id`.
-    pub fn instance(
-        patch_id: impl Into<String>,
-        frame_id: impl Into<String>,
-        instance: InstanceId,
-        name: impl Into<String>,
-    ) -> Self {
-        Self {
-            scope: ChannelScope::Instance {
-                patch_id: patch_id.into(),
-                frame_id: frame_id.into(),
-                instance,
-            },
-            name: name.into(),
-        }
-    }
 }
 
 impl fmt::Display for ChannelKey {
@@ -82,15 +57,6 @@ impl fmt::Display for ChannelKey {
         match &self.scope {
             ChannelScope::Global => write!(f, "{}", self.name),
             ChannelScope::Patch(patch_id) => write!(f, "{} (patch {})", self.name, patch_id),
-            ChannelScope::Instance {
-                patch_id,
-                frame_id,
-                instance,
-            } => write!(
-                f,
-                "{} (patch {}, frame {}, instance {})",
-                self.name, patch_id, frame_id, instance.value
-            ),
         }
     }
 }
@@ -108,6 +74,52 @@ struct Subscriber {
 }
 
 impl ModularAgent {
+    /// Opens a stream to the current subscribers. Subscribers added later
+    /// receive future streams only. Only values update the channel.
+    ///
+    /// ```rust,no_run
+    /// # use modular_agent_core::{ChannelKey, ModularAgent, ModuleContext, Result, Value};
+    /// # async fn example(ma: ModularAgent) -> Result<()> {
+    /// let mut stream = ma.open_channel_sequence(&ChannelKey::global("input"), ModuleContext::new()).await?;
+    /// stream.write(Value::integer(1)).await?;
+    /// stream.write(Value::integer(2)).await?;
+    /// stream.finish().await
+    /// # }
+    /// ```
+    pub async fn open_channel_sequence(
+        &self,
+        channel: &ChannelKey,
+        ctx: ModuleContext,
+    ) -> Result<SequenceWriter> {
+        let routes = self.channel_routes(channel, None);
+        SequenceWriter::open(self, ctx, routes, Some(channel.clone()), None).await
+    }
+
+    fn channel_routes(&self, channel: &ChannelKey, value: Option<Value>) -> Vec<Route> {
+        let mut channels = self.channels.lock();
+        let cell = if let Some(value) = value {
+            let cell = channels.entry(channel.clone()).or_default();
+            cell.value = Some(value);
+            cell
+        } else if let Some(cell) = channels.get(channel) {
+            cell
+        } else {
+            return Vec::new();
+        };
+        cell.subscribers
+            .iter()
+            .map(|s| Route::subscription(channel, &s.module_id, s.queue.clone()))
+            .collect()
+    }
+
+    pub(crate) fn set_channel_value(&self, channel: &ChannelKey, value: Value) {
+        self.channels
+            .lock()
+            .entry(channel.clone())
+            .or_default()
+            .value = Some(value);
+    }
+
     /// Writes a value to a channel.
     ///
     /// The value becomes the channel's current value and is delivered to
@@ -130,40 +142,8 @@ impl ModularAgent {
     /// # }
     /// ```
     pub async fn write_channel(&self, channel: &ChannelKey, ctx: ModuleContext, value: Value) {
-        #[cfg(feature = "structured-execution")]
-        if let Some(scope) = ctx.execution() {
-            scope.fail(crate::Error::ExecutionContract(
-                "typed executions cannot write legacy channels".into(),
-            ));
-            return;
-        }
-        let subscribers: Vec<(String, Arc<EdgeQueue>)> = {
-            let mut channels = self.channels.lock();
-            let cell = channels.entry(channel.clone()).or_default();
-            cell.value = Some(value.clone());
-            cell.subscribers
-                .iter()
-                .map(|s| (s.module_id.clone(), s.queue.clone()))
-                .collect()
-        };
-
-        // First pass without waiting, so one full queue does not delay the
-        // subscribers that have room.
-        let mut full = Vec::new();
-        for (module_id, queue) in subscribers {
-            if let Err((ctx, value)) = queue.try_push(ctx.clone(), value.clone()) {
-                full.push((module_id, queue, ctx, value));
-            }
-        }
-        let stall_after = self.stall_threshold();
-        for (module_id, queue, ctx, value) in full {
-            queue
-                .push(ctx, value, stall_after, || {
-                    log::warn!("Delivery stalled on channel {} -> {}", channel, module_id);
-                })
-                .await;
-        }
-
+        let routes = self.channel_routes(channel, Some(value.clone()));
+        message::deliver(self, &routes, &ctx, Part::Value(&value)).await;
         self.emit_channel_updated(channel.clone(), value);
     }
 
@@ -176,7 +156,8 @@ impl ModularAgent {
     }
 
     /// Subscribes a module to a channel: values written to it from now on
-    /// arrive at the module's `process()` on `port`, like any other input.
+    /// arrive on `port` like any other input. Already open streams keep
+    /// their original set of subscribers.
     ///
     /// Call it from the module's `start()` (or later, while it runs) and
     /// [`unsubscribe_channel`](Self::unsubscribe_channel) from `stop()`.
@@ -241,28 +222,10 @@ impl ModularAgent {
         }
     }
 
-    /// Forgets the channels of a patch and of its instances, values
-    /// included.
+    /// Forgets the channels of a patch, values included.
     pub(crate) fn remove_patch_channels(&self, patch_id: &str) {
-        self.channels.lock().retain(|key, _| match &key.scope {
-            ChannelScope::Global => true,
-            ChannelScope::Patch(id) | ChannelScope::Instance { patch_id: id, .. } => id != patch_id,
-        });
-    }
-
-    /// Forgets the channels of one instance of a frame, values included.
-    pub(crate) fn remove_instance_channels(
-        &self,
-        patch_id: &str,
-        frame_id: &str,
-        instance: &InstanceId,
-    ) {
-        self.channels.lock().retain(|key, _| {
-            !matches!(
-                &key.scope,
-                ChannelScope::Instance { patch_id: id, frame_id: frame, instance: other }
-                    if id == patch_id && frame == frame_id && other == instance
-            )
-        });
+        self.channels
+            .lock()
+            .retain(|key, _| !matches!(&key.scope, ChannelScope::Patch(id) if id == patch_id));
     }
 }

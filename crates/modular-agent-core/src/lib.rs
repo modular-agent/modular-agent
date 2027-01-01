@@ -22,6 +22,23 @@
 //! Implement the [`AsModule`] trait to create custom modules, or use the
 //! `#[modular_agent]` macro for declarative module definitions.
 //!
+//! ### Streams
+//!
+//! Every single send is a one-value stream. Use [`ModuleOutput::open_sequence`]
+//! or [`ModularAgent::open_channel_sequence`] to send zero or more values and
+//! finish explicitly. Implement [`AsModule::open_stream`] to supply a separate
+//! [`StreamReceiver`] for each opening, including overlapping streams on one port.
+//!
+//! ### Interpreters
+//!
+//! Applications install language factories with [`ModularAgent::register_interpreter`].
+//! A module saves only [`InterpreterConfig`] and supplies its own [`InterpreterPurpose`]
+//! to [`ModularAgent::compile_program`]. Use [`ExpressionBinding::configure`]
+//! and [`ExpressionBinding::start_stream`] for synchronous expressions. Call
+//! [`Program::start`] once per script module run or control call.
+//! Scripts emit values through [`ScriptHost`]. Control calls receive a [`Host`]
+//! for authorized operations.
+//!
 //! ### Patches
 //!
 //! Patches are collections of modules and their connections, defined in JSON format.
@@ -36,62 +53,31 @@
 //!
 //! - `file` - File handling support (enabled by default)
 //! - `image` - Image processing with photon-rs (enabled by default)
-//! - `llm` - LLM integration with Message/ToolCall types (enabled by default)
-//! - `mcp` - Model Context Protocol integration (enabled by default)
-//! - `http` - HTTP routes that crates add to the host's server
 //! - `mcp-server` - Built-in MCP server exposing flow-editing tools over streamable HTTP
+//! - `workspace` - Workspace settings and patch management
 //! - `test-utils` - Testing utilities including TestProbeModule
-//! - `structured-execution` - Structured child calls, managed streams and scoped state (opt-in)
 
 mod channel;
 mod channel_module;
-#[cfg(feature = "structured-execution")]
-mod composition;
 mod config;
 mod context;
 mod definition;
-mod delivery;
 mod edge;
 mod env;
 mod error;
-#[cfg(feature = "structured-execution")]
-mod execution;
-#[cfg(feature = "structured-execution")]
-mod execution_local;
-#[cfg(feature = "structured-execution")]
-mod execution_queue;
-mod flow_local;
 mod id;
-mod instance;
-mod instance_module;
-#[cfg(feature = "structured-execution")]
-mod managed_stream;
+mod interpreter;
 mod message;
 mod modular_agent;
 mod module;
-#[cfg(feature = "structured-execution")]
-mod module_scope;
 mod output;
 mod patch;
 mod registry;
-mod resource;
 mod runtime;
-mod saved;
+mod sequence;
 mod spec;
 mod stream;
 mod value;
-
-#[cfg(feature = "http")]
-pub mod http;
-#[cfg(feature = "llm")]
-pub mod llm;
-#[cfg(feature = "llm")]
-pub mod session;
-pub mod tool;
-pub mod trace;
-
-#[cfg(feature = "mcp")]
-pub mod mcp;
 
 #[cfg(feature = "mcp-server")]
 pub mod mcp_server;
@@ -108,9 +94,6 @@ pub use async_trait::async_trait;
 // re-export photon_rs
 #[cfg(feature = "image")]
 pub use photon_rs::{self, PhotonImage};
-
-// re-export im
-pub use im;
 
 // re-export CancellationToken (used by ModuleContext and ModularAgent cancellation APIs)
 pub use tokio_util::sync::CancellationToken;
@@ -131,55 +114,26 @@ pub extern crate self as modular_agent_core;
 pub use modular_agent_macros::modular_agent;
 
 pub use channel::{ChannelKey, ChannelScope};
-#[cfg(feature = "structured-execution")]
-pub use composition::{
-    BranchResult, CallBody, CallHandle, CallResult, FailurePolicy, GroupOptions, GroupResult,
-    OutputSubflowCall, ResultOrder, StreamCollector, SubflowCall, SubflowPort, call_body,
-};
 pub use config::{ModuleConfigs, ModuleConfigsMap};
-#[cfg(feature = "structured-execution")]
-pub use context::InputOrigin;
 pub use context::ModuleContext;
 pub use definition::{ModuleConfigSpec, ModuleConfigSpecs, ModuleDefinition, ModuleDefinitions};
 pub use edge::{DEFAULT_EDGE_CAPACITY, EdgePolicy, PortPolicy};
 pub use env::{CONFIG_DIR_ENV, CONFIG_DIR_NAME, expand_vars, user_config_dir};
 pub use error::{Error, Result};
-#[cfg(feature = "structured-execution")]
-pub use execution::{ExecutionHandle, ExecutionId, ExecutionOutcome, ExecutionScope};
-#[cfg(feature = "structured-execution")]
-pub use execution_local::ExecutionLocal;
-#[cfg(feature = "structured-execution")]
-pub use execution_queue::{
-    AdmissionPolicy, ExecutionPolicy, ExecutionQueue, ExecutionQueueOptions, RequestHandle,
-    RequestResult,
-};
-pub use flow_local::{FLOW_LOCAL_DEFAULT_CAPACITY, FlowLocal};
-pub use instance::{InstanceId, InstanceInfo, InstanceKey, InstanceLifetime, ScopedInstance};
-#[cfg(feature = "llm")]
-pub use llm::{
-    ContentBlock, Message, MessageContent, MessageEvent, ToolCall, ToolCallFunction, Usage,
-    estimate_context_tokens, estimate_message_tokens,
-};
-#[cfg(feature = "structured-execution")]
-pub use managed_stream::{
-    StreamHandle, StreamId, StreamInput, StreamNotification, StreamOutcome, StreamReceiver,
+pub use interpreter::{
+    ControlExecution, Execution, ExecutionContext, ExpressionBinding, ExpressionExecution, Host,
+    Interpreter, InterpreterConfig, InterpreterPurpose, Program, ProgramBinding, ScriptExecution,
+    ScriptHost, StreamExpression,
 };
 pub use modular_agent::{EventEnvelope, ModularAgent, ModularAgentEvent, QueueDepth, SharedModule};
 pub use module::{
-    AsModule, HasModuleData, Module, ModuleData, ModuleLogLevel, ModuleStatus, new_module_boxed,
+    AsModule, HasModuleData, Module, ModuleData, ModuleEditError, ModuleEditResult, ModuleLogLevel,
+    ModuleStatus, new_module_boxed,
 };
-#[cfg(feature = "structured-execution")]
-pub use module_scope::ModuleScope;
 pub use output::ModuleOutput;
 pub use patch::{Patch, PatchInfo, validate_patch_name};
 pub use registry::ModuleRegistration;
-pub use resource::{Resource, ResourceOptions};
-pub use saved::{
-    DirSavedStore, InMemorySavedStore, Saved, SavedAddress, SavedInstance, SavedJournal, SavedSlot,
-    SavedStore,
-};
-#[cfg(feature = "llm")]
-pub use session::{SessionEntry, build_context, build_context_with_ids, build_history};
-pub use spec::{ConnectionSpec, FrameSpec, ModuleSpec, PatchSpec, PatchSpecs};
+pub use sequence::{SequenceWriter, StreamReceiver, StreamStart};
+pub use spec::{ConnectionSpec, ModuleSpec, PatchSpec, PatchSpecs};
 pub use stream::StreamEvent;
-pub use value::{Value, ValueMap, parse_index};
+pub use value::{Value, ValueArray, ValueMap, ValueObject, parse_index};

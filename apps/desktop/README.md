@@ -19,7 +19,7 @@
 
 </div>
 
-Build AI workflows like a modular synth — patch extensible modules together visually into real-time pipelines. LLMs, databases, web scrapers, messaging, and more. Privacy-first, no cloud required.
+Connect modules on a canvas to transform and display incoming values in real time.
 
 [English](README.md) | [日本語](README_ja.md)
 
@@ -27,14 +27,14 @@ Build AI workflows like a modular synth — patch extensible modules together vi
 <img alt="Workflow Editor" width="800" src="doc/images/screenshot_editor.jpg">
 </div>
 
-Modular Agent Desktop is the visual editor for [Modular Agent](../../README.md) patches. This README is aimed at developers building and extending the app — for **usage**, head to the [documentation site](https://modular-agent.github.io/docs/): [Installation](https://modular-agent.github.io/docs/getting-started/installation/), [Your First Patch](https://modular-agent.github.io/docs/getting-started/first-patch/), [Using the Chat Module](https://modular-agent.github.io/docs/getting-started/chat-patch/).
+Modular Agent Desktop is the visual editor for [Modular Agent](../../README.md) patches. This README is aimed at developers building and extending the app — for **usage**, head to the [documentation site](https://modular-agent.github.io/docs/): [Installation](https://modular-agent.github.io/docs/getting-started/installation/), [Your First Patch](https://modular-agent.github.io/docs/getting-started/first-patch/).
 
 ## Features
 
 ### Modules
 
 - ⚡ **Stream-Based Data Flow** — Real-time data streaming between modules
-- 🤖 **Module Libraries** — LLM, Web/HTTP, messaging, databases, screen capture, and more; see the [full list](../../README.md#module-libraries)
+- **Module libraries** — [Standard modules](../../crates/modular-agent-std) for inputs, arrays, objects, text, display and logging
 - 🧩 **Extensible** — Add module packages as Rust crates, with optional [custom node UIs](#custom-node-uis)
 
 ### Runtime
@@ -83,16 +83,14 @@ Other npm scripts: `npm run check` (svelte-check), `npm run format` (prettier), 
 
 ## Custom Build (ma-config)
 
-The default build links the in-tree module crates ([modular-agent-std](../../crates/modular-agent-std), [modular-agent-llm](../../crates/modular-agent-llm)). More module packages — web scraping, messaging, databases, screen capture, script modules — are added at build time:
+The default build links [modular-agent-std](../../crates/modular-agent-std) and [modular-agent-llm](../../crates/modular-agent-llm). Existing [external modules](../../custom_modules/README.md) are incompatible with 0.37.0.
+To change the selection of bundled modules, run the wizard from `apps/desktop`.
 
-1. Clone the module repositories you want into `custom_modules/` at the repository root. See [custom_modules/README.md](../../custom_modules/README.md) for the repository list.
-2. Run the **ma-config** TUI wizard to select modules and per-crate features (only cloned modules are offered):
+```bash
+cargo run --manifest-path ../../tools/ma-config/Cargo.toml -- desktop
+```
 
-   ```bash
-   cargo run --manifest-path ../../tools/ma-config/Cargo.toml -- desktop
-   ```
-
-3. Rebuild with `npm run tauri dev` or `npm run tauri build`.
+Rebuild with `npm run tauri dev` or `npm run tauri build`.
 
 How it works:
 
@@ -136,7 +134,7 @@ src-tauri/src/                # Rust backend
 
 ### Frontend ↔ Backend
 
-The frontend calls Rust commands through Tauri's `invoke()` (wrapped in `src/lib/modular_agent.ts`), which reach the engine via `tauri-plugin-modular-agent`. On the way back, `observer.rs` subscribes to engine `ModularAgentEvent`s and relays them as Tauri events: `ma:module_config_updated`, `ma:module_error`, `ma:module_in`, `ma:module_out`, `ma:module_spec_updated` for per-module activity, and `ma:patch_list_changed`, `ma:patch_structure_changed`, `ma:patch_removed`, `ma:patch_renamed`, `ma:patch_running_changed` for patch lifecycle. Every payload carries an `origin` (`"desktop"`, `"mcp"`, …) so the frontend can tell its own echoes from external edits.
+The frontend calls Rust commands through Tauri's `invoke()` (wrapped in `src/lib/modular_agent.ts`), which reach the engine via `tauri-plugin-modular-agent`. On the way back, `observer.rs` subscribes to engine `ModularAgentEvent`s and relays them as Tauri events: `ma:module_config_updated`, `ma:module_error`, `ma:module_in`, `ma:module_spec_updated` for per-module activity, and `ma:patch_list_changed`, `ma:patch_structure_changed`, `ma:patch_removed`, `ma:patch_renamed`, `ma:patch_running_changed` for patch lifecycle. Every payload carries an `origin` (`"desktop"`, `"mcp"`, …) so the frontend can tell its own echoes from external edits.
 
 ### Editor Internals
 
@@ -159,10 +157,9 @@ Patches are JSON files under `.modular_agent/patches/` in the workspace — `~/.
 - **Workspace settings** — the auto-start list, module settings and MCP server settings are saved in `settings.json` in the workspace's `.modular_agent/`, next to `patches/`. When the workspace is the home directory, that file is `~/.modular_agent/settings.json`, and the same workspace runs unchanged under `ma serve --workspace ~`. A module setting can reference an environment variable as `${VAR}`; it is stored as written and replaced with the variable's value when applied. Relative file paths in patches resolve against the workspace.
 - **Choosing the workspace** — the app opens the workspace it had open last. On the first launch, or when that folder is gone, it asks for a folder instead; cancelling the dialog starts nothing. `--workspace <dir>` opens that directory (`npm run tauri dev -- -- -- --workspace <dir>` in development) and makes it the last one opened; a directory that does not exist is an error, and the app exits without creating it. The workspace menu in the title bar switches to another folder, to the home directory, or to one opened recently; switching restarts the app, so running patches stop. Patches, `settings.json` and the auto-start list are read from and written to the workspace's `.modular_agent/`.
 - **One workspace at a time** — starting the app while it is running brings its window to the front, whatever workspace the new launch names. To try something out next to the everyday app, start it with the `MA_CONFIG_DIR` environment variable set to another directory: that is a separate user config directory, with its own settings and its own record of the last workspace.
-- **User and workspace settings** — `~/.modular_agent/settings.json` is the base as the user settings: the workspace's `settings.json` overrides it key by key, and a "Save to: User | Workspace" switch on the MCP Server and module sections of the Settings dialog chooses the file an edit goes to. The auto-start list is always the workspace's own, and the other settings in the dialog are shared by every workspace. `~/.modular_agent/models.json` is read as well, under the workspace's own `.modular_agent/models.json`.
+- **User and workspace settings** — `~/.modular_agent/settings.json` is the base as the user settings: the workspace's `settings.json` overrides it key by key, and a "Save to: User | Workspace" switch on the MCP Server and module sections of the Settings dialog chooses the file an edit goes to. The auto-start list is always the workspace's own, and the other settings in the dialog are shared by every workspace.
 - **Starting at login** — "Auto Start on System Boot" in Settings makes the app start at login and open the workspace it was turned on in, not the one opened last. Turning it on in another workspace moves it there.
 - **Settings on the command line** — `--settings <file-or-json>` takes a JSON object in the `settings.json` format, or the path of a file holding one. It overrides both the user and the workspace settings and is never written to a file; the Settings dialog shows what it sets as read-only.
-- **LLM providers** — endpoints, API keys and model limits for the LLM modules are configured by hand in `~/.modular_agent/models.json` ([format](../../crates/modular-agent-llm/README.md#modelsjson)), which also defines OpenAI-compatible servers such as LM Studio as providers of their own. The file is read once, so restart the app after editing it.
 - **System tray** — closing the window keeps the app and running patches alive in the tray.
 
 ## MCP Server
@@ -174,7 +171,7 @@ claude mcp add --transport http modular-agent http://127.0.0.1:8765/mcp \
     --header "Authorization: Bearer <token>"
 ```
 
-The server binds `127.0.0.1` only, and edits made over MCP appear on the open canvas live. While it is enabled, the same port and token also serve `/v1`, the [Chat Completions endpoint](../../crates/modular-agent-llm/README.md#serving-a-patch-to-a-chat-ui-chat-completions-endpoint) of the patches that have a Chat Completions Listener. See the [core README](../../crates/modular-agent-core/README.md#external-agent-editing-mcp-server) for the tool list and semantics.
+The server binds `127.0.0.1` only, and edits made over MCP appear on the open canvas live. See the [core README](../../crates/modular-agent-core/README.md#external-agent-editing-mcp-server) for the tool list and semantics.
 
 ## Custom Node UIs
 

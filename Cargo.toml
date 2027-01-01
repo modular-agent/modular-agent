@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/modular-agent-macros",
     "crates/modular-agent-core",
+    "crates/modular-agent-javascript",
     "crates/modular-agent-std",
     "crates/modular-agent-llm",
     "crates/tauri-plugin-modular-agent",
@@ -15,7 +16,7 @@ members = [
 exclude = ["tools/ma-config"]
 
 [workspace.package]
-version = "0.36.0"
+version = "0.37.0"
 edition = "2024"
 authors = ["Akira Ishino <akira@lumilab.jp>"]
 license = "Apache-2.0"
@@ -24,25 +25,22 @@ repository = "https://github.com/modular-agent/modular-agent"
 [workspace.dependencies]
 # In-tree crates: `path` is what the workspace builds against, `version` is what
 # a published crate records for its dependents. All in-tree crates share
-# `workspace.package.version`; keep these in step with it. std and llm are not
-# listed: ma-config writes the apps' lines for them as path dependencies, since
-# a feature selection cannot narrow a workspace entry that keeps the defaults.
-modular-agent-macros = { version = "0.36.0", path = "crates/modular-agent-macros" }
-modular-agent-core = { version = "0.36.0", path = "crates/modular-agent-core" }
-tauri-plugin-modular-agent = { version = "0.36.0", path = "crates/tauri-plugin-modular-agent" }
+# `workspace.package.version`; keep these in step with it.
+modular-agent-macros = { version = "0.37.0", path = "crates/modular-agent-macros" }
+modular-agent-core = { version = "0.37.0", path = "crates/modular-agent-core" }
+modular-agent-javascript = { version = "0.37.0", path = "crates/modular-agent-javascript" }
+modular-agent-std = { version = "0.37.0", path = "crates/modular-agent-std" }
+modular-agent-llm = { version = "0.37.0", path = "crates/modular-agent-llm" }
+tauri-plugin-modular-agent = { version = "0.37.0", path = "crates/tauri-plugin-modular-agent" }
 
-# Shared external dependencies. Crates whose feature sets diverge (tokio,
-# reqwest) keep their own entries.
+# Shared external dependencies. Crates whose feature sets diverge (e.g. tokio) keep their own entries.
 async-trait = "0.1"
 # The MCP server hands hosts an axum Router, so core and the hosts that serve
 # it must agree on the axum version.
 axum = "0.8"
-im = { version = "15.1.0", features = ["serde"] }
+imbl = { version = "=7.1.0", features = ["serde"] }
 log = "0.4"
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-# default-features = false: the libraries only emit; the subscriber is the
-# host's choice.
-tracing = { version = "0.1", default-features = false, features = ["std"] }

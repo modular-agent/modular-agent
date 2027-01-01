@@ -1,9 +1,8 @@
 use std::vec;
 
-use im::hashmap;
 use modular_agent_core::{
     AsModule, Error, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
-    Result, Value, async_trait, modular_agent,
+    Result, Value, async_trait, modular_agent, value_object,
 };
 
 const CATEGORY: &str = "Std/Display";
@@ -95,11 +94,11 @@ impl AsModule for DebugValueModule {
         let ctx_json =
             serde_json::to_value(&ctx).map_err(|e| Error::InvalidValue(e.to_string()))?;
         let ctx = Value::from_json(ctx_json)?;
-        let debug_value = Value::object(hashmap! { "ctx".into() => ctx, "value".into() => value });
+        let debug_value = Value::object(value_object! { "ctx" => ctx, "value" => value });
         if self.configs()?.get_bool_or_default(CONFIG_SAVE_VALUE) {
             self.set_config(DISPLAY_VALUE.to_string(), debug_value.clone())?;
         } else {
-            self.set_config(DISPLAY_VALUE.to_string(), Value::object(hashmap! {}))?;
+            self.set_config(DISPLAY_VALUE.to_string(), Value::object(value_object! {}))?;
         }
         self.emit_config_updated(DISPLAY_VALUE, debug_value);
         Ok(())

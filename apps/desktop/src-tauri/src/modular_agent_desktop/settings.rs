@@ -1,19 +1,13 @@
 use anyhow::{Context as _, Result, anyhow, bail};
-use modular_agent_core::http::{HttpAccess, http_router};
 use modular_agent_core::indexmap::IndexMap;
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
 use modular_agent_core::workspace::{OpenOptions, Settings, SettingsSource, Workspace};
-use modular_agent_core::{CancellationToken, DirSavedStore, expand_vars, user_config_dir};
+use modular_agent_core::{CancellationToken, expand_vars, user_config_dir};
 use parking_lot::Mutex;
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use std::{
-    collections::HashMap,
-    net::Ipv4Addr,
-    ops::Not,
-    sync::{Arc, LazyLock},
-};
+use std::{collections::HashMap, net::Ipv4Addr, ops::Not, sync::LazyLock};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_modular_agent::ModularAgentExt;
 use tauri_plugin_store::StoreExt;
@@ -118,7 +112,7 @@ fn init_core_settings(app: &AppHandle) -> Result<()> {
         json_merge(&mut value, store_value.clone());
 
         core_settings = serde_json::from_value(value).unwrap_or_else(|e| {
-            tracing::error!("Failed to load core settings: {}", e);
+            log::error!("Failed to load core settings: {}", e);
             CoreSettings::default()
         });
     } else {
@@ -148,8 +142,6 @@ fn init_workspace(app: &AppHandle) -> Result<()> {
     };
     let workspace = Workspace::open(&dir, options)
         .with_context(|| format!("Failed to open workspace {}", dir.display()))?;
-    app.ma()
-        .set_saved_store(Arc::new(DirSavedStore::new(workspace.saved_dir())));
     app.manage(Mutex::new(workspace));
     Ok(())
 }
@@ -159,7 +151,7 @@ pub fn save_workspace(app: &AppHandle) {
     let workspace = app.state::<Mutex<Workspace>>();
     let workspace = workspace.lock();
     if let Err(e) = workspace.save(workspace.own_source()) {
-        tracing::error!("Failed to save workspace settings: {}", e);
+        log::error!("Failed to save workspace settings: {}", e);
     }
 }
 
@@ -169,7 +161,7 @@ pub fn save_workspace(app: &AppHandle) {
 pub fn apply_workspace_global_configs(app: &AppHandle) {
     let workspace = app.state::<Mutex<Workspace>>();
     for warning in workspace.lock().apply_global_configs(app.ma()) {
-        tracing::warn!("Settings: {}", warning);
+        log::warn!("Settings: {}", warning);
     }
 }
 
@@ -265,8 +257,8 @@ impl RunningMcpServer {
         self.handle.stop().await;
         self.shutdown.cancel();
         match self.server.await {
-            Ok(Err(e)) => tracing::error!("MCP server error: {}", e),
-            Err(e) => tracing::warn!("MCP server task join error: {}", e),
+            Ok(Err(e)) => log::error!("MCP server error: {}", e),
+            Err(e) => log::warn!("MCP server task join error: {}", e),
             Ok(Ok(())) => {}
         }
     }
@@ -315,7 +307,7 @@ fn store_new_token(app: &AppHandle) -> Result<String> {
 /// Start the MCP server on app launch if enabled in settings.
 pub async fn init_mcp_server(app: &AppHandle) {
     if let Err(e) = apply_mcp_server(app).await {
-        tracing::error!("Failed to start MCP server: {}", e);
+        log::error!("Failed to start MCP server: {}", e);
     }
 }
 
@@ -330,7 +322,7 @@ pub async fn apply_mcp_server(app: &AppHandle) -> Result<()> {
 
     if let Some(server) = guard.take() {
         server.stop().await;
-        tracing::info!("MCP server stopped");
+        log::info!("MCP server stopped");
     }
 
     let mcp = app.state::<Mutex<Workspace>>().lock().mcp_server();
@@ -352,19 +344,8 @@ pub async fn apply_mcp_server(app: &AppHandle) -> Result<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .with_context(|| format!("Failed to bind MCP server to port {port}"))?;
-    let shutdown = CancellationToken::new();
-    // The routes of the linked modules (the llm crate's /v1) share the port
-    // and the token.
-    let module_routes = http_router(
-        app.ma().clone(),
-        HttpAccess {
-            token: config.token.clone(),
-            ..Default::default()
-        },
-        shutdown.clone(),
-    );
     let (router, handle) = mcp_router(app.ma().clone(), config);
-    let router = router.merge(module_routes);
+    let shutdown = CancellationToken::new();
     let server = tokio::spawn(
         axum::serve(listener, router)
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
@@ -375,7 +356,7 @@ pub async fn apply_mcp_server(app: &AppHandle) -> Result<()> {
         shutdown,
         server,
     });
-    tracing::info!("MCP server started on http://127.0.0.1:{}/mcp", port);
+    log::info!("MCP server started on http://127.0.0.1:{}/mcp", port);
 
     Ok(())
 }

@@ -218,6 +218,43 @@ async fn test_update_module_spec_spec_only_emit_rules() {
 }
 
 #[tokio::test]
+async fn malformed_config_rejects_the_entire_edit_before_storage() {
+    let ma = ModularAgent::init().unwrap();
+    let patch_id = ma
+        .add_patch(ma::PatchSpec {
+            modules: vec![
+                ma::ModuleSpec {
+                    id: "live".into(),
+                    def_name: EXT_OUT_DEF.into(),
+                    ..Default::default()
+                },
+                ma::ModuleSpec {
+                    id: "orphan".into(),
+                    def_name: "no_such::Definition".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    let mut rx = ma.subscribe();
+    for module in ma.get_patch_spec(&patch_id).await.unwrap().modules {
+        // The extension field sorts before configs. No key should be committed.
+        let patch = serde_json::json!({"caption": "new", "configs": 42});
+        let result = ma.edit_module_spec(&module.id, &patch).await;
+        assert!(matches!(result, Err(ma::ModuleEditError::Rejected(_))));
+    }
+    for module in ma.get_patch_spec(&patch_id).await.unwrap().modules {
+        assert!(!module.extensions.contains_key("caption"));
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    ma.quit();
+}
+
+#[tokio::test]
 async fn test_set_module_configs_spec_only_emit_rules() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
@@ -294,8 +331,7 @@ async fn test_update_module_spec_announces_dynamic_config_changes() {
         Err(broadcast::error::TryRecvError::Empty)
     ));
 
-    // A patch the module rejects after committing it (Switch stores an
-    // unparsable condition as never-matching) must return the error AND
+    // A patch the module rejects after committing it must return the error AND
     // still announce the spec change - the value is in the live spec.
     let bad = serde_json::json!({ "configs": { "c2": crate::common::modules::INVALID_CONDITION } });
     ma.update_module_spec(&module_id, &bad)
@@ -367,38 +403,6 @@ async fn test_wire_delivery_to_config_port_emits_config_updated() {
         envelope.event,
         ModularAgentEvent::ModuleConfigUpdated(_, _, ref v) if v == &Value::integer(7)
     ));
-    assert_eq!(envelope.origin, None);
-
-    ma.stop_patch(&patch_id).await.unwrap();
-    ma.quit();
-}
-
-#[tokio::test]
-async fn test_output_emits_module_out_without_connections() {
-    let ma = ModularAgent::init().unwrap();
-    ma.ready().await.unwrap();
-
-    let patch_id = ma.new_patch().unwrap();
-    let in_id = ma
-        .add_module(patch_id.clone(), ext_module_spec(&ma, EXT_IN_DEF, "out_in"))
-        .await
-        .unwrap();
-    ma.start_patch(&patch_id).await.unwrap();
-    let mut rx = ma.subscribe();
-
-    ma.write_channel(
-        &ChannelKey::global("out_in"),
-        ModuleContext::new(),
-        Value::integer(1),
-    )
-    .await;
-
-    // The event says the module sent the value, not that anything took it.
-    let envelope = expect_event(
-        &mut rx,
-        |e| matches!(e, ModularAgentEvent::ModuleOut(id, port) if id == &in_id && port == "value"),
-    )
-    .await;
     assert_eq!(envelope.origin, None);
 
     ma.stop_patch(&patch_id).await.unwrap();

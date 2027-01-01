@@ -13,20 +13,13 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::modular_agent_desktop::app::parent_patch_path;
 
-/// Log node records: the same target as the ma CLI, so RUST_LOG filters
-/// carry over.
-const TARGET_PATCH: &str = "modular_agent::patch";
-
 const EMIT_MODULE_CONFIG_UPDATED: &str = "ma:module_config_updated";
+const EMIT_MODULE_CONFIG_ERRORS_CHANGED: &str = "ma:module_config_errors_changed";
 const EMIT_MODULE_ERROR: &str = "ma:module_error";
 const EMIT_MODULE_IN: &str = "ma:module_in";
-const EMIT_MODULE_OUT: &str = "ma:module_out";
 const EMIT_MODULE_SPEC_UPDATED: &str = "ma:module_spec_updated";
 const EMIT_MODULE_STATUS_CHANGED: &str = "ma:module_status_changed";
-const EMIT_PATCH_ADDED: &str = "ma:patch_added";
-const EMIT_PATCH_SAVED: &str = "ma:patch_saved";
 const EMIT_PATCH_STRUCTURE_CHANGED: &str = "ma:patch_structure_changed";
-const EMIT_PATCH_INSTANCES_CHANGED: &str = "ma:patch_instances_changed";
 const EMIT_PATCH_LIST_CHANGED: &str = "ma:patch_list_changed";
 const EMIT_PATCH_REMOVED: &str = "ma:patch_removed";
 const EMIT_PATCH_RENAMED: &str = "ma:patch_renamed";
@@ -63,11 +56,11 @@ pub fn start_modular_agent_observer(ma: &ModularAgent, app: AppHandle) {
                 Ok(EventEnvelope { origin, event }) => {
                     let origin = origin.map(|o| o.to_string());
                     handle_event(&app, &throttle, origin, event).unwrap_or_else(|e| {
-                        tracing::error!("Failed to emit Tauri event: {}", e);
+                        log::error!("Failed to emit Tauri event: {}", e);
                     });
                 }
                 Err(RecvError::Lagged(n)) => {
-                    tracing::warn!("ModularAgent event listener lagged by {} events.", n);
+                    log::warn!("ModularAgent event listener lagged by {} events.", n);
                 }
                 Err(RecvError::Closed) => {
                     break; // Channel closed, exit the loop
@@ -87,6 +80,9 @@ fn handle_event(
         ModularAgentEvent::ModuleConfigUpdated(module_id, key, value) => {
             throttled_module_config_updated(app, throttle, origin, module_id, key, value)?;
         }
+        ModularAgentEvent::ModuleConfigErrorsChanged { patch_id } => {
+            app.emit(EMIT_MODULE_CONFIG_ERRORS_CHANGED, patch_id)?;
+        }
         ModularAgentEvent::ModuleError(module_id, message) => {
             emit_module_error(app, origin, module_id, message)?;
         }
@@ -95,27 +91,17 @@ fn handle_event(
             level,
             message,
         } => {
-            // The level of a tracing event is fixed where it is written.
-            match level {
-                ModuleLogLevel::Error => {
-                    tracing::error!(target: TARGET_PATCH, "{module_id}: {message}")
-                }
-                ModuleLogLevel::Warn => {
-                    tracing::warn!(target: TARGET_PATCH, "{module_id}: {message}")
-                }
-                ModuleLogLevel::Info => {
-                    tracing::info!(target: TARGET_PATCH, "{module_id}: {message}")
-                }
-                ModuleLogLevel::Debug => {
-                    tracing::debug!(target: TARGET_PATCH, "{module_id}: {message}")
-                }
-            }
+            // Same target as the ma CLI, so RUST_LOG-style filters carry over.
+            let level = match level {
+                ModuleLogLevel::Error => log::Level::Error,
+                ModuleLogLevel::Warn => log::Level::Warn,
+                ModuleLogLevel::Info => log::Level::Info,
+                ModuleLogLevel::Debug => log::Level::Debug,
+            };
+            log::log!(target: "modular_agent::patch", level, "{module_id}: {message}");
         }
         ModularAgentEvent::ModuleIn(module_id, connection) => {
             emit_module_in(app, origin, module_id, connection)?;
-        }
-        ModularAgentEvent::ModuleOut(module_id, port) => {
-            emit_module_out(app, origin, module_id, port)?;
         }
         ModularAgentEvent::ModuleSpecUpdated(module_id) => {
             emit_module_spec_updated(app, origin, module_id)?;
@@ -126,15 +112,11 @@ fn handle_event(
         ModularAgentEvent::PatchStructureChanged { patch_id } => {
             emit_patch_structure_changed(app, origin, patch_id)?;
         }
-        ModularAgentEvent::PatchInstancesChanged { patch_id } => {
-            emit_patch_instances_changed(app, patch_id)?;
-        }
-        ModularAgentEvent::PatchAdded { patch_id, name } => {
+        ModularAgentEvent::PatchAdded {
+            name: Some(name), ..
+        } => {
             // Named patches appear in the sidebar; refresh their parent folder.
-            if let Some(name) = &name {
-                emit_patch_list_changed(app, origin.clone(), parent_patch_path(name))?;
-            }
-            emit_patch_added(app, origin, patch_id, name)?;
+            emit_patch_list_changed(app, origin, parent_patch_path(&name))?;
         }
         ModularAgentEvent::PatchRemoved { patch_id, name } => {
             // Drop accumulated throttle state. The observer can't map module
@@ -166,14 +148,10 @@ fn handle_event(
             }
             emit_patch_list_changed(app, origin, new_parent)?;
         }
-        ModularAgentEvent::PatchSaved { patch_id, name } => {
-            emit_patch_list_changed(app, origin.clone(), parent_patch_path(&name))?;
-            emit_patch_saved(app, origin, patch_id, name)?;
+        ModularAgentEvent::PatchSaved { patch_id: _, name } => {
+            emit_patch_list_changed(app, origin, parent_patch_path(&name))?;
         }
-        // No view shows these.
-        ModularAgentEvent::DeliveryStalled { .. }
-        | ModularAgentEvent::QueueDepths(_)
-        | ModularAgentEvent::ChannelUpdated { .. } => {}
+        _ => {}
     }
     Ok(())
 }
@@ -251,7 +229,7 @@ fn spawn_config_flush(
         };
         if let Some((origin, value)) = pending {
             emit_module_config_updated(&app, origin, module_id, key, value).unwrap_or_else(|e| {
-                tracing::error!("Failed to emit Tauri event: {}", e);
+                log::error!("Failed to emit Tauri event: {}", e);
             });
         }
     });
@@ -356,30 +334,6 @@ fn emit_module_in(
     .context("Failed to emit module-in message")
 }
 
-fn emit_module_out(
-    app: &AppHandle,
-    origin: Option<String>,
-    module_id: String,
-    port: String,
-) -> Result<()> {
-    #[derive(Clone, Serialize)]
-    struct ModuleOutMessage {
-        origin: Option<String>,
-        module_id: String,
-        port: String,
-    }
-
-    app.emit(
-        EMIT_MODULE_OUT,
-        ModuleOutMessage {
-            origin,
-            module_id,
-            port,
-        },
-    )
-    .context("Failed to emit module-out message")
-}
-
 fn emit_module_spec_updated(
     app: &AppHandle,
     origin: Option<String>,
@@ -414,67 +368,6 @@ fn emit_patch_structure_changed(
         PatchStructureChangedMessage { origin, patch_id },
     )
     .context("Failed to emit patch structure changed message")
-}
-
-fn emit_patch_instances_changed(app: &AppHandle, patch_id: String) -> Result<()> {
-    #[derive(Clone, Serialize)]
-    struct PatchInstancesChangedMessage {
-        patch_id: String,
-    }
-
-    app.emit(
-        EMIT_PATCH_INSTANCES_CHANGED,
-        PatchInstancesChangedMessage { patch_id },
-    )
-    .context("Failed to emit patch instances changed message")
-}
-
-fn emit_patch_added(
-    app: &AppHandle,
-    origin: Option<String>,
-    patch_id: String,
-    name: Option<String>,
-) -> Result<()> {
-    #[derive(Clone, Serialize)]
-    struct PatchAddedMessage {
-        origin: Option<String>,
-        patch_id: String,
-        name: Option<String>,
-    }
-
-    app.emit(
-        EMIT_PATCH_ADDED,
-        PatchAddedMessage {
-            origin,
-            patch_id,
-            name,
-        },
-    )
-    .context("Failed to emit patch added message")
-}
-
-fn emit_patch_saved(
-    app: &AppHandle,
-    origin: Option<String>,
-    patch_id: String,
-    name: String,
-) -> Result<()> {
-    #[derive(Clone, Serialize)]
-    struct PatchSavedMessage {
-        origin: Option<String>,
-        patch_id: String,
-        name: String,
-    }
-
-    app.emit(
-        EMIT_PATCH_SAVED,
-        PatchSavedMessage {
-            origin,
-            patch_id,
-            name,
-        },
-    )
-    .context("Failed to emit patch saved message")
 }
 
 fn emit_patch_removed(

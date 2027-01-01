@@ -86,7 +86,7 @@ All modules should have doc comments following this structure:
 - Implementation notes do not belong in doc comments — no internal type/function references, no "why the code is written this way". Put those in `//` comments or on the `impl` block side
 - Refer to configs and ports by their user-visible names (`sep`, `input`), never by the Rust constant names (`CONFIG_SEP`, `PORT_INPUT`)
 
-**Reference implementations:** `ResponsesModule` (`crates/modular-agent-llm/src/responses.rs`), `SlackPostModule` (`modular-agent-slack/src/modules.rs`)
+See `CounterModule` in `crates/modular-agent-std/src/utils.rs` and `ArrayTakeModule` in `crates/modular-agent-std/src/array.rs` for examples.
 
 ## Description i18n Policy
 
@@ -96,39 +96,6 @@ Policy only — not implemented yet. Do not restructure descriptions in anticipa
 - Translations will ship as package-bundled `locales/<lang>.json` catalogs (module name → title / description / config descriptions), resolved by core as an overlay in `get_module_definitions`. The `ModuleDefinition` data model is unchanged; untranslated keys fall back to English.
 - A catalog format (same shape as Node-RED / VS Code extensions) rather than per-module markdown files, because the translation targets include `title` and config descriptions, not just `description`.
 
-## Sharing
-
-A patch can have frames, and a frame can run as several instances. The modules in a
-frame are copied for each of its instances; the modules in no frame exist once. Whether
-a node is copied is up to where the patch author puts it, so most module types say
-nothing. A type that must exist once says so:
-
-```rust
-#[modular_agent(
-    title = "Watch Directory",
-    category = CATEGORY,
-    shared,
-)]
-```
-
-The flag is about where a flow goes, not about saving resources:
-
-- `shared` — a node exists once in its patch and cannot be put into a frame. For a type
-  that starts flows from outside events (a file watcher, a microphone, a listener): a
-  copy per instance would handle every event once per instance. Also for a type whose
-  node is itself a process-wide endpoint, so that a copy has no meaning: one that
-  registers under a process-wide name (Custom Tool, External In / Out). A patch author
-  connects it to the modules in a frame; the frame's `key` says which instance each of
-  its values goes to.
-- Not for a type that only holds something expensive or exclusive: a connection, a
-  client, a device, a model. Keep that in core's resources, keyed by its configuration
-  (see "DB connection caching") and let the nodes be copied; every node, in any patch,
-  then uses the one resource.
-
-A value that enters a frame without the key the frame asks for is not delivered there,
-and the `output()` that sent it returns an error. Return it from `process()`: it then
-leaves on the module's `err` port.
-
 ## UI Hints
 
 Use `hint(...)` to attach UI presentation metadata at the definition level:
@@ -136,7 +103,7 @@ Use `hint(...)` to attach UI presentation metadata at the definition level:
 ```rust
 #[modular_agent(
     title = "My Module",
-    category = "LLM",
+    category = "Custom",
     hint(color = 3, width = 2, height = 1),
 )]
 ```
@@ -195,48 +162,6 @@ impl AsModule for MyModule {
 }
 ```
 
-## Saved Values
-
-A field of type `Saved<T>` (`T`: serde, `Clone`) holds a value that core saves and gives
-back to the module when it is made again: after the patch is stopped and started, in the
-copy made again for a persistent instance, and in a workspace after the application
-restarts. The macro finds the field by its type; there is nothing to register.
-
-```rust
-#[modular_agent(title = "Counter", category = CATEGORY, inputs = [PORT_IN], outputs = [PORT_COUNT])]
-struct CounterModule {
-    data: ModuleData,
-    count: Saved<i64>,
-}
-
-// new(): the value the field has when nothing is saved for it
-count: Saved::new(0),
-
-// process()
-let n = self.count.get() + 1;
-self.count.set(n);
-```
-
-- The saved value is in the field before `start()` runs, so the module needs no code for
-  the restored case. Do not reset the field in `start()` or `stop()`.
-- `set()` replaces the value whole, and it is written when the call into the module
-  returns (`start`, `process`, `patch_started`, `stop`, `configs_changed`). Keep it small;
-  a value set from a spawned task is not written until one of those calls returns.
-- Where the value is kept is core's business (patch name, node id, instance, field name):
-  never build a key or a file name for it. A renamed field starts from its initial value,
-  since the field name is part of where the value is kept. Changing `T` so that the old
-  value no longer deserializes makes the module fail to start until the value is cleared
-  (`ModularAgent::clear_saved`, MCP tool `clear_saved`).
-- Modules of a patch without a name and copies of a scoped instance are not saved; there
-  the field behaves like an ordinary one.
-- A value that grows — a history, a log — is a `SavedJournal<T>` (`T`: serde), saved the
-  same way but one entry at a time: `append(entry)`, `entries()` for the ones the module
-  still reads, `release(|entry| ...)` for the ones it is done with (they leave the field
-  and memory; a workspace keeps them in the file and a start reads them back), and
-  `rotate()` to start over, leaving what was written as it is. Nothing in a journal is
-  changed or removed: record a correction as another entry.
-- Not for `Value`, contexts, or resources (clients, sockets, task handles).
-
 ## Output, Back-pressure and Aborted Flows
 
 - `self.output(ctx, port, value).await` puts the value into the queue of each connection
@@ -252,24 +177,9 @@ self.count.set(n);
   `input_policy(port = PORT_INPUT, policy = drop_old, capacity = 1)`.
 - Once a flow is aborted its values are discarded before `process()` sees them. Select on
   `ctx.cancel_token()` at long awaits to stop early. What a module emits to *close* an
-  aborted flow (a final message, the result of a pending tool call) must go out with
+  aborted flow must go out with
   `ctx.with_wind_down()`, or it is discarded at the next module.
-- Managed streams carry typed items and terminal notifications, separate from
-  ordinary values. Ports have no Value/Stream mode metadata.
-- For item-wise transformations and filters, implement only `process`. The default
-  `process_stream` calls it for each item; ordinary `output` sends into the matching
-  output stream. Core forwards the end to every output, including empty branches.
-  Output ports are fixed at the first notification, and outputs must finish before
-  `process` returns. Preserve the supplied context when emitting values.
-- Override `process_stream` for aggregation, input joins, deferred output, timers,
-  or execution boundaries. Keep stream state in `ExecutionLocal`, distinguish input
-  stream IDs and ports, and register background work with its execution. If this
-  contract has not been implemented, reject stream input before any side effect.
-- Plain values, including arrays, are not implicitly wrapped in a finite stream.
-  Collect requires an explicit end and emits one array item followed by an end.
-  Legacy Collect / Legacy Collect Ok retain the old Map-frame behavior.
-- `try_output` remains unsupported inside a managed execution; use awaited `output`.
-  `StreamEvent` encoded as a Value is a legacy data representation, not a managed end.
+- A stream that ends is emitted as `StreamEvent` values (`item` / `done` / `error`).
 
 ## Accessing Configs
 
@@ -293,23 +203,22 @@ Error::IoError(format!("Network error: {}", e))
 
 ## Connection Caching Pattern (DB Modules)
 
-A connection, client or device is not kept in a `static`. Ask core for it by the
-settings it is made from; modules that pass equal keys share one, and it is released
-when the last of them lets go:
+All database modules use this pattern for connection pooling:
 
 ```rust
-async fn get_client(ma: &ModularAgent, url: &str) -> Result<Resource<Client>> {
-    ma.resource(url.to_string(), || create_client(url)).await
+static CLIENT_MAP: OnceLock<Mutex<BTreeMap<String, Client>>> = OnceLock::new();
+
+fn get_client_map() -> &'static Mutex<BTreeMap<String, Client>> {
+    CLIENT_MAP.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-// in process():
-let client = get_client(self.ma(), &url).await?;
-client.query(...).await?;   // Resource<Client> derefs to Client
+async fn get_client(url: &str) -> Result<Client, Error> {
+    let mut map = get_client_map().lock().unwrap();
+    if let Some(client) = map.get(url) {
+        return Ok(client.clone());
+    }
+    let client = create_client(url).await?;
+    map.insert(url.to_string(), client.clone());
+    Ok(client)
+}
 ```
-
-Hold the `Resource` for as long as the module uses it — for one call, or in a field
-from `start()` to `stop()` for a connection that has to stay open. `resource_with` takes
-`ResourceOptions`: `idle(duration)` keeps the resource for a user that comes back, and
-`close(|r| async { ... })` closes it with an async function. Call `retire()` on a
-resource that has ended by itself, so the next caller makes a new one. See "Resources"
-in `crates/modular-agent-core/CLAUDE.md`.

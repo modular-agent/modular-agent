@@ -1,46 +1,28 @@
 # custom_modules
 
-Out-of-tree module crates live here as plain git clones. Everything in this
-directory except this README is ignored by git.
+> [!WARNING]
+> **Existing external modules do not work with 0.37.0.** Both apps use the bundled
+> `std` and `llm` packages. The installers no longer clone external repositories
+> or apply saved module selections.
 
-The wizard offers exactly the crates that are cloned here, so cloning is the
-first step. Clone into this directory, keeping the repository name as the
-directory name:
+## Upgrading an existing installation
 
-```sh
-cd custom_modules
-git clone https://github.com/modular-agent/modular-agent-lifelog.git
-```
+A previous selection can leave path dependencies in the CLI or Desktop
+`Cargo.toml`. Cargo resolves both apps together, so a dependency in either
+manifest can block both builds. Removing `ma-config.toml` alone leaves those
+dependencies in place.
 
-Then run the wizard for the app that should link it, and the clone becomes a
-path dependency of that app — and, through it, a member of this workspace:
+Keep the old clone and its configuration. Run the [installer](../README.md#quick-install)
+from a new empty directory, or pass `--dir modular-agent-clean` on macOS/Linux
+or `-Dir modular-agent-clean` on Windows. Do not copy the old manifests or
+reapply the saved selection. Unselected clones can stay where they are.
 
-```sh
-cargo run --manifest-path tools/ma-config/Cargo.toml -- desktop   # or: cli
-```
+## For module maintainers
 
-A clone that no app selects is inert; cargo never looks at it. Each module repo
-depends on `modular-agent-core` by path, so there is exactly one linked copy of
-core and one `inventory` module registry.
-
-## Recommended module repositories
-
-These first-party repositories are a good starting set; each clones from
-`https://github.com/modular-agent/<repository>.git`:
-
-| Repository | Modules |
-| --- | --- |
-| `modular-agent-lifelog` | Screen capture, window tracking modules |
-| `modular-agent-mattermost` | Mattermost messaging modules |
-| `modular-agent-monty` | Monty script modules |
-| `modular-agent-slack` | Slack messaging modules |
-| `modular-agent-sqlx` | SQL database modules (PostgreSQL, MySQL, SQLite) |
-| `modular-agent-web` | Web/HTTP, scraping, search, YouTube modules |
-| `modular-agent-zapcode` | ZapCode TypeScript script modules |
-
-Nothing here is limited to that organization: any repository holding a module
-crate can be cloned into this directory, and the wizard offers every subdirectory
-that has a `Cargo.toml`.
+Git ignores everything here except this README. The build configurator
+discovers subdirectories with a `Cargo.toml`. Each selected crate becomes
+a path dependency of the app and must use the same local
+`modular-agent-core` as the rest of the workspace.
 
 ## ma-registry.yaml
 

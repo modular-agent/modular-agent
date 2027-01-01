@@ -1,6 +1,4 @@
-//! What every config file a host reads has in common (`settings.json`, the
-//! llm crate's `models.json`): where the user's copy lives, and the `${VAR}`
-//! syntax.
+//! User configuration directory and environment variable expansion for settings.
 
 use std::path::PathBuf;
 

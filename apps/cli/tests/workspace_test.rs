@@ -1,11 +1,21 @@
-//! Runs the `ma` binary against a copy of examples/workspace.
+//! Runs the applications against temporary copies of example workspaces.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use anyhow::Context;
+use rmcp::{
+    ServiceExt,
+    model::{CallToolRequestParams, ClientConfig},
+    transport::{
+        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
+    },
+};
+use serde_json::json;
 
 const MA: &str = env!("CARGO_BIN_EXE_ma");
 
@@ -85,6 +95,40 @@ fn run_echo() {
 }
 
 #[test]
+fn run_saved_map_filter() {
+    run_saved_sample(
+        "map-filter",
+        include_str!("../../../examples/streams/.modular_agent/patches/standard/map-filter.json"),
+        "[1,2,3]\n",
+        "[4,6]\n",
+    );
+}
+
+#[test]
+fn run_saved_script() {
+    run_saved_sample(
+        "script",
+        include_str!("../../../examples/streams/.modular_agent/patches/standard/script.json"),
+        "2\n3\n",
+        "2\n5\n",
+    );
+}
+
+fn run_saved_sample(name: &str, sample: &str, input: &str, expected: &str) {
+    let ws = tempfile::tempdir().unwrap();
+    let patches = ws.path().join(".modular_agent/patches");
+    std::fs::create_dir_all(&patches).unwrap();
+    let saved = modular_agent_core::PatchSpec::from_json(sample)
+        .unwrap()
+        .to_json()
+        .unwrap();
+    std::fs::write(patches.join(format!("{name}.json")), saved).unwrap();
+    let out = run(ws.path(), &["--json", name], input);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), expected, "{}", text(&out.stderr));
+}
+
+#[test]
 fn run_json_keeps_types() {
     let ws = example_workspace();
     let out = run(
@@ -115,15 +159,6 @@ fn run_parse_error_is_logged() {
     );
 }
 
-#[test]
-fn run_journal_writes_under_the_workspace() {
-    let ws = example_workspace();
-    let out = run(ws.path(), &["-i", "journal", "journal"], "one\ntwo\n");
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let journal = std::fs::read_to_string(ws.path().join("data/journal.jsonl")).unwrap();
-    assert_eq!(journal, "\"one\"\n\"two\"\n");
-}
-
 /// Settings for a module this build does not link (e.g. a desktop-only one)
 /// are skipped with a warning.
 #[test]
@@ -149,12 +184,35 @@ fn check_accepts_the_example_patches() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "5 patch(es) OK\n");
+    assert_eq!(text(&out.stdout), "2 patch(es) OK\n");
+}
+
+#[test]
+fn check_rejects_unavailable_languages_and_broken_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("programs.json");
+    std::fs::write(&file, r#"{
+        "modules": [
+            {"id":"map","def_name":"modular_agent_std::stream::MapModule","configs":{"language":"missing"}},
+            {"id":"script","def_name":"modular_agent_std::script::ScriptModule","configs":{"source":"process("}}
+        ],
+        "connections":[]
+    }"#).unwrap();
+    let out = ma().arg("check").arg(file).output().unwrap();
+    assert!(!out.status.success());
+    let report = text(&out.stdout);
+    for (module, cause) in [("map", "missing"), ("script", "script.js")] {
+        assert!(
+            report
+                .lines()
+                .any(|line| line.contains(&format!("module {module} (")) && line.contains(cause)),
+            "{report}"
+        );
+    }
 }
 
 /// What `ma run` loads without failing: a module this build does not link, a
-/// config key and ports the modules do not have, a wire to no module. The
-/// Switch has three numbered ports because its `n` says so.
+/// config key and ports the modules do not have, a wire to no module.
 #[test]
 fn check_reports_what_loading_lets_through() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,16 +224,16 @@ fn check_reports_what_loading_lets_through() {
             { "id": "2", "def_name": "modular_agent_std::string::TemplateStringModule",
               "inputs": ["text"], "configs": { "templat": "x" } },
             { "id": "3", "def_name": "modular_agent_not_linked::Module" },
-            { "id": "4", "def_name": "modular_agent_std::filter::SwitchModule",
-              "configs": { "n": 3, "c2": "> 1" } }
+            { "id": "4", "def_name": "modular_agent_std::utils::CounterModule",
+              "inputs": ["value", "reset"] }
           ],
           "connections": [
             { "source": "1", "source_handle": "value", "target": "2", "target_handle": "text" },
             { "source": "1", "source_handle": "out", "target": "2", "target_handle": "config:template" },
             { "source": "1", "source_handle": "err", "target": "3", "target_handle": "anything" },
             { "source": "2", "source_handle": "string", "target": "9", "target_handle": "value" },
-            { "source": "1", "source_handle": "value", "target": "4", "target_handle": "config:c2" },
-            { "source": "4", "source_handle": "2", "target": "2", "target_handle": "value" },
+            { "source": "1", "source_handle": "value", "target": "4", "target_handle": "reset" },
+            { "source": "4", "source_handle": "count", "target": "2", "target_handle": "value" },
             { "source": "4", "source_handle": "3", "target": "2", "target_handle": "value" }
           ]
         }"#,
@@ -202,7 +260,7 @@ fn check_reports_what_loading_lets_through() {
              modular_agent_core::channel_module::ExternalChannelInModule (outputs: value, err)",
             "connection 2.string -> 9.value: no module \"9\"",
             "connection 4.3 -> 2.value: \"3\" is not an output of \
-             modular_agent_std::filter::SwitchModule (outputs: 0, 1, 2, _, err)",
+             modular_agent_std::utils::CounterModule (outputs: count, err)",
         ]
     );
     assert!(text(&out.stderr).contains("2 of 2 patch(es) have problems"));
@@ -316,6 +374,7 @@ struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -351,12 +410,9 @@ fn serve_runs_the_workspace() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    // IntervalTimer fires 5s after start.
-    let heartbeat = wait_for(&lines, |l| {
-        (l["target"] == "modular_agent::patch" && l["patch"] == "heartbeat")
-            .then(|| l["message"].as_str().map(str::to_string))?
+    wait_for(&lines, |l| {
+        (l["message"] == "patch started" && l["patch"] == "echo").then_some(())
     });
-    assert_eq!(heartbeat, "heartbeat 1");
 
     stop(&mut server.0);
     #[cfg(unix)]
@@ -364,69 +420,6 @@ fn serve_runs_the_workspace() {
         wait_for(&lines, |l| (l["message"] == "patch stopped").then_some(()));
         assert!(server.0.wait().unwrap().success());
     }
-}
-
-/// A workspace's .modular_agent/mcp.json registers its servers' tools under
-/// API-safe names.
-/// Another `ma serve` stands in as the MCP server, so no external runtime is
-/// needed.
-#[test]
-fn run_registers_workspace_mcp_tools() {
-    let upstream_ws = example_workspace();
-    // Bound for its Drop, which kills the upstream server.
-    let (_upstream, addr) = {
-        let mut server = Server(
-            ma().args([
-                "--log-format",
-                "json",
-                "serve",
-                "--listen",
-                "127.0.0.1:0",
-                "--workspace",
-            ])
-            .arg(upstream_ws.path())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-        );
-        let lines = log_lines(server.0.stderr.take().unwrap());
-        let addr = wait_for(&lines, |l| {
-            let rest = l["message"]
-                .as_str()?
-                .strip_prefix("listening on http://")?;
-            rest.split_whitespace().next().map(str::to_string)
-        });
-        (server, addr)
-    };
-
-    let ws = example_workspace();
-    std::fs::write(
-        ws.path().join(".modular_agent/mcp.json"),
-        serde_json::json!({ "mcpServers": { "ma.up": { "url": format!("http://{addr}/mcp") } } })
-            .to_string(),
-    )
-    .unwrap();
-    let out = run(ws.path(), &["echo"], "hi\n");
-    let stderr = text(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert_eq!(text(&out.stdout), "echo: hi\n");
-    assert!(
-        stderr.contains("registered MCP tool ma_up__list_patches"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn run_fails_on_broken_mcp_json() {
-    let ws = example_workspace();
-    std::fs::write(ws.path().join(".modular_agent/mcp.json"), "{").unwrap();
-    let out = run(ws.path(), &["echo"], "hi\n");
-    assert!(!out.status.success());
-    assert!(
-        text(&out.stderr).contains("mcp.json"),
-        "{}",
-        text(&out.stderr)
-    );
 }
 
 #[cfg(unix)]
@@ -480,6 +473,9 @@ fn healthz(addr: &str) -> u16 {
     let Ok(mut stream) = TcpStream::connect(addr) else {
         return 0;
     };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
     write!(
         stream,
         "GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
@@ -492,4 +488,119 @@ fn healthz(addr: &str) -> u16 {
         .nth(1)
         .and_then(|code| code.parse().ok())
         .unwrap_or(0)
+}
+
+// Test the actual release binaries, including their interpreter registration.
+// Build them separately so Cargo does not unify the two apps' features.
+#[tokio::test]
+#[ignore = "requires a release build of ma"]
+async fn distribution_cli() -> anyhow::Result<()> {
+    verify_distribution("ma").await
+}
+
+#[tokio::test]
+#[ignore = "requires a Tauri release build and a graphical session"]
+async fn distribution_desktop() -> anyhow::Result<()> {
+    verify_distribution("modular-agent-desktop").await
+}
+
+fn distribution_workspace(root: &Path, port: u16) -> anyhow::Result<tempfile::TempDir> {
+    let ws = tempfile::tempdir()?;
+    let config = ws.path().join(".modular_agent");
+    let patches = config.join("patches");
+    std::fs::create_dir_all(&patches)?;
+    let examples = root.join("examples");
+    std::fs::copy(
+        examples.join("workspace/.modular_agent/patches/echo.json"),
+        patches.join("echo.json"),
+    )?;
+    for name in ["map-filter.json", "script.json"] {
+        std::fs::copy(
+            examples
+                .join("streams/.modular_agent/patches/standard")
+                .join(name),
+            patches.join(name),
+        )?;
+    }
+
+    let settings = json!({
+        "auto_start_patches": ["echo", "map-filter", "script"],
+        "mcp_server": {"enabled": true, "port": port, "token": "${MA_TOKEN}"}
+    });
+    std::fs::write(config.join("settings.json"), settings.to_string())?;
+    Ok(ws)
+}
+
+async fn verify_distribution(binary: &str) -> anyhow::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let release = std::env::var_os("MA_RELEASE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("target/release"));
+    let exe = release.join(format!("{binary}{}", std::env::consts::EXE_SUFFIX));
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).expect("OS randomness");
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let socket = TcpListener::bind("127.0.0.1:0")?;
+    let addr = socket.local_addr()?;
+    let ws = distribution_workspace(&root, addr.port())?;
+    let cli = binary == "ma";
+    let mut command = Command::new(
+        exe.canonicalize()
+            .with_context(|| format!("Expected release binary at {}", exe.display()))?,
+    );
+    if cli {
+        command.args(["serve", "--listen", &addr.to_string()]);
+    }
+    drop(socket);
+    let mut app = Server(
+        command
+            .arg("--workspace")
+            .arg(ws.path())
+            .env("MA_CONFIG_DIR", ws.path().join("user"))
+            .env("MA_TOKEN", &token)
+            .env("RUST_LOG", "warn")
+            .stdout(Stdio::null())
+            .spawn()?,
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = app.0.try_wait()? {
+            anyhow::bail!("{binary} exited during startup: {status}");
+        }
+        // Desktop opens its MCP listener after auto-start. CLI listens earlier.
+        let ready = if cli {
+            healthz(&addr.to_string()) == 200
+        } else {
+            TcpStream::connect(addr).is_ok()
+        };
+        if ready {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "{binary} failed to start");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    tokio::time::timeout(Duration::from_secs(45), verify_examples(addr, token)).await?
+}
+
+async fn verify_examples(addr: SocketAddr, token: String) -> anyhow::Result<()> {
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{addr}/mcp"))
+            .auth_header(token),
+    );
+    let client = ClientConfig::default().serve(transport).await?;
+    for source in [
+        include_str!("../../../examples/control/echo.js"),
+        include_str!("distribution/streams.js"),
+    ] {
+        let params = CallToolRequestParams::new("run_script").with_arguments(
+            serde_json::from_value(json!({"source": source, "input": {"name": "Control echo"}}))?,
+        );
+        let reply = client.call_tool(params).await?;
+        assert_ne!(reply.is_error, Some(true), "{reply:?}");
+        let report = reply.structured_content.unwrap();
+        assert_eq!(report["result"]["verified"], true, "{report}");
+    }
+    client.cancel().await?;
+    Ok(())
 }

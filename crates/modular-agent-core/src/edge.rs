@@ -4,12 +4,8 @@
 //! from `output()`, and the target module's loop pops from all of its incoming
 //! queues in turn through an [`Inlet`].
 
-#[cfg(feature = "structured-execution")]
-use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
-#[cfg(feature = "structured-execution")]
-use std::sync::Weak;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -17,17 +13,18 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::context::ModuleContext;
-use crate::delivery::Delivery;
-#[cfg(feature = "structured-execution")]
-use crate::managed_stream::{ManagedStream, StreamId};
+use crate::sequence::StreamLink;
 use crate::value::Value;
 
 /// Queue capacity of a connection that does not set one.
 pub const DEFAULT_EDGE_CAPACITY: usize = 256;
 
 /// What a connection does with a value that arrives while its queue is full.
+/// Explicit starts and ends always wait for space and cannot be evicted.
+/// A single-value stream occupies one slot and can be dropped as a unit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgePolicy {
@@ -36,7 +33,8 @@ pub enum EdgePolicy {
     Wait,
     /// The arriving value is discarded.
     DropNew,
-    /// The oldest queued value is discarded to make room.
+    /// Replace the oldest queued value. If only boundaries are queued,
+    /// discard the arriving value.
     DropOld,
 }
 
@@ -61,12 +59,35 @@ pub(crate) enum Pushed {
     Closed,
 }
 
+/// Boundaries travel on the same FIFO as the values they delimit.
+#[derive(Debug)]
+pub(crate) enum Delivery {
+    Once(Value),
+    Start(StreamLink),
+    Item(StreamLink, Value),
+    End(StreamLink),
+}
+
+impl Delivery {
+    pub(crate) fn value(&self) -> Option<&Value> {
+        match self {
+            Self::Once(value) | Self::Item(_, value) => Some(value),
+            Self::Start(_) | Self::End(_) => None,
+        }
+    }
+
+    pub(crate) fn link(&self) -> Option<&StreamLink> {
+        match self {
+            Self::Once(_) => None,
+            Self::Start(link) | Self::Item(link, _) | Self::End(link) => Some(link),
+        }
+    }
+}
+
 struct EdgeState {
     items: VecDeque<(ModuleContext, Delivery)>,
-    data_len: usize,
-    #[cfg(feature = "structured-execution")]
-    streams: HashMap<StreamId, Weak<ManagedStream>>,
-    open: bool,
+    /// A writer opened before a stop must never reach a restarted consumer.
+    lifetime: Option<CancellationToken>,
 }
 
 pub(crate) struct EdgeQueue {
@@ -80,9 +101,6 @@ pub(crate) struct EdgeQueue {
     wake: Arc<Notify>,
     /// Depth at the last `depth_change` call.
     reported_depth: AtomicUsize,
-    /// Number of connections that feed the queue: the one it was made for,
-    /// and the copy each instance has of it when the target is shared.
-    feeders: AtomicUsize,
 }
 
 impl EdgeQueue {
@@ -94,35 +112,16 @@ impl EdgeQueue {
             capacity: capacity.max(1),
             state: Mutex::new(EdgeState {
                 items: VecDeque::new(),
-                data_len: 0,
-                #[cfg(feature = "structured-execution")]
-                streams: HashMap::new(),
-                open: false,
+                lifetime: None,
             }),
             space: Notify::new(),
             wake,
             reported_depth: AtomicUsize::new(0),
-            feeders: AtomicUsize::new(1),
         }
-    }
-
-    /// Counts one more connection feeding the queue.
-    pub(crate) fn add_feeder(&self) {
-        self.feeders.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Counts one connection less. Returns whether none is left, which is
-    /// when the queue is to be detached.
-    pub(crate) fn remove_feeder(&self) -> bool {
-        self.feeders.fetch_sub(1, Ordering::Relaxed) == 1
     }
 
     pub(crate) fn capacity(&self) -> usize {
         self.capacity
-    }
-
-    pub(crate) fn policy(&self) -> EdgePolicy {
-        self.policy
     }
 
     /// Returns the current depth if it differs from the one returned last.
@@ -131,84 +130,60 @@ impl EdgeQueue {
         (self.reported_depth.swap(depth, Ordering::Relaxed) != depth).then_some(depth)
     }
 
-    /// Queues a value without waiting. A full `Wait` queue hands it back.
-    // The error is the value itself, returned so the caller can wait and
+    pub(crate) fn stream_link(&self, owner: Option<CancellationToken>) -> Option<StreamLink> {
+        let state = self.state.lock();
+        Some(StreamLink::new(
+            state.lifetime.as_ref()?.child_token(),
+            owner,
+        ))
+    }
+
+    /// Queues a delivery without waiting. Returns it if it needs to wait.
+    // The error is the delivery itself, returned so the caller can wait and
     // push it again; boxing it would allocate on every full queue.
     #[allow(clippy::result_large_err)]
     pub(crate) fn try_push(
         &self,
         ctx: ModuleContext,
-        value: Value,
-    ) -> std::result::Result<Pushed, (ModuleContext, Value)> {
-        self.try_push_delivery(ctx, Delivery::Value(value))
-            .map_err(|(ctx, delivery)| {
-                let value = delivery.into_value();
-                (ctx, value)
-            })
-    }
-
-    // Return the delivery for retry without allocating on every full queue,
-    // just as try_push does for ordinary values.
-    #[allow(clippy::result_large_err)]
-    pub(crate) fn try_push_delivery(
-        &self,
-        ctx: ModuleContext,
-        value: Delivery,
+        delivery: Delivery,
     ) -> std::result::Result<Pushed, (ModuleContext, Delivery)> {
         let mut state = self.state.lock();
-        if !state.open || value.is_cancelled(&ctx) {
+        if state.lifetime.is_none() || delivery.link().is_some_and(StreamLink::is_cancelled) {
             return Ok(Pushed::Closed);
         }
-        let mut evicted = None;
-        let pushed = if value.terminal() || state.data_len < self.capacity {
+        let pushed = if state.items.len() < self.capacity {
             Pushed::Queued
+        } else if self.policy == EdgePolicy::Wait || delivery.value().is_none() {
+            return Err((ctx, delivery));
+        } else if self.policy == EdgePolicy::DropOld
+            && let Some(index) = state.items.iter().position(|(_, d)| d.value().is_some())
+        {
+            state.items.remove(index);
+            Pushed::DroppedOld
         } else {
-            match self.policy {
-                EdgePolicy::Wait => return Err((ctx, value)),
-                EdgePolicy::DropNew => return Ok(Pushed::DroppedNew),
-                EdgePolicy::DropOld => {
-                    let index = state.items.iter().position(|(_, d)| !d.terminal()).unwrap();
-                    evicted = state.items.remove(index);
-                    state.data_len -= 1;
-                    Pushed::DroppedOld
-                }
-            }
+            return Ok(Pushed::DroppedNew);
         };
-        if !value.terminal() {
-            state.data_len += 1;
+        if let Delivery::End(link) = &delivery {
+            link.end_queued();
         }
-        state.items.push_back((ctx, value));
+        state.items.push_back((ctx, delivery));
         drop(state);
-        // A stream delivery may hold the last producer reference. Never run its
-        // destructor (which detaches a queue) under the queue lock.
-        drop(evicted);
         self.wake.notify_one();
         Ok(pushed)
     }
 
-    /// Queues a value, waiting for room on a full `Wait` queue.
+    /// Queues a delivery, waiting for room when required.
     ///
     /// `on_stall` runs once if the wait lasts longer than `stall_after`; the
     /// wait itself continues until there is room or the queue closes.
     pub(crate) async fn push(
         &self,
         ctx: ModuleContext,
-        value: Value,
+        delivery: Delivery,
         stall_after: Duration,
         on_stall: impl FnOnce() + Send,
     ) -> Pushed {
-        self.push_delivery(ctx, Delivery::Value(value), stall_after, on_stall)
-            .await
-    }
-
-    pub(crate) async fn push_delivery(
-        &self,
-        ctx: ModuleContext,
-        value: Delivery,
-        stall_after: Duration,
-        on_stall: impl FnOnce() + Send,
-    ) -> Pushed {
-        let mut item = (ctx, value);
+        let mut item = (ctx, delivery);
         let mut on_stall = Some(on_stall);
         let mut deadline = None;
         loop {
@@ -217,7 +192,7 @@ impl EdgeQueue {
             // Register before checking: a pop that lands between the check
             // and the await must still wake this producer.
             notified.as_mut().enable();
-            item = match self.try_push_delivery(item.0, item.1) {
+            item = match self.try_push(item.0, item.1) {
                 Ok(pushed) => return pushed,
                 Err(item) => item,
             };
@@ -240,81 +215,30 @@ impl EdgeQueue {
     }
 
     fn pop(&self) -> Option<(ModuleContext, Delivery)> {
-        let mut state = self.state.lock();
-        let item = state.items.pop_front()?;
-        if item.1.terminal() {
-            #[cfg(feature = "structured-execution")]
-            if let Some(id) = item.1.stream_id() {
-                state.streams.remove(&id);
-            }
-        } else {
-            state.data_len -= 1;
-        }
-        drop(state);
+        let item = self.state.lock().items.pop_front()?;
         self.space.notify_waiters();
         Some(item)
     }
 
     fn open(&self) {
-        self.state.lock().open = true;
+        self.state
+            .lock()
+            .lifetime
+            .get_or_insert_with(CancellationToken::new);
     }
 
     /// Discards what is queued and makes waiting producers give up. Returns
-    /// the number of values discarded.
+    /// the number of deliveries discarded, including explicit boundaries.
     fn close(&self) -> usize {
-        #[cfg(feature = "structured-execution")]
-        let streams;
-        let items = {
+        let dropped = {
             let mut state = self.state.lock();
-            state.open = false;
-            state.data_len = 0;
-            #[cfg(feature = "structured-execution")]
-            {
-                streams = std::mem::take(&mut state.streams);
+            if let Some(lifetime) = state.lifetime.take() {
+                lifetime.cancel();
             }
-            std::mem::take(&mut state.items)
+            state.items.drain(..).count()
         };
-        #[cfg(feature = "structured-execution")]
-        {
-            for stream in streams.values().filter_map(Weak::upgrade) {
-                stream.destination_closed();
-            }
-        }
-        let dropped = items.len();
-        drop(items);
         self.space.notify_waiters();
         dropped
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub(crate) fn watch_stream(&self, stream: &Arc<ManagedStream>) -> bool {
-        let mut state = self.state.lock();
-        if !state.open {
-            return false;
-        }
-        state.streams.insert(stream.id, Arc::downgrade(stream));
-        true
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub(crate) fn unwatch_stream(&self, id: StreamId) {
-        self.state.lock().streams.remove(&id);
-    }
-
-    #[cfg(feature = "structured-execution")]
-    pub(crate) fn discard_stream(&self, id: StreamId) {
-        let discarded = {
-            let mut state = self.state.lock();
-            let items = std::mem::take(&mut state.items);
-            let (discarded, kept) = items
-                .into_iter()
-                .partition::<VecDeque<_>, _>(|(_, d)| d.stream_id() == Some(id));
-            state.items = kept;
-            state.data_len = state.items.iter().filter(|(_, d)| !d.terminal()).count();
-            discarded
-        };
-        drop(discarded);
-        self.space.notify_waiters();
     }
 }
 
@@ -370,7 +294,7 @@ impl Inlet {
     }
 
     /// Opens every queue for the consumer `owner`, the only one that can
-    /// [`pop_delivery`](Self::pop_delivery) from now on.
+    /// [`pop`](Self::pop) from now on.
     pub(crate) fn open(&self, owner: u64) {
         let mut state = self.state.lock();
         state.open = true;
@@ -382,12 +306,9 @@ impl Inlet {
 
     /// Closes every queue. Returns the number of values discarded.
     pub(crate) fn close(&self) -> usize {
-        let edges = {
-            let mut state = self.state.lock();
-            state.open = false;
-            state.edges.clone()
-        };
-        edges.iter().map(|edge| edge.close()).sum()
+        let mut state = self.state.lock();
+        state.open = false;
+        state.edges.iter().map(|edge| edge.close()).sum()
     }
 
     /// Whether nothing would be lost by dropping this inlet: no module is
@@ -402,7 +323,7 @@ impl Inlet {
     /// Yields nothing to a consumer the inlet is no longer open for: when a
     /// module is restarted, the loop being replaced must not take what was
     /// sent to its successor.
-    pub(crate) fn pop_delivery(&self, owner: u64) -> Option<(String, ModuleContext, Delivery)> {
+    pub(crate) fn pop(&self, owner: u64) -> Option<(String, ModuleContext, Delivery)> {
         let mut state = self.state.lock();
         if state.owner != owner {
             return None;
@@ -417,14 +338,6 @@ impl Inlet {
             }
         }
         None
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pop(&self, owner: u64) -> Option<(String, ModuleContext, Value)> {
-        self.pop_delivery(owner).map(|(port, ctx, delivery)| {
-            let value = delivery.into_value();
-            (port, ctx, value)
-        })
     }
 
     /// Completes once a value has been queued since the last call returned.
@@ -451,12 +364,17 @@ mod tests {
     }
 
     async fn push(edge: &EdgeQueue, n: i64) -> Pushed {
-        edge.push(ModuleContext::new(), Value::integer(n), NEVER, || {})
-            .await
+        edge.push(
+            ModuleContext::new(),
+            Delivery::Once(Value::integer(n)),
+            NEVER,
+            || {},
+        )
+        .await
     }
 
     fn pop(inlet: &Inlet) -> Option<i64> {
-        inlet.pop(OWNER).and_then(|(_, _, value)| value.as_i64())
+        inlet.pop(OWNER).and_then(|(_, _, d)| d.value()?.as_i64())
     }
 
     #[tokio::test]
@@ -495,6 +413,19 @@ mod tests {
         assert_eq!(push(&edge, 3).await, Pushed::DroppedOld);
         assert_eq!(pop(&inlet), Some(3));
         assert_eq!(pop(&inlet), None);
+    }
+
+    #[tokio::test]
+    async fn drop_policies_never_replace_a_queued_boundary() {
+        for policy in [EdgePolicy::DropNew, EdgePolicy::DropOld] {
+            let (inlet, edge) = inlet_with(policy, 1);
+            let link = edge.stream_link(None).unwrap();
+            for boundary in [Delivery::Start(link.clone()), Delivery::End(link.clone())] {
+                edge.try_push(ModuleContext::new(), boundary).unwrap();
+                assert_eq!(push(&edge, 1).await, Pushed::DroppedNew);
+                assert!(inlet.pop(OWNER).unwrap().2.value().is_none());
+            }
+        }
     }
 
     #[tokio::test]
@@ -572,13 +503,14 @@ mod tests {
     async fn try_push_hands_back_the_value_when_full() {
         let (inlet, edge) = inlet_with(EdgePolicy::Wait, 1);
         assert_eq!(
-            edge.try_push(ModuleContext::new(), Value::integer(1)).ok(),
+            edge.try_push(ModuleContext::new(), Delivery::Once(Value::integer(1)))
+                .ok(),
             Some(Pushed::Queued)
         );
         let (_, value) = edge
-            .try_push(ModuleContext::new(), Value::integer(2))
+            .try_push(ModuleContext::new(), Delivery::Once(Value::integer(2)))
             .unwrap_err();
-        assert_eq!(value.as_i64(), Some(2));
+        assert_eq!(value.value().unwrap().as_i64(), Some(2));
         assert_eq!(pop(&inlet), Some(1));
     }
 
@@ -590,7 +522,7 @@ mod tests {
 
         let blocked = edge.push(
             ModuleContext::new(),
-            Value::integer(2),
+            Delivery::Once(Value::integer(2)),
             Duration::from_millis(20),
             {
                 let stalls = stalls.clone();
@@ -647,7 +579,7 @@ mod tests {
         assert_eq!(pop(&inlet), None);
         let taken = inlet
             .pop(OWNER + 1)
-            .and_then(|(_, _, value)| value.as_i64());
+            .and_then(|(_, _, d)| d.value()?.as_i64());
         assert_eq!(taken, Some(1));
     }
 

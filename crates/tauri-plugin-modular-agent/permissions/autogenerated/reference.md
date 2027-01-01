@@ -16,12 +16,6 @@ Default permissions for the plugin
 - `allow-update-patch-spec`
 - `allow-get-patch-info`
 - `allow-get-patch-infos`
-- `allow-get-patch-instances`
-- `allow-get-instance-spec`
-- `allow-add-frame`
-- `allow-update-frame-spec`
-- `allow-remove-frame`
-- `allow-set-module-frame`
 - `allow-get-module-definition`
 - `allow-get-module-definitions`
 - `allow-get-module-spec`
@@ -35,6 +29,7 @@ Default permissions for the plugin
 - `allow-start-module`
 - `allow-stop-module`
 - `allow-get-module-statuses`
+- `allow-get-module-config-errors`
 - `allow-set-module-configs`
 - `allow-get-global-configs`
 - `allow-get-global-configs-map`
@@ -73,32 +68,6 @@ Enables the add_connection command without any pre-configured scope.
 <td>
 
 Denies the add_connection command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`modular-agent:allow-add-frame`
-
-</td>
-<td>
-
-Enables the add_frame command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`modular-agent:deny-add-frame`
-
-</td>
-<td>
-
-Denies the add_frame command without any pre-configured scope.
 
 </td>
 </tr>
@@ -262,12 +231,12 @@ Denies the get_global_configs_map command without any pre-configured scope.
 <tr>
 <td>
 
-`modular-agent:allow-get-instance-spec`
+`modular-agent:allow-get-module-config-errors`
 
 </td>
 <td>
 
-Enables the get_instance_spec command without any pre-configured scope.
+Enables the get_module_config_errors command without any pre-configured scope.
 
 </td>
 </tr>
@@ -275,12 +244,12 @@ Enables the get_instance_spec command without any pre-configured scope.
 <tr>
 <td>
 
-`modular-agent:deny-get-instance-spec`
+`modular-agent:deny-get-module-config-errors`
 
 </td>
 <td>
 
-Denies the get_instance_spec command without any pre-configured scope.
+Denies the get_module_config_errors command without any pre-configured scope.
 
 </td>
 </tr>
@@ -444,32 +413,6 @@ Denies the get_patch_infos command without any pre-configured scope.
 <tr>
 <td>
 
-`modular-agent:allow-get-patch-instances`
-
-</td>
-<td>
-
-Enables the get_patch_instances command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`modular-agent:deny-get-patch-instances`
-
-</td>
-<td>
-
-Denies the get_patch_instances command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `modular-agent:allow-get-patch-spec`
 
 </td>
@@ -593,32 +536,6 @@ Enables the remove_connection command without any pre-configured scope.
 <td>
 
 Denies the remove_connection command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`modular-agent:allow-remove-frame`
-
-</td>
-<td>
-
-Enables the remove_frame command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`modular-agent:deny-remove-frame`
-
-</td>
-<td>
-
-Denies the remove_frame command without any pre-configured scope.
 
 </td>
 </tr>
@@ -782,32 +699,6 @@ Denies the set_module_configs command without any pre-configured scope.
 <tr>
 <td>
 
-`modular-agent:allow-set-module-frame`
-
-</td>
-<td>
-
-Enables the set_module_frame command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`modular-agent:deny-set-module-frame`
-
-</td>
-<td>
-
-Denies the set_module_frame command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
 `modular-agent:allow-start-module`
 
 </td>
@@ -905,32 +796,6 @@ Enables the stop_patch command without any pre-configured scope.
 <td>
 
 Denies the stop_patch command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`modular-agent:allow-update-frame-spec`
-
-</td>
-<td>
-
-Enables the update_frame_spec command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`modular-agent:deny-update-frame-spec`
-
-</td>
-<td>
-
-Denies the update_frame_spec command without any pre-configured scope.
 
 </td>
 </tr>

@@ -5,10 +5,6 @@ use ma::{ConnectionSpec, ModularAgent, ModuleSpec, PatchSpec};
 use crate::common;
 
 const COUNTER_DEF: &str = common::modules::CounterModule::DEF_NAME;
-const EXTERNAL_IN_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
-const EXTERNAL_OUT_DEF: &str = "modular_agent_core::channel_module::ExternalChannelOutModule";
-const LOCAL_IN_DEF: &str = "modular_agent_core::channel_module::LocalChannelInModule";
-const LOCAL_OUT_DEF: &str = "modular_agent_core::channel_module::LocalChannelOutModule";
 
 fn counter(id: &str) -> ModuleSpec {
     ModuleSpec {
@@ -218,17 +214,47 @@ async fn added_modules_get_node_ids() {
 }
 
 #[tokio::test]
-async fn types_that_cannot_be_copied_are_shared() {
+async fn shared_round_trips_as_an_extension() {
     let ma = ModularAgent::init().unwrap();
     ma.ready().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
 
-    let def = |def_name: &str| ma.get_module_definition(def_name).unwrap();
-    assert!(def(EXTERNAL_IN_DEF).shared);
-    assert!(def(EXTERNAL_OUT_DEF).shared);
-    assert!(def(ma::tool::CustomToolModule::DEF_NAME).shared);
-    assert!(!def(LOCAL_IN_DEF).shared);
-    assert!(!def(LOCAL_OUT_DEF).shared);
-    assert!(!def(COUNTER_DEF).shared);
+    let mut node = counter("a");
+    node.extensions
+        .insert("shared".into(), serde_json::json!(true));
+    let spec = PatchSpec {
+        modules: vec![node],
+        ..Default::default()
+    };
+    let patch_id = ma.add_patch(spec).unwrap();
+
+    let path = dir.path().join("patch.json");
+    let json = save(&ma, &patch_id, &path).await;
+    let file: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(file["modules"][0]["shared"], serde_json::json!(true));
+
+    let reloaded_id = ma
+        .open_patch_from_file(path.to_str().unwrap(), None)
+        .await
+        .unwrap();
+    let reloaded = ma.get_patch_spec(&reloaded_id).await.unwrap();
+    let module_id = &reloaded.modules[0].id;
+    assert_eq!(reloaded.modules[0].extensions["shared"], true);
+    ma.update_module_spec(module_id, &serde_json::json!({ "shared": false }))
+        .await
+        .unwrap();
+    let spec = ma.get_module_spec(module_id).await.unwrap();
+    assert_eq!(spec.extensions["shared"], false);
+    ma.update_module_spec(module_id, &serde_json::json!({ "shared": null }))
+        .await
+        .unwrap();
+    assert!(
+        !ma.get_module_spec(module_id)
+            .await
+            .unwrap()
+            .extensions
+            .contains_key("shared")
+    );
 
     ma.quit();
 }

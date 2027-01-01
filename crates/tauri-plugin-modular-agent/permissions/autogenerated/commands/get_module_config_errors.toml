@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-get-module-config-errors"
+description = "Enables the get_module_config_errors command without any pre-configured scope."
+commands.allow = ["get_module_config_errors"]
+
+[[permission]]
+identifier = "deny-get-module-config-errors"
+description = "Denies the get_module_config_errors command without any pre-configured scope."
+commands.deny = ["get_module_config_errors"]

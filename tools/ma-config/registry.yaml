@@ -14,31 +14,11 @@
 # linked, so they are not listed here.
 
 modules:
-  - name: modular-agent-llm
-    description: LLM modules (OpenAI, Anthropic, Google, etc.)
-    in_tree: true
-    available_features:
-      - image
-      - claude
-      - openai
-      - chat-completions-server
-    default_features:
-      - image
-      - claude
-      - openai
-      - chat-completions-server
-    default_for: [desktop, cli]
-
   - name: modular-agent-std
-    description: Standard modules (timer, template, file, etc.)
+    description: Standard modules for inputs, arrays, objects, text and display
     in_tree: true
-    available_features:
-      - image
-      - yaml
-      - watch
-      - structured-execution
-    default_features:
-      - image
-      - yaml
-      - watch
+    default_for: [desktop, cli]
+  - name: modular-agent-llm
+    description: OpenAI-compatible Chat Completions
+    in_tree: true
     default_for: [desktop, cli]

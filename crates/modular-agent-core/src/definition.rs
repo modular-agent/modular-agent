@@ -71,18 +71,6 @@ pub struct ModuleDefinition {
     #[serde(default, skip_serializing_if = "FnvIndexMap::is_empty")]
     pub hints: FnvIndexMap<String, JsonValue>,
 
-    /// Whether a node of this type cannot be in a frame: it exists once in
-    /// its patch, however many instances the frames of the patch have.
-    ///
-    /// A node of any other type is copied for each instance of the frame it
-    /// is in, and exists once outside the frames.
-    ///
-    /// For types that start flows from outside events, which a copy per
-    /// instance would handle once per instance, and for types whose node is
-    /// itself a process-wide endpoint.
-    #[serde(default, skip_serializing_if = "<&bool>::not")]
-    pub shared: bool,
-
     /// Factory function to create new module instances.
     #[serde(skip)]
     pub new_boxed: Option<ModuleNewBoxedFn>,
@@ -98,7 +86,7 @@ pub type ModuleGlobalConfigSpecs = FnvIndexMap<String, ModuleConfigSpec>;
 ///
 /// Defines the metadata for a configuration option, including its default value,
 /// type, display properties, and access control.
-#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 pub struct ModuleConfigSpec {
     /// Default value for this configuration.
     pub value: Value,
@@ -144,7 +132,7 @@ impl ModuleDefinition {
     ///
     /// # Arguments
     ///
-    /// * `kind` - The kind/category identifier (e.g., "std", "llm")
+    /// * `kind` - The kind/category identifier (e.g., "std", "custom")
     /// * `name` - Unique name for this module definition
     /// * `new_boxed` - Optional factory function to create module instances
     pub fn new(
@@ -546,13 +534,6 @@ impl ModuleDefinition {
         self
     }
 
-    /// Keeps nodes of this type out of the frames of a patch. Returns self
-    /// for method chaining.
-    pub fn shared(mut self) -> Self {
-        self.shared = true;
-        self
-    }
-
     /// Creates a new module specification from this definition.
     ///
     /// Generates a unique ID and copies the definition's ports and configs
@@ -572,7 +553,6 @@ impl ModuleDefinition {
             }),
             config_specs: self.configs.clone(),
             disabled: false,
-            frame: None,
             extensions: FnvIndexMap::default(),
         }
     }
@@ -719,7 +699,7 @@ impl ModuleConfigSpec {
 #[cfg(test)]
 mod tests {
     use crate::error::Error;
-    use im::{hashmap, vector};
+    use crate::{value_array, value_object};
 
     use super::*;
     use crate::config::ModuleConfigs;
@@ -828,8 +808,9 @@ mod tests {
 
     #[test]
     fn test_default_config_helpers() {
-        let custom_object_value = Value::object(hashmap! {"key".into() => Value::string("value")});
-        let custom_array_value = Value::array(vector![Value::integer(1), Value::string("two")]);
+        let custom_object_value = Value::object(value_object! {"key" => Value::string("value")});
+        let custom_array_value =
+            Value::array(value_array![Value::integer(1), Value::string("two")]);
 
         let def = ModuleDefinition::new("test", "helpers", None)
             .unit_config("unit_value")
@@ -915,8 +896,9 @@ mod tests {
 
     #[test]
     fn test_global_config_helpers() {
-        let custom_object_value = Value::object(hashmap! {"key".into() => Value::string("value")});
-        let custom_array_value = Value::array(vector![Value::integer(1), Value::string("two")]);
+        let custom_object_value = Value::object(value_object! {"key" => Value::string("value")});
+        let custom_array_value =
+            Value::array(value_array![Value::integer(1), Value::string("two")]);
 
         let def = ModuleDefinition::new("test", "helpers", None)
             .boolean_global_config("global_boolean", true)

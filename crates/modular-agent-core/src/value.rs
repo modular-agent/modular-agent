@@ -3,15 +3,18 @@ use std::sync::Arc;
 #[cfg(feature = "image")]
 use photon_rs::PhotonImage;
 
-use im::{HashMap, Vector};
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     ser::{SerializeMap, SerializeSeq},
 };
 
 use crate::error::{Error, Result};
-#[cfg(feature = "llm")]
-use crate::llm::Message;
+
+#[cfg(test)]
+thread_local! {
+    // Count visits through both JSON conversion paths, including discarded copies.
+    pub(crate) static JSON_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(feature = "image")]
 pub(crate) const IMAGE_BASE64_PREFIX: &str = "data:image/png;base64,";
@@ -69,24 +72,61 @@ pub enum Value {
     Image(Arc<PhotonImage>),
 
     /// Ordered array of values.
-    Array(Vector<Value>),
+    Array(ValueArray),
 
     /// Key-value map.
-    Object(HashMap<String, Value>),
+    Object(ValueObject),
 
     /// Tensor data for embeddings, etc.
     Tensor(Arc<Vec<f32>>),
-
-    /// LLM chat message (requires `llm` feature).
-    #[cfg(feature = "llm")]
-    Message(Arc<Message>),
 
     /// Error value for propagating errors through the workflow.
     Error(Arc<Error>),
 }
 
-/// Type alias for key-value maps used in `Value::Object`.
-pub type ValueMap<S, T> = HashMap<S, T>;
+/// Persistent sequence stored in [`Value::Array`].
+pub type ValueArray = imbl::Vector<Value>;
+
+/// Generic persistent map used by [`ValueObject`].
+pub type ValueMap<S, T> = imbl::HashMap<S, T>;
+
+/// String-keyed map stored in [`Value::Object`].
+pub type ValueObject = ValueMap<String, Value>;
+
+/// Builds a [`ValueArray`] from [`Value`] expressions in order.
+///
+/// ```
+/// use modular_agent_core::{Value, value_array};
+/// let items = value_array![Value::integer(1), Value::string("two")];
+/// assert_eq!(items.len(), 2);
+/// ```
+#[macro_export]
+macro_rules! value_array {
+    () => { $crate::ValueArray::new() };
+    ($($value:expr),+ $(,)?) => {{
+        let mut items = $crate::ValueArray::new();
+        $(items.push_back($value);)+
+        items
+    }};
+}
+
+/// Builds a [`ValueObject`] from string keys and [`Value`] expressions.
+/// If a key occurs more than once, its last value wins.
+///
+/// ```
+/// use modular_agent_core::{Value, value_object};
+/// let fields = value_object! { "active" => Value::boolean(true) };
+/// assert_eq!(Value::object(fields).get_bool("active"), Some(true));
+/// ```
+#[macro_export]
+macro_rules! value_object {
+    () => { $crate::ValueObject::new() };
+    ($($key:expr => $value:expr),+ $(,)?) => {{
+        let mut fields = $crate::ValueObject::new();
+        $(fields.insert(::core::convert::Into::into($key), $value);)+
+        fields
+    }};
+}
 
 impl Value {
     /// Creates a `Unit` value.
@@ -127,24 +167,18 @@ impl Value {
     }
 
     /// Creates an `Array` value.
-    pub fn array(value: Vector<Value>) -> Self {
+    pub fn array(value: ValueArray) -> Self {
         Value::Array(value)
     }
 
     /// Creates an `Object` value.
-    pub fn object(value: ValueMap<String, Value>) -> Self {
+    pub fn object(value: ValueObject) -> Self {
         Value::Object(value)
     }
 
     /// Creates a `Tensor` value from a `Vec<f32>`.
     pub fn tensor(value: Vec<f32>) -> Self {
         Value::Tensor(Arc::new(value))
-    }
-
-    /// Creates a `Message` value.
-    #[cfg(feature = "llm")]
-    pub fn message(value: Message) -> Self {
-        Value::Message(Arc::new(value))
     }
 
     /// Creates a default `Boolean` value (`false`).
@@ -175,12 +209,12 @@ impl Value {
 
     /// Creates a default `Array` value (empty array).
     pub fn array_default() -> Self {
-        Value::Array(Vector::new())
+        Value::Array(ValueArray::new())
     }
 
     /// Creates a default `Object` value (empty object).
     pub fn object_default() -> Self {
-        Value::Object(HashMap::new())
+        Value::Object(ValueObject::new())
     }
 
     /// Creates a default `Tensor` value (empty vector).
@@ -220,14 +254,14 @@ impl Value {
                 Ok(Value::String(Arc::new(s)))
             }
             serde_json::Value::Array(arr) => {
-                let module_arr: Vector<Value> = arr
+                let module_arr: ValueArray = arr
                     .into_iter()
                     .map(Value::from_json)
                     .collect::<Result<_, _>>()?;
                 Ok(Value::Array(module_arr))
             }
             serde_json::Value::Object(obj) => {
-                let map: HashMap<String, Value> = obj
+                let map: ValueObject = obj
                     .into_iter()
                     .map(|(k, v)| Ok((k, Value::from_json(v)?)))
                     .collect::<Result<_>>()?;
@@ -238,6 +272,8 @@ impl Value {
 
     /// Converts to a `serde_json::Value`.
     pub fn to_json(&self) -> serde_json::Value {
+        #[cfg(test)]
+        JSON_VISITS.set(JSON_VISITS.get() + 1);
         match self {
             Value::Unit => serde_json::Value::Null,
             Value::Boolean(b) => (*b).into(),
@@ -272,8 +308,6 @@ impl Value {
                     .collect();
                 serde_json::Value::Array(arr)
             }
-            #[cfg(feature = "llm")]
-            Value::Message(m) => serde_json::to_value(&**m).unwrap_or(serde_json::Value::Null),
             Value::Error(_) => serde_json::Value::Null, // Errors are not serializable
         }
     }
@@ -340,12 +374,6 @@ impl Value {
         matches!(self, Value::Tensor(_))
     }
 
-    /// Returns `true` if this is a `Message` value.
-    #[cfg(feature = "llm")]
-    pub fn is_message(&self) -> bool {
-        matches!(self, Value::Message(_))
-    }
-
     // Cast helpers
 
     /// Returns the inner boolean value if this is a `Boolean`, otherwise `None`.
@@ -409,33 +437,6 @@ impl Value {
         }
     }
 
-    /// Returns a reference to the inner message if this is a `Message`, otherwise `None`.
-    #[cfg(feature = "llm")]
-    pub fn as_message(&self) -> Option<&Message> {
-        match self {
-            Value::Message(m) => Some(m),
-            _ => None,
-        }
-    }
-
-    /// Returns a mutable reference to the inner message if this is a `Message`, otherwise `None`.
-    #[cfg(feature = "llm")]
-    pub fn as_message_mut(&mut self) -> Option<&mut Message> {
-        match self {
-            Value::Message(m) => Some(Arc::make_mut(m)),
-            _ => None,
-        }
-    }
-
-    /// Extracts the inner `Arc<Message>` if this is a `Message`, consuming self.
-    #[cfg(feature = "llm")]
-    pub fn into_message(self) -> Option<Arc<Message>> {
-        match self {
-            Value::Message(m) => Some(m),
-            _ => None,
-        }
-    }
-
     /// Converts to a boolean with type coercion.
     ///
     /// Conversion rules:
@@ -461,7 +462,7 @@ impl Value {
                 if arr.iter().all(|v| v.is_boolean()) {
                     return Some(self.clone());
                 }
-                let mut new_arr = Vector::new();
+                let mut new_arr = ValueArray::new();
                 for item in arr {
                     new_arr.push_back(item.to_boolean_value()?);
                 }
@@ -490,7 +491,7 @@ impl Value {
                 if arr.iter().all(|v| v.is_integer()) {
                     return Some(self.clone());
                 }
-                let mut new_arr = Vector::new();
+                let mut new_arr = ValueArray::new();
                 for item in arr {
                     new_arr.push_back(item.to_integer_value()?);
                 }
@@ -519,7 +520,7 @@ impl Value {
                 if arr.iter().all(|v| v.is_number()) {
                     return Some(self.clone());
                 }
-                let mut new_arr = Vector::new();
+                let mut new_arr = ValueArray::new();
                 for item in arr {
                     new_arr.push_back(item.to_number_value()?);
                 }
@@ -536,8 +537,6 @@ impl Value {
             Value::Boolean(b) => Some(b.to_string()),
             Value::Integer(i) => Some(i.to_string()),
             Value::Number(n) => Some(n.to_string()),
-            #[cfg(feature = "llm")]
-            Value::Message(m) => Some(m.text()),
             _ => None,
         }
     }
@@ -550,7 +549,7 @@ impl Value {
                 if arr.iter().all(|v| v.is_string()) {
                     return Some(self.clone());
                 }
-                let mut new_arr = Vector::new();
+                let mut new_arr = ValueArray::new();
                 for item in arr {
                     new_arr.push_back(item.to_string_value()?);
                 }
@@ -560,35 +559,8 @@ impl Value {
         }
     }
 
-    /// Converts to a `Message`.
-    #[cfg(feature = "llm")]
-    pub fn to_message(&self) -> Option<Message> {
-        Message::try_from(self.clone()).ok()
-    }
-
-    /// Converts to `Value::Message` or `Value::Array` of messages.
-    ///
-    /// If the value is an array, it recursively converts its elements.
-    #[cfg(feature = "llm")]
-    pub fn to_message_value(&self) -> Option<Value> {
-        match self {
-            Value::Message(_) => Some(self.clone()),
-            Value::Array(arr) => {
-                if arr.iter().all(|v| v.is_message()) {
-                    return Some(self.clone());
-                }
-                let mut new_arr = Vector::new();
-                for item in arr {
-                    new_arr.push_back(item.to_message_value()?);
-                }
-                Some(Value::Array(new_arr))
-            }
-            _ => Message::try_from(self.clone()).ok().map(Value::message),
-        }
-    }
-
     /// Returns a reference to the inner object map if this is an `Object`, otherwise `None`.
-    pub fn as_object(&self) -> Option<&ValueMap<String, Value>> {
+    pub fn as_object(&self) -> Option<&ValueObject> {
         match self {
             Value::Object(o) => Some(o),
             _ => None,
@@ -596,15 +568,15 @@ impl Value {
     }
 
     /// Returns a mutable reference to the inner object map if this is an `Object`, otherwise `None`.
-    pub fn as_object_mut(&mut self) -> Option<&mut ValueMap<String, Value>> {
+    pub fn as_object_mut(&mut self) -> Option<&mut ValueObject> {
         match self {
             Value::Object(o) => Some(o),
             _ => None,
         }
     }
 
-    /// Extracts the inner `HashMap` if this is an `Object`, consuming self.
-    pub fn into_object(self) -> Option<ValueMap<String, Value>> {
+    /// Extracts the inner [`ValueObject`] if this is an `Object`, consuming self.
+    pub fn into_object(self) -> Option<ValueObject> {
         match self {
             Value::Object(o) => Some(o),
             _ => None,
@@ -612,7 +584,7 @@ impl Value {
     }
 
     /// Returns a reference to the inner array if this is an `Array`, otherwise `None`.
-    pub fn as_array(&self) -> Option<&Vector<Value>> {
+    pub fn as_array(&self) -> Option<&ValueArray> {
         match self {
             Value::Array(a) => Some(a),
             _ => None,
@@ -620,15 +592,15 @@ impl Value {
     }
 
     /// Returns a mutable reference to the inner array if this is an `Array`, otherwise `None`.
-    pub fn as_array_mut(&mut self) -> Option<&mut Vector<Value>> {
+    pub fn as_array_mut(&mut self) -> Option<&mut ValueArray> {
         match self {
             Value::Array(a) => Some(a),
             _ => None,
         }
     }
 
-    /// Extracts the inner `Vector` if this is an `Array`, consuming self.
-    pub fn into_array(self) -> Option<Vector<Value>> {
+    /// Extracts the inner [`ValueArray`] if this is an `Array`, consuming self.
+    pub fn into_array(self) -> Option<ValueArray> {
         match self {
             Value::Array(a) => Some(a),
             _ => None,
@@ -677,19 +649,16 @@ impl Value {
     }
 
     /// Looks up a named property, seeing through variants that expose
-    /// properties without being an `Object` (currently `Message`, whose
-    /// fields resolve as they serialize, `Image`, which exposes `width`
+    /// properties without being an `Object` (`Image`, which exposes `width`
     /// and `height`, and `Array`, which resolves an index key like `"0"`
     /// — see [`parse_index`] — to its element).
     /// Returns an owned value because non-`Object` variants materialize
     /// their properties on demand; `Object` and `Array` lookups are cheap
-    /// `Arc`/`im` clones.
+    /// clones that share the underlying data.
     pub fn get_prop(&self, key: &str) -> Option<Value> {
         match self {
             Value::Object(o) => o.get(key).cloned(),
             Value::Array(a) => a.get(parse_index(key)?).cloned(),
-            #[cfg(feature = "llm")]
-            Value::Message(m) => m.get_prop(key),
             #[cfg(feature = "image")]
             Value::Image(i) => match key {
                 "width" => Some(Value::integer(i.get_width() as i64)),
@@ -703,8 +672,8 @@ impl Value {
     /// Sets a named property, seeing through variants that expose
     /// properties without being an `Object`: an `Object` inserts the key,
     /// an `Array` replaces the element at an in-range index key (see
-    /// [`parse_index`]). A `Message` and an `Image` are read-only through
-    /// this surface — their properties resolve via
+    /// [`parse_index`]). An `Image` is read-only through
+    /// this surface — its properties resolve via
     /// [`Value::get_prop`], but writing one is an error. Other
     /// variants — and a non-index or out-of-range key on an `Array` — are
     /// an error rather than a silent drop.
@@ -727,10 +696,6 @@ impl Value {
                     "Cannot set property `{key}` on an array; expected an index"
                 ))),
             },
-            #[cfg(feature = "llm")]
-            Value::Message(_) => Err(Error::InvalidValue(format!(
-                "Cannot set property `{key}` on a Message"
-            ))),
             #[cfg(feature = "image")]
             Value::Image(_) => Err(Error::InvalidValue(format!(
                 "Cannot set property `{key}` on an Image"
@@ -741,14 +706,11 @@ impl Value {
         }
     }
 
-    /// True when the value exposes properties by key (`Object`, `Array`,
-    /// `Message`, `Image`).
+    /// True when the value exposes properties by key (`Object`, `Array`, `Image`).
     pub fn has_props(&self) -> bool {
         match self {
             Value::Object(_) => true,
             Value::Array(_) => true,
-            #[cfg(feature = "llm")]
-            Value::Message(_) => true,
             #[cfg(feature = "image")]
             Value::Image(_) => true,
             _ => false,
@@ -793,22 +755,22 @@ impl Value {
     }
 
     /// Gets an object reference by key from an `Object`.
-    pub fn get_object(&self, key: &str) -> Option<&ValueMap<String, Value>> {
+    pub fn get_object(&self, key: &str) -> Option<&ValueObject> {
         self.get(key).and_then(|v| v.as_object())
     }
 
     /// Gets a mutable object reference by key from an `Object`.
-    pub fn get_object_mut(&mut self, key: &str) -> Option<&mut ValueMap<String, Value>> {
+    pub fn get_object_mut(&mut self, key: &str) -> Option<&mut ValueObject> {
         self.get_mut(key).and_then(|v| v.as_object_mut())
     }
 
     /// Gets an array reference by key from an `Object`.
-    pub fn get_array(&self, key: &str) -> Option<&Vector<Value>> {
+    pub fn get_array(&self, key: &str) -> Option<&ValueArray> {
         self.get(key).and_then(|v| v.as_array())
     }
 
     /// Gets a mutable array reference by key from an `Object`.
-    pub fn get_array_mut(&mut self, key: &str) -> Option<&mut Vector<Value>> {
+    pub fn get_array_mut(&mut self, key: &str) -> Option<&mut ValueArray> {
         self.get_mut(key).and_then(|v| v.as_array_mut())
     }
 
@@ -820,18 +782,6 @@ impl Value {
     /// Gets a mutable tensor reference by key from an `Object`.
     pub fn get_tensor_mut(&mut self, key: &str) -> Option<&mut Vec<f32>> {
         self.get_mut(key).and_then(|v| v.as_tensor_mut())
-    }
-
-    /// Gets a message reference by key from an `Object`.
-    #[cfg(feature = "llm")]
-    pub fn get_message(&self, key: &str) -> Option<&Message> {
-        self.get(key).and_then(|v| v.as_message())
-    }
-
-    /// Gets a mutable message reference by key from an `Object`.
-    #[cfg(feature = "llm")]
-    pub fn get_message_mut(&mut self, key: &str) -> Option<&mut Message> {
-        self.get_mut(key).and_then(|v| v.as_message_mut())
     }
 
     // Setter by key
@@ -885,8 +835,6 @@ impl PartialEq for Value {
             (Value::Array(a1), Value::Array(a2)) => a1 == a2,
             (Value::Object(o1), Value::Object(o2)) => o1 == o2,
             (Value::Tensor(t1), Value::Tensor(t2)) => t1 == t2,
-            #[cfg(feature = "llm")]
-            (Value::Message(m1), Value::Message(m2)) => m1 == m2,
             _ => false,
         }
     }
@@ -897,6 +845,8 @@ impl Serialize for Value {
     where
         S: Serializer,
     {
+        #[cfg(test)]
+        JSON_VISITS.set(JSON_VISITS.get() + 1);
         match self {
             Value::Unit => serializer.serialize_none(),
             Value::Boolean(b) => serializer.serialize_bool(*b),
@@ -930,8 +880,6 @@ impl Serialize for Value {
                 }
                 seq.end()
             }
-            #[cfg(feature = "llm")]
-            Value::Message(m) => m.serialize(serializer),
             Value::Error(_) => serializer.serialize_none(), // Errors are not serializable
         }
     }
@@ -1008,14 +956,14 @@ impl From<&str> for Value {
     }
 }
 
-impl From<Vector<Value>> for Value {
-    fn from(value: Vector<Value>) -> Self {
+impl From<ValueArray> for Value {
+    fn from(value: ValueArray) -> Self {
         Value::Array(value)
     }
 }
 
-impl From<HashMap<String, Value>> for Value {
-    fn from(value: HashMap<String, Value>) -> Self {
+impl From<ValueObject> for Value {
+    fn from(value: ValueObject) -> Self {
         Value::Object(value)
     }
 }
@@ -1035,12 +983,12 @@ impl From<Arc<Vec<f32>>> for Value {
 // Standard Collections support
 impl From<Vec<Value>> for Value {
     fn from(value: Vec<Value>) -> Self {
-        Value::Array(Vector::from(value))
+        Value::Array(ValueArray::from(value))
     }
 }
 impl From<std::collections::HashMap<String, Value>> for Value {
     fn from(value: std::collections::HashMap<String, Value>) -> Self {
-        Value::Object(HashMap::from(value))
+        Value::Object(ValueObject::from(value))
     }
 }
 
@@ -1061,7 +1009,6 @@ impl From<Option<Value>> for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use im::{hashmap, vector};
     use serde_json::json;
 
     #[test]
@@ -1096,22 +1043,22 @@ mod tests {
             assert_eq!(image1, image2);
         }
 
-        let obj1 = Value::object(hashmap! {
-                "key1".into() => Value::string("value1"),
-                "key2".into() => Value::integer(2),
+        let obj1 = Value::object(value_object! {
+                "key1" => Value::string("value1"),
+                "key2" => Value::integer(2),
         });
-        let obj2 = Value::object(hashmap! {
-                "key1".to_string() => Value::string("value1"),
-                "key2".to_string() => Value::integer(2),
+        let obj2 = Value::object(value_object! {
+                "key1" => Value::string("value1"),
+                "key2" => Value::integer(2),
         });
         assert_eq!(obj1, obj2);
 
-        let arr1 = Value::array(vector![
+        let arr1 = Value::array(value_array![
             Value::integer(1),
             Value::string("two"),
             Value::boolean(true),
         ]);
-        let arr2 = Value::array(vector![
+        let arr2 = Value::array(value_array![
             Value::integer(1),
             Value::string("two"),
             Value::boolean(true),
@@ -1121,13 +1068,6 @@ mod tests {
         let mixed_types_1 = Value::boolean(true);
         let mixed_types_2 = Value::integer(1);
         assert_ne!(mixed_types_1, mixed_types_2);
-
-        #[cfg(feature = "llm")]
-        {
-            let msg1 = Value::message(Message::user("hello".to_string()));
-            let msg2 = Value::message(Message::user("hello".to_string()));
-            assert_eq!(msg1, msg2);
-        }
     }
 
     #[test]
@@ -1156,7 +1096,7 @@ mod tests {
         assert!(matches!(text, Value::String(_)));
         assert_eq!(text.as_str().unwrap(), "multiline\ntext");
 
-        let array = Value::array(vector![Value::integer(1), Value::integer(2)]);
+        let array = Value::array(value_array![Value::integer(1), Value::integer(2)]);
         assert!(matches!(array, Value::Array(_)));
         if let Value::Array(arr) = array {
             assert_eq!(arr.len(), 2);
@@ -1164,9 +1104,9 @@ mod tests {
             assert_eq!(arr[1].as_i64().unwrap(), 2);
         }
 
-        let obj = Value::object(hashmap! {
-                "key1".to_string() => Value::string("string1"),
-                "key2".to_string() => Value::integer(2),
+        let obj = Value::object(value_object! {
+                "key1" => Value::string("string1"),
+                "key2" => Value::integer(2),
         });
         assert!(matches!(obj, Value::Object(_)));
         if let Value::Object(obj) = obj {
@@ -1174,12 +1114,6 @@ mod tests {
             assert_eq!(obj.get("key2").and_then(|v| v.as_i64()), Some(2));
         } else {
             panic!("Object was not deserialized correctly");
-        }
-
-        #[cfg(feature = "llm")]
-        {
-            let msg = Value::message(Message::user("hello".to_string()));
-            assert!(matches!(msg, Value::Message(_)));
         }
     }
 
@@ -1316,7 +1250,7 @@ mod tests {
         #[cfg(feature = "image")]
         assert!(!string.is_image());
 
-        let array = Value::array(vector![Value::integer(1), Value::integer(2)]);
+        let array = Value::array(value_array![Value::integer(1), Value::integer(2)]);
         assert!(!array.is_unit());
         assert!(!array.is_boolean());
         assert!(!array.is_integer());
@@ -1327,9 +1261,9 @@ mod tests {
         #[cfg(feature = "image")]
         assert!(!array.is_image());
 
-        let obj = Value::object(hashmap! {
-                "key1".to_string() => Value::string("string1"),
-                "key2".to_string() => Value::integer(2),
+        let obj = Value::object(value_object! {
+                "key1" => Value::string("string1"),
+                "key2" => Value::integer(2),
         });
         assert!(!obj.is_unit());
         assert!(!obj.is_boolean());
@@ -1352,21 +1286,6 @@ mod tests {
             assert!(!img.is_array());
             assert!(!img.is_object());
             assert!(img.is_image());
-        }
-
-        #[cfg(feature = "llm")]
-        {
-            let msg = Value::message(Message::user("hello".to_string()));
-            assert!(!msg.is_unit());
-            assert!(!msg.is_boolean());
-            assert!(!msg.is_integer());
-            assert!(!msg.is_number());
-            assert!(!msg.is_string());
-            assert!(!msg.is_array());
-            assert!(!msg.is_object());
-            #[cfg(feature = "image")]
-            assert!(!msg.is_image());
-            assert!(msg.is_message());
         }
     }
 
@@ -1413,7 +1332,7 @@ mod tests {
         #[cfg(feature = "image")]
         assert!(string.as_image().is_none());
 
-        let array = Value::array(vector![Value::integer(1), Value::integer(2)]);
+        let array = Value::array(value_array![Value::integer(1), Value::integer(2)]);
         assert_eq!(array.as_bool(), None);
         assert_eq!(array.as_i64(), None);
         assert_eq!(array.as_f64(), None);
@@ -1428,14 +1347,14 @@ mod tests {
         #[cfg(feature = "image")]
         assert!(array.as_image().is_none());
 
-        let mut array = Value::array(vector![Value::integer(1), Value::integer(2)]);
+        let mut array = Value::array(value_array![Value::integer(1), Value::integer(2)]);
         if let Some(arr) = array.as_array_mut() {
             arr.push_back(Value::integer(3));
         }
 
-        let obj = Value::object(hashmap! {
-                "key1".to_string() => Value::string("string1"),
-                "key2".to_string() => Value::integer(2),
+        let obj = Value::object(value_object! {
+                "key1" => Value::string("string1"),
+                "key2" => Value::integer(2),
         });
         assert_eq!(obj.as_bool(), None);
         assert_eq!(obj.as_i64(), None);
@@ -1450,9 +1369,9 @@ mod tests {
         #[cfg(feature = "image")]
         assert!(obj.as_image().is_none());
 
-        let mut obj = Value::object(hashmap! {
-                "key1".to_string() => Value::string("string1"),
-                "key2".to_string() => Value::integer(2),
+        let mut obj = Value::object(value_object! {
+                "key1" => Value::string("string1"),
+                "key2" => Value::integer(2),
         });
         if let Some(value) = obj.as_object_mut() {
             value.insert("key3".to_string(), Value::boolean(true));
@@ -1468,19 +1387,6 @@ mod tests {
             assert!(img.as_array().is_none());
             assert_eq!(img.as_object(), None);
             assert!(img.as_image().is_some());
-        }
-
-        #[cfg(feature = "llm")]
-        {
-            let mut msg = Value::message(Message::user("hello".to_string()));
-            assert!(msg.as_message().is_some());
-            assert_eq!(msg.as_message().unwrap().text(), "hello");
-            assert!(msg.as_message_mut().is_some());
-            if let Some(m) = msg.as_message_mut() {
-                m.content = "world".into();
-            }
-            assert_eq!(msg.as_message().unwrap().text(), "world");
-            assert!(msg.into_message().is_some());
         }
     }
 
@@ -1501,32 +1407,26 @@ mod tests {
         let string = Value::string("hello");
         assert_eq!(string.get(KEY), None);
 
-        let array = Value::array(vector![Value::integer(1), Value::integer(2)]);
+        let array = Value::array(value_array![Value::integer(1), Value::integer(2)]);
         assert_eq!(array.get(KEY), None);
 
-        let mut array = Value::array(vector![Value::integer(1), Value::integer(2)]);
+        let mut array = Value::array(value_array![Value::integer(1), Value::integer(2)]);
         assert_eq!(array.get_mut(KEY), None);
 
-        let mut obj = Value::object(hashmap! {
-                "k_boolean".to_string() => Value::boolean(true),
-                "k_integer".to_string() => Value::integer(42),
-                "k_number".to_string() => Value::number(2.5),
-                "k_string".to_string() => Value::string("string1"),
-                "k_array".to_string() => Value::array(vector![Value::integer(1)]),
-                "k_object".to_string() => Value::object(hashmap! {
-                        "inner_key".to_string() => Value::integer(100),
+        let mut obj = Value::object(value_object! {
+                "k_boolean" => Value::boolean(true),
+                "k_integer" => Value::integer(42),
+                "k_number" => Value::number(2.5),
+                "k_string" => Value::string("string1"),
+                "k_array" => Value::array(value_array![Value::integer(1)]),
+                "k_object" => Value::object(value_object! {
+                        "inner_key" => Value::integer(100),
                 }),
         });
         #[cfg(feature = "image")]
         obj.set(
             "k_image".to_string(),
             Value::image(PhotonImage::new(vec![0u8; 4], 1, 1)),
-        )
-        .unwrap();
-        #[cfg(feature = "llm")]
-        obj.set(
-            "k_message".to_string(),
-            Value::message(Message::user("hello".to_string())),
         )
         .unwrap();
         assert_eq!(obj.get(KEY), None);
@@ -1540,10 +1440,6 @@ mod tests {
         assert!(obj.get_object_mut("k_object").is_some());
         #[cfg(feature = "image")]
         assert!(obj.get_image("k_image").is_some());
-        #[cfg(feature = "llm")]
-        assert!(obj.get_message("k_message").is_some());
-        #[cfg(feature = "llm")]
-        assert!(obj.get_message_mut("k_message").is_some());
 
         #[cfg(feature = "image")]
         {
@@ -1555,20 +1451,11 @@ mod tests {
     #[test]
     fn test_value_get_prop() {
         // Object: same lookup as `get`, but owned.
-        let obj = Value::object(hashmap! {
-            "k".to_string() => Value::integer(1),
+        let obj = Value::object(value_object! {
+            "k" => Value::integer(1),
         });
         assert_eq!(obj.get_prop("k"), Some(Value::integer(1)));
         assert_eq!(obj.get_prop("missing"), None);
-
-        // Message: fields resolve as they serialize.
-        #[cfg(feature = "llm")]
-        {
-            let msg = Value::message(Message::user("hello".to_string()));
-            assert_eq!(msg.get_prop("role"), Some(Value::string("user")));
-            assert_eq!(msg.get_prop("content"), Some(Value::string("hello")));
-            assert_eq!(msg.get_prop("missing"), None);
-        }
 
         // Image: width and height resolve as integers.
         #[cfg(feature = "image")]
@@ -1580,7 +1467,7 @@ mod tests {
         }
 
         // Array: index keys resolve to elements.
-        let arr = Value::array(vector![Value::integer(10), Value::integer(20)]);
+        let arr = Value::array(value_array![Value::integer(10), Value::integer(20)]);
         assert_eq!(arr.get_prop("0"), Some(Value::integer(10)));
         assert_eq!(arr.get_prop("1"), Some(Value::integer(20)));
         assert_eq!(arr.get_prop("2"), None);
@@ -1616,18 +1503,7 @@ mod tests {
         assert_eq!(obj.get_prop("k"), Some(Value::integer(1)));
         assert!(obj.has_props());
 
-        // Message: exposes properties (so key-path writes don't clobber it
-        // with an empty Object) but rejects writes, leaving it untouched
-        #[cfg(feature = "llm")]
-        {
-            let mut msg = Value::message(Message::user("hello".to_string()));
-            assert!(msg.has_props());
-            assert!(msg.set_prop("content", Value::string("edited")).is_err());
-            assert!(msg.is_message());
-            assert_eq!(msg.get_prop("content"), Some(Value::string("hello")));
-        }
-
-        // Image: same read-only contract as Message
+        // Image: properties can only be read
         #[cfg(feature = "image")]
         {
             let mut img = Value::image(PhotonImage::new(vec![0u8; 4], 1, 1));
@@ -1638,9 +1514,9 @@ mod tests {
         }
 
         // Array: in-range index replaces the element; a shared clone is
-        // untouched (im::Vector copy-on-write). Out-of-range or non-index
+        // untouched (copy-on-write). Out-of-range or non-index
         // keys error with the array intact.
-        let mut arr = Value::array(vector![Value::integer(10), Value::integer(20)]);
+        let mut arr = Value::array(value_array![Value::integer(10), Value::integer(20)]);
         let shared_arr = arr.clone();
         arr.set_prop("1", Value::integer(99)).unwrap();
         assert_eq!(arr.get_prop("1"), Some(Value::integer(99)));
@@ -1679,8 +1555,8 @@ mod tests {
             Value::string_default(),
             Value::String(Arc::new(String::new()))
         );
-        assert_eq!(Value::array_default(), Value::Array(Vector::new()));
-        assert_eq!(Value::object_default(), Value::Object(ValueMap::new()));
+        assert_eq!(Value::array_default(), Value::Array(ValueArray::new()));
+        assert_eq!(Value::object_default(), Value::Object(ValueObject::new()));
 
         #[cfg(feature = "image")]
         {
@@ -1709,12 +1585,12 @@ mod tests {
         let string = Value::string("hello");
         assert_eq!(string.to_json(), json!("hello"));
 
-        let array = Value::array(vector![Value::integer(1), Value::string("test")]);
+        let array = Value::array(value_array![Value::integer(1), Value::string("test")]);
         assert_eq!(array.to_json(), json!([1, "test"]));
 
-        let obj = Value::object(hashmap! {
-                "key1".to_string() => Value::string("string1"),
-                "key2".to_string() => Value::integer(2),
+        let obj = Value::object(value_object! {
+                "key1" => Value::string("string1"),
+                "key2" => Value::integer(2),
         });
         assert_eq!(obj.to_json(), json!({"key1": "string1", "key2": 2}));
 
@@ -1726,18 +1602,6 @@ mod tests {
                 json!(
                     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAEElEQVR4AQEFAPr/AAAAAAAABQABZHiVOAAAAABJRU5ErkJggg=="
                 )
-            );
-        }
-
-        #[cfg(feature = "llm")]
-        {
-            let msg = Value::message(Message::user("hello".to_string()));
-            assert_eq!(
-                msg.to_json(),
-                json!({
-                    "role": "user",
-                    "content": "hello",
-                })
             );
         }
     }
@@ -1805,12 +1669,12 @@ mod tests {
 
         // Test Array serialization
         {
-            let array = Value::array(vector![
+            let array = Value::array(value_array![
                 Value::integer(1),
                 Value::string("test"),
-                Value::object(hashmap! {
-                        "key1".to_string() => Value::string("test"),
-                        "key2".to_string() => Value::integer(2),
+                Value::object(value_object! {
+                        "key1" => Value::string("test"),
+                        "key2" => Value::integer(2),
                 }),
             ]);
             assert_eq!(
@@ -1821,9 +1685,9 @@ mod tests {
 
         // Test Object serialization
         {
-            let obj = Value::object(hashmap! {
-                    "key1".to_string() => Value::string("test"),
-                    "key2".to_string() => Value::integer(3),
+            let obj = Value::object(value_object! {
+                    "key1" => Value::string("test"),
+                    "key2" => Value::integer(3),
             });
             assert_eq!(
                 serde_json::to_string(&obj).unwrap(),
@@ -1894,9 +1758,9 @@ mod tests {
                 assert_eq!(arr[1], Value::string("test"));
                 assert_eq!(
                     arr[2],
-                    Value::object(hashmap! {
-                            "key1".to_string() => Value::string("test"),
-                            "key2".to_string() => Value::integer(2),
+                    Value::object(value_object! {
+                            "key1" => Value::string("test"),
+                            "key2" => Value::integer(2),
                     })
                 );
             }
@@ -1907,9 +1771,9 @@ mod tests {
             let deserialized: Value = serde_json::from_str(r#"{"key1":"test","key2":3}"#).unwrap();
             assert_eq!(
                 deserialized,
-                Value::object(hashmap! {
-                        "key1".to_string() => Value::string("test"),
-                        "key2".to_string() => Value::integer(3),
+                Value::object(value_object! {
+                        "key1" => Value::string("test"),
+                        "key2" => Value::integer(3),
                 })
             );
         }
@@ -2023,7 +1887,7 @@ mod tests {
         assert_eq!(Value::string("false").to_boolean(), Some(false));
         assert_eq!(Value::unit().to_boolean(), None);
 
-        let bool_arr = Value::array(vector![Value::integer(1), Value::integer(0)]);
+        let bool_arr = Value::array(value_array![Value::integer(1), Value::integer(0)]);
         let converted = bool_arr.to_boolean_value().unwrap();
         assert!(converted.is_array());
         let arr = converted.as_array().unwrap();
@@ -2038,7 +1902,7 @@ mod tests {
         assert_eq!(Value::string("42").to_integer(), Some(42));
         assert_eq!(Value::unit().to_integer(), None);
 
-        let int_arr = Value::array(vector![Value::string("10"), Value::boolean(true)]);
+        let int_arr = Value::array(value_array![Value::string("10"), Value::boolean(true)]);
         let converted = int_arr.to_integer_value().unwrap();
         assert!(converted.is_array());
         let arr = converted.as_array().unwrap();
@@ -2052,7 +1916,7 @@ mod tests {
         assert_eq!(Value::string("2.5").to_number(), Some(2.5));
         assert_eq!(Value::unit().to_number(), None);
 
-        let num_arr = Value::array(vector![Value::integer(10), Value::string("0.5")]);
+        let num_arr = Value::array(value_array![Value::integer(10), Value::string("0.5")]);
         let converted = num_arr.to_number_value().unwrap();
         assert!(converted.is_array());
         let arr = converted.as_array().unwrap();
@@ -2067,14 +1931,9 @@ mod tests {
         assert_eq!(Value::integer(42).to_string(), Some("42".to_string()));
         assert_eq!(Value::boolean(true).to_string(), Some("true".to_string()));
         assert_eq!(Value::number(2.5).to_string(), Some("2.5".to_string()));
-        #[cfg(feature = "llm")]
-        assert_eq!(
-            Value::message(Message::user("content".to_string())).to_string(),
-            Some("content".to_string())
-        );
         assert_eq!(Value::unit().to_string(), None);
 
-        let str_arr = Value::array(vector![Value::integer(42), Value::boolean(false)]);
+        let str_arr = Value::array(value_array![Value::integer(42), Value::boolean(false)]);
         let converted = str_arr.to_string_value().unwrap();
         assert!(converted.is_array());
         let arr = converted.as_array().unwrap();

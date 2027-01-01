@@ -1,0 +1,205 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**05 Collect each branch separately**\n\nPress the button on the left. The top branch takes the first two items. The bottom one keeps even numbers. The shared Collect logs two separate arrays."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "source",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 288
+    },
+    {
+      "id": "run-sample",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 288
+    },
+    {
+      "id": "json-sample",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[1,2,3,4]"
+      },
+      "x": 300,
+      "y": 288
+    },
+    {
+      "id": "parse-sample",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 288
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 600,
+      "y": 576
+    },
+    {
+      "id": "take",
+      "def_name": "modular_agent_std::stream::TakeModule",
+      "configs": {
+        "n": 2
+      },
+      "x": 1200,
+      "y": 0
+    },
+    {
+      "id": "even",
+      "def_name": "examples::streams::Even",
+      "x": 1200,
+      "y": 576
+    },
+    {
+      "id": "prefix",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1500,
+      "y": 0
+    },
+    {
+      "id": "evens",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1500,
+      "y": 576
+    },
+    {
+      "id": "both",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1500,
+      "y": 288
+    },
+    {
+      "id": "show-prefixarray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "First two items",
+      "x": 1800,
+      "y": 0
+    },
+    {
+      "id": "show-evensarray",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Even numbers",
+      "x": 1800,
+      "y": 576
+    },
+    {
+      "id": "log-both",
+      "def_name": "modular_agent_std::log::LogModule",
+      "configs": {
+        "level": "info",
+        "message": "{{value}}"
+      },
+      "x": 1800,
+      "y": 288
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 1800,
+      "y": 864
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-sample",
+      "source_handle": "unit",
+      "target": "json-sample",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-sample",
+      "source_handle": "string",
+      "target": "parse-sample",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-sample",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "take",
+      "target_handle": "value",
+      "policy": "wait",
+      "capacity": 2
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "even",
+      "target_handle": "value"
+    },
+    {
+      "source": "take",
+      "source_handle": "value",
+      "target": "prefix",
+      "target_handle": "value"
+    },
+    {
+      "source": "even",
+      "source_handle": "value",
+      "target": "evens",
+      "target_handle": "value"
+    },
+    {
+      "source": "take",
+      "source_handle": "value",
+      "target": "both",
+      "target_handle": "value"
+    },
+    {
+      "source": "even",
+      "source_handle": "value",
+      "target": "both",
+      "target_handle": "value"
+    },
+    {
+      "source": "prefix",
+      "source_handle": "array",
+      "target": "show-prefixarray",
+      "target_handle": "value"
+    },
+    {
+      "source": "evens",
+      "source_handle": "array",
+      "target": "show-evensarray",
+      "target_handle": "value"
+    },
+    {
+      "source": "both",
+      "source_handle": "array",
+      "target": "log-both",
+      "target_handle": "value"
+    },
+    {
+      "source": "both",
+      "source_handle": "array",
+      "target": "out-output",
+      "target_handle": "value"
+    }
+  ]
+}

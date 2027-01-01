@@ -1,0 +1,199 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**06 Match requests and replies by key**\n\nPress the top button, then the bottom one. The log pairs B with Sapporo and A with Kyoto. Reverse the button order and compare the pairs."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "match",
+      "def_name": "examples::streams::Match",
+      "x": 1200,
+      "y": 288
+    },
+    {
+      "id": "source-left",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 0
+    },
+    {
+      "id": "run-left",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "json-left",
+      "def_name": "modular_agent_std::input::TextInputModule",
+      "configs": {
+        "text": "[[\"A\",\"A(x)\"],[\"B\",\"B(x)\"]]"
+      },
+      "x": 300,
+      "y": 0
+    },
+    {
+      "id": "parse-left",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 0
+    },
+    {
+      "id": "in-left",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "left"
+      },
+      "x": 600,
+      "y": 288
+    },
+    {
+      "id": "source-right",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 576
+    },
+    {
+      "id": "run-right",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 576
+    },
+    {
+      "id": "json-right",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[[\"B\",\"Sapporo\"],[\"A\",\"Kyoto\"]]"
+      },
+      "x": 300,
+      "y": 576
+    },
+    {
+      "id": "parse-right",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 576
+    },
+    {
+      "id": "in-right",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "right"
+      },
+      "x": 600,
+      "y": 864
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 1500,
+      "y": 0
+    },
+    {
+      "id": "show-matchvalue",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Latest match",
+      "x": 1500,
+      "y": 288
+    },
+    {
+      "id": "log-match",
+      "def_name": "modular_agent_std::log::LogModule",
+      "configs": {
+        "level": "info",
+        "message": "{{value}}"
+      },
+      "x": 1500,
+      "y": 576
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-left",
+      "source_handle": "unit",
+      "target": "json-left",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-left",
+      "source_handle": "text",
+      "target": "parse-left",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-left",
+      "source_handle": "value",
+      "target": "source-left",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-left",
+      "source_handle": "value",
+      "target": "source-left",
+      "target_handle": "array"
+    },
+    {
+      "source": "source-left",
+      "source_handle": "value",
+      "target": "match",
+      "target_handle": "left"
+    },
+    {
+      "source": "run-right",
+      "source_handle": "unit",
+      "target": "json-right",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-right",
+      "source_handle": "string",
+      "target": "parse-right",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-right",
+      "source_handle": "value",
+      "target": "source-right",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-right",
+      "source_handle": "value",
+      "target": "source-right",
+      "target_handle": "array"
+    },
+    {
+      "source": "source-right",
+      "source_handle": "value",
+      "target": "match",
+      "target_handle": "right"
+    },
+    {
+      "source": "match",
+      "source_handle": "value",
+      "target": "out-output",
+      "target_handle": "value"
+    },
+    {
+      "source": "match",
+      "source_handle": "value",
+      "target": "show-matchvalue",
+      "target_handle": "value"
+    },
+    {
+      "source": "match",
+      "source_handle": "value",
+      "target": "log-match",
+      "target_handle": "value"
+    }
+  ]
+}

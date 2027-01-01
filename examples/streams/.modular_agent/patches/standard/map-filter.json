@@ -1,0 +1,148 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**09 Map and Filter with JavaScript**\n\nPress the button on the left. Map doubles each item and Filter keeps values above 2. The result is `[4,6]`. Change Filter to `x > 6` and try again to get `[]`."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "run-sample",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "json-sample",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[1,2,3]"
+      },
+      "x": 300,
+      "y": 0
+    },
+    {
+      "id": "parse-sample",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 0
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 600,
+      "y": 288
+    },
+    {
+      "id": "source",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 0
+    },
+    {
+      "id": "map",
+      "def_name": "modular_agent_std::stream::MapModule",
+      "configs": {
+        "language": "javascript",
+        "expr": "x * 2"
+      },
+      "x": 1200,
+      "y": 0
+    },
+    {
+      "id": "filter",
+      "def_name": "modular_agent_std::stream::FilterModule",
+      "configs": {
+        "language": "javascript",
+        "expr": "x > 2"
+      },
+      "x": 1500,
+      "y": 0
+    },
+    {
+      "id": "collect",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1800,
+      "y": 0
+    },
+    {
+      "id": "show-result",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "x": 2100,
+      "y": 0
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 2100,
+      "y": 288
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-sample",
+      "source_handle": "unit",
+      "target": "json-sample",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-sample",
+      "source_handle": "string",
+      "target": "parse-sample",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-sample",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "map",
+      "target_handle": "value"
+    },
+    {
+      "source": "map",
+      "source_handle": "value",
+      "target": "filter",
+      "target_handle": "value"
+    },
+    {
+      "source": "filter",
+      "source_handle": "value",
+      "target": "collect",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect",
+      "source_handle": "array",
+      "target": "show-result",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect",
+      "source_handle": "array",
+      "target": "out-output",
+      "target_handle": "value"
+    }
+  ]
+}

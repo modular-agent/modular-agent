@@ -40,14 +40,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::update_patch_spec,
             commands::get_patch_info,
             commands::get_patch_infos,
-            // Instances
-            commands::get_patch_instances,
-            commands::get_instance_spec,
-            // Frames
-            commands::add_frame,
-            commands::update_frame_spec,
-            commands::remove_frame,
-            commands::set_module_frame,
             // Module management
             commands::get_module_definition,
             commands::get_module_definitions,
@@ -62,6 +54,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::start_module,
             commands::stop_module,
             commands::get_module_statuses,
+            commands::get_module_config_errors,
             commands::set_module_configs,
             commands::get_global_configs,
             commands::get_global_configs_map,

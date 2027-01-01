@@ -1,0 +1,193 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**02 Distribute in order**\n\nSend A, B and C with the button on the left. Output 0 gets A and C. Output 1 gets B. Disconnect output 1 and check that output 0 still gets A and C."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "source",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 0
+    },
+    {
+      "id": "run-sample",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "json-sample",
+      "def_name": "modular_agent_std::input::StringInputModule",
+      "configs": {
+        "string": "[\"A\",\"B\",\"C\"]"
+      },
+      "x": 300,
+      "y": 0
+    },
+    {
+      "id": "parse-sample",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 0
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 600,
+      "y": 288
+    },
+    {
+      "id": "split",
+      "def_name": "modular_agent_std::stream::DistributeModule",
+      "configs": {
+        "n": 2
+      },
+      "x": 1200,
+      "y": 0
+    },
+    {
+      "id": "collect-0",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1500,
+      "y": 0
+    },
+    {
+      "id": "show-collect-0array",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Output 0",
+      "x": 1800,
+      "y": 0
+    },
+    {
+      "id": "tag-port0",
+      "def_name": "modular_agent_std::data::ToObjectModule",
+      "configs": {
+        "key": "port0"
+      },
+      "x": 1800,
+      "y": 288
+    },
+    {
+      "id": "collect-1",
+      "def_name": "modular_agent_std::stream::CollectModule",
+      "x": 1500,
+      "y": 576
+    },
+    {
+      "id": "show-collect-1array",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Output 1",
+      "x": 1800,
+      "y": 576
+    },
+    {
+      "id": "tag-port1",
+      "def_name": "modular_agent_std::data::ToObjectModule",
+      "configs": {
+        "key": "port1"
+      },
+      "x": 1800,
+      "y": 864
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 2100,
+      "y": 576
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-sample",
+      "source_handle": "unit",
+      "target": "json-sample",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-sample",
+      "source_handle": "string",
+      "target": "parse-sample",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-sample",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "split",
+      "target_handle": "value"
+    },
+    {
+      "source": "split",
+      "source_handle": "0",
+      "target": "collect-0",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-0",
+      "source_handle": "array",
+      "target": "show-collect-0array",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-0",
+      "source_handle": "array",
+      "target": "tag-port0",
+      "target_handle": "value"
+    },
+    {
+      "source": "split",
+      "source_handle": "1",
+      "target": "collect-1",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-1",
+      "source_handle": "array",
+      "target": "show-collect-1array",
+      "target_handle": "value"
+    },
+    {
+      "source": "collect-1",
+      "source_handle": "array",
+      "target": "tag-port1",
+      "target_handle": "value"
+    },
+    {
+      "source": "tag-port0",
+      "source_handle": "value",
+      "target": "out-output",
+      "target_handle": "value"
+    },
+    {
+      "source": "tag-port1",
+      "source_handle": "value",
+      "target": "out-output",
+      "target_handle": "value"
+    }
+  ]
+}

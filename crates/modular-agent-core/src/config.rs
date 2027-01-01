@@ -1,9 +1,8 @@
-use im::Vector;
 use serde::{Deserialize, Serialize};
 
 use crate::FnvIndexMap;
 use crate::error::{Error, Result};
-use crate::value::{Value, ValueMap};
+use crate::value::{Value, ValueArray, ValueObject};
 
 /// Type alias for a map of module configurations.
 pub type ModuleConfigsMap = FnvIndexMap<String, ModuleConfigs>;
@@ -12,7 +11,7 @@ pub type ModuleConfigsMap = FnvIndexMap<String, ModuleConfigs>;
 ///
 /// Holds configuration values in key-value format and provides type-safe accessor methods.
 /// Configuration parameters defined with `#[modular_agent]` macro are stored in this struct.
-#[derive(Debug, Default, Serialize, Deserialize, Clone)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 pub struct ModuleConfigs(FnvIndexMap<String, Value>);
 
 impl ModuleConfigs {
@@ -144,7 +143,7 @@ impl ModuleConfigs {
     /// # Errors
     ///
     /// Returns `UnknownConfig` if the key does not exist or cannot be converted to array.
-    pub fn get_array(&self, key: &str) -> Result<&Vector<Value>> {
+    pub fn get_array(&self, key: &str) -> Result<&ValueArray> {
         self.0
             .get(key)
             .and_then(|v| v.as_array())
@@ -152,7 +151,7 @@ impl ModuleConfigs {
     }
 
     /// Gets an array configuration value, or the specified default if not found.
-    pub fn get_array_or<'a>(&'a self, key: &str, default: &'a Vector<Value>) -> &'a Vector<Value> {
+    pub fn get_array_or<'a>(&'a self, key: &str, default: &'a ValueArray) -> &'a ValueArray {
         self.0
             .get(key)
             .and_then(|v| v.as_array())
@@ -160,7 +159,7 @@ impl ModuleConfigs {
     }
 
     /// Gets an array configuration value, or an empty array if not found.
-    pub fn get_array_or_default(&self, key: &str) -> Vector<Value> {
+    pub fn get_array_or_default(&self, key: &str) -> ValueArray {
         self.0
             .get(key)
             .and_then(|v| v.as_array())
@@ -173,7 +172,7 @@ impl ModuleConfigs {
     /// # Errors
     ///
     /// Returns `UnknownConfig` if the key does not exist or cannot be converted to object.
-    pub fn get_object(&self, key: &str) -> Result<&ValueMap<String, Value>> {
+    pub fn get_object(&self, key: &str) -> Result<&ValueObject> {
         self.0
             .get(key)
             .and_then(|v| v.as_object())
@@ -181,11 +180,7 @@ impl ModuleConfigs {
     }
 
     /// Gets an object configuration value, or the specified default if not found.
-    pub fn get_object_or<'a>(
-        &'a self,
-        key: &str,
-        default: &'a ValueMap<String, Value>,
-    ) -> &'a ValueMap<String, Value> {
+    pub fn get_object_or<'a>(&'a self, key: &str, default: &'a ValueObject) -> &'a ValueObject {
         self.0
             .get(key)
             .and_then(|v| v.as_object())
@@ -193,7 +188,7 @@ impl ModuleConfigs {
     }
 
     /// Gets an object configuration value, or an empty object if not found.
-    pub fn get_object_or_default(&self, key: &str) -> ValueMap<String, Value> {
+    pub fn get_object_or_default(&self, key: &str) -> ValueObject {
         self.0
             .get(key)
             .and_then(|v| v.as_object())

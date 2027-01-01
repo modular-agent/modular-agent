@@ -1,8 +1,7 @@
 use handlebars::Handlebars;
-use im::vector;
 use modular_agent_core::{
     AsModule, Error, ModularAgent, Module, ModuleContext, ModuleData, ModuleOutput, ModuleSpec,
-    Result, Value, async_trait, modular_agent,
+    Result, Value, async_trait, modular_agent, value_array,
 };
 use regex::Regex;
 
@@ -364,7 +363,7 @@ impl AsModule for TemplateArrayModule {
             self.output(ctx, PORT_STRING, Value::string(rendered_string))
                 .await
         } else {
-            let d = Value::array(vector![value.clone()]);
+            let d = Value::array(value_array![value.clone()]);
             let rendered_string = reg
                 .render_template(&template, &d)
                 .map_err(|e| Error::InvalidValue(format!("Failed to render template: {}", e)))?;
@@ -719,9 +718,6 @@ pub(crate) fn handlebars_new<'a>() -> Handlebars<'a> {
     reg.register_escape_fn(handlebars::no_escape);
     reg.register_helper("to_json", Box::new(to_json_helper));
 
-    #[cfg(feature = "yaml")]
-    reg.register_helper("to_yaml", Box::new(to_yaml_helper));
-
     reg
 }
 
@@ -737,23 +733,6 @@ fn to_json_helper(
             handlebars::RenderErrorReason::Other(format!("Failed to serialize to JSON: {}", e))
         })?;
         out.write(&json_str)?;
-    }
-    Ok(())
-}
-
-#[cfg(feature = "yaml")]
-fn to_yaml_helper(
-    h: &handlebars::Helper<'_>,
-    _: &handlebars::Handlebars<'_>,
-    _: &handlebars::Context,
-    _: &mut handlebars::RenderContext<'_, '_>,
-    out: &mut dyn handlebars::Output,
-) -> handlebars::HelperResult {
-    if let Some(value) = h.param(0) {
-        let yaml_str = serde_yaml_ng::to_string(&value.value()).map_err(|e| {
-            handlebars::RenderErrorReason::Other(format!("Failed to serialize to YAML: {}", e))
-        })?;
-        out.write(&yaml_str)?;
     }
     Ok(())
 }

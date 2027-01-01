@@ -14,15 +14,6 @@ FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
 
-# Out-of-tree module crates the selection below links, cloned the same way as
-# for a local build (see custom_modules/README.md).
-ARG MODULE_REPOS="modular-agent-slack modular-agent-web"
-ARG MODULE_REF=main
-RUN for repo in $MODULE_REPOS; do \
-        git clone --depth 1 --branch "$MODULE_REF" \
-            "https://github.com/modular-agent/$repo.git" "custom_modules/$repo"; \
-    done
-
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/tools/ma-config/target \
     cargo run --manifest-path tools/ma-config/Cargo.toml -- \

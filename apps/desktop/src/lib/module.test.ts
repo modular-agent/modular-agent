@@ -24,18 +24,18 @@ describe("inferTypeForDisplay", () => {
     expect(inferTypeForDisplay({} as ModuleConfigSpec, "plain")).toBe("string");
   });
 
-  it("infers message and object payloads", () => {
+  it("treats objects with role, type or content as ordinary objects", () => {
     expect(inferTypeForDisplay({} as ModuleConfigSpec, { role: "user", content: "hi" })).toBe(
-      "message",
+      "object",
     );
     expect(inferTypeForDisplay({} as ModuleConfigSpec, { type: "user", content: "hi" })).toBe(
-      "message",
+      "object",
     );
     expect(inferTypeForDisplay({} as ModuleConfigSpec, { content: "hi" })).toBe("object");
     expect(inferTypeForDisplay({} as ModuleConfigSpec, { foo: "bar" })).toBe("object");
   });
 
-  it("treats content-bearing objects without a role as objects", () => {
+  it("recognizes an array of objects with different fields", () => {
     // e.g. SearXNG search results: { title, url, content }
     expect(
       inferTypeForDisplay({} as ModuleConfigSpec, [
@@ -49,7 +49,7 @@ describe("inferTypeForDisplay", () => {
     expect(inferTypeForDisplay({} as ModuleConfigSpec, [1, 2, 3])).toBe("integer");
     expect(
       inferTypeForDisplay({} as ModuleConfigSpec, [{ role: "assistant", content: "hello" }]),
-    ).toBe("message");
+    ).toBe("object");
     expect(inferTypeForDisplay({} as ModuleConfigSpec, ["line one", "line two\nline three"])).toBe(
       "text",
     );

@@ -7,14 +7,15 @@
     ControlButton,
     Controls,
     MiniMap,
-    Panel,
     SvelteFlow,
     type Connection,
     type NodeEventWithPointer,
     type NodeTargetEventWithPointer,
     type EdgeTypes,
     type NodeTypes,
+    type OnDelete,
     type OnMove,
+    type OnSelectionDrag,
   } from "@xyflow/svelte";
   import { getPatchSpec } from "tauri-plugin-modular-agent-api";
 
@@ -25,12 +26,10 @@
   import { ModuleList } from "$lib/components/module-list/index.js";
   import PatchActionDialog from "$lib/components/patch-action-dialog.svelte";
   import { settingsDialog } from "$lib/components/settings/state.svelte";
-  import { Badge } from "$lib/components/ui/badge/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { coreSettingsStore } from "$lib/core-settings-store.svelte";
-  import { isFrameNode } from "$lib/frames";
   import {
     getHotkeyKey,
     matchHotkey,
@@ -42,10 +41,9 @@
   } from "$lib/hotkeys";
   import { getEdgeColor, resolveColorCss, saveAsPatch } from "$lib/module";
   import { tabStore } from "$lib/tab-store.svelte";
-  import type { CanvasNode, PatchEdge } from "$lib/types";
+  import type { PatchNode, PatchEdge } from "$lib/types";
 
   import { useEditor } from "./context.svelte";
-  import FrameNode from "./frame-node.svelte";
   import ModuleNode from "./module-node.svelte";
   import NodeContextMenu from "./node-context-menu.svelte";
   import PaneContextMenu from "./pane-context-menu.svelte";
@@ -59,7 +57,6 @@
 
   const nodeTypes: NodeTypes = {
     module: ModuleNode,
-    frame: FrameNode,
   };
 
   // Stopped draws a blueprint grid; running leaves the board plain.
@@ -407,6 +404,10 @@
 
   // --- Canvas event handlers ---
 
+  const handleOnDelete: OnDelete<PatchNode, PatchEdge> = async ({ nodes, edges }) => {
+    await editor.handleOnDelete({ nodes, edges });
+  };
+
   function handleBeforeConnect(connection: Connection): PatchEdge {
     const srcNode = editor.nodes.find((n) => n.id === connection.source);
     const portColors = srcNode?.data.port_colors;
@@ -426,15 +427,8 @@
     await editor.handleOnConnect(connection);
   }
 
-  const handleNodeContextMenu: NodeEventWithPointer<MouseEvent, CanvasNode> = ({ event, node }) => {
+  const handleNodeContextMenu: NodeEventWithPointer<MouseEvent, PatchNode> = ({ event, node }) => {
     event.preventDefault();
-    if (editor.readonly) return;
-    // The node menu is about modules. A frame's header gets the menu its
-    // area gets, which is the pane's.
-    if (isFrameNode(node)) {
-      editor.showPaneContextMenu(event.clientX, event.clientY);
-      return;
-    }
 
     const [selectedNodes] = editor.selectedNodesAndEdges();
     if (!selectedNodes.some((n) => n.id === node.id)) {
@@ -457,19 +451,24 @@
     editor.hideModuleList();
   }
 
-  // The node drag events also fire for a drag of the selection overlay (with
-  // targetNode null) and carry every dragged node either way, so they are the
-  // only drag events handled. onselectiondragstop does not fire when one node
-  // of a selection is dragged.
-  function handleNodeDragStart({ nodes }: { nodes: CanvasNode[] }) {
+  function handleNodeDragStart({ nodes }: { nodes: PatchNode[] }) {
+    editor.handleNodeDragStart(nodes);
+  }
+
+  function handleSelectionDragStart(_event: MouseEvent | TouchEvent, nodes: PatchNode[]) {
     editor.handleNodeDragStart(nodes);
   }
 
   const handleNodeDragStop: NodeTargetEventWithPointer<
     MouseEvent | TouchEvent,
-    CanvasNode
-  > = async ({ nodes }) => {
-    await editor.handleNodeDragStop(nodes);
+    PatchNode
+  > = async ({ targetNode }) => {
+    await editor.handleNodeDragStop(targetNode ?? null);
+    updateMiniMapVisibility();
+  };
+
+  const handleSelectionDragStop: OnSelectionDrag = async (_event, draggedNodes) => {
+    await editor.handleSelectionDragStop(draggedNodes as PatchNode[]);
     updateMiniMapVisibility();
   };
 
@@ -486,13 +485,6 @@
     editor.hideNodeContextMenu();
     editor.hidePaneContextMenu();
     editor.hideModuleList();
-  }
-
-  // Deleting goes through handleKeydown only. SvelteFlow's own delete would
-  // take a frame's modules with the frame. (`deleteKey={null}` is not the way
-  // to turn it off: its key handler then logs a warning on every key event.)
-  async function refuseBuiltInDelete() {
-    return false;
   }
 
   function handlePaneContextMenu({ event }: { event: MouseEvent }) {
@@ -538,7 +530,6 @@
     colorMode={(coreSettingsStore.colorMode as "light" | "dark" | "system") || "system"}
     connectionLineComponent={CustomConnectionLine}
     connectionRadius={38}
-    disableKeyboardA11y
     {edgeTypes}
     bind:edges={editor.edges}
     initialViewport={editor.props.flow().viewport ?? { x: 0, y: 0, zoom: 1 }}
@@ -546,12 +537,9 @@
     minZoom={0.1}
     bind:nodes={editor.nodes}
     {nodeTypes}
-    nodesDraggable={!editor.readonly}
-    nodesConnectable={!editor.readonly}
-    elementsSelectable={!editor.readonly}
-    onbeforedelete={refuseBuiltInDelete}
     onbeforeconnect={handleBeforeConnect}
     onconnect={handleOnConnect}
+    ondelete={handleOnDelete}
     onnodeclick={handleNodeClick}
     onnodedragstart={handleNodeDragStart}
     onnodedragstop={handleNodeDragStop}
@@ -561,27 +549,18 @@
     onpanecontextmenu={handlePaneContextMenu}
     onselectionclick={handleSelectionClick}
     onselectioncontextmenu={handleSelectionContextMenu}
+    onselectiondragstart={handleSelectionDragStart}
+    onselectiondragstop={handleSelectionDragStop}
     snapGrid={editor.effectiveSnapGrid}
     zoomOnDoubleClick={false}
   >
     <Background
-      bgColor="var(--color-board-background)"
+      bgColor="var(--color-background)"
       gap={editor.gridGap}
       lineWidth={1}
       variant={board.variant}
       patternColor={board.line}
     />
-
-    {#if editor.readonly}
-      <Panel position="top-left">
-        <Badge
-          variant="secondary"
-          title="A frame shows an instance. Only the primary instance of every frame can be edited."
-        >
-          Read-only
-        </Badge>
-      </Panel>
-    {/if}
 
     <Controls>
       {#snippet before()}
@@ -620,9 +599,6 @@
       onclearportcolors={() => editor.clearPortColors()}
       onalign={(d) => editor.alignNodes(d)}
       ondistribute={(d) => editor.distributeNodes(d)}
-      canAutoLayout={editor.canAutoLayout("all")}
-      hasLayoutSelection={editor.nodes.some((node) => node.selected)}
-      onautolayout={(scope) => editor.autoLayout(scope)}
     />
 
     <PaneContextMenu
@@ -649,17 +625,7 @@
           y: editor.paneContextMenuY,
         })}
       onaddmodule={() => editor.showModuleList(mouseX, mouseY)}
-      onaddframe={() => editor.addFrame({ x: editor.paneContextMenuX, y: editor.paneContextMenuY })}
-      oncopyframeid={editor.paneContextMenuFrame === null
-        ? undefined
-        : () => editor.copyFrameId(editor.paneContextMenuFrame!)}
-      ondeleteframe={editor.paneContextMenuFrame === null
-        ? undefined
-        : () => editor.deleteFrame(editor.paneContextMenuFrame!)}
       ontogglesnap={() => editor.toggleSnap()}
-      canAutoLayout={editor.canAutoLayout("all")}
-      hasLayoutSelection={editor.nodes.some((node) => node.selected)}
-      onautolayout={(scope) => editor.autoLayout(scope)}
     />
   </SvelteFlow>
 </div>

@@ -5,7 +5,7 @@ use std::time::Duration;
 use ma::test_utils::ProbeReceiver;
 use ma::{
     CancellationToken, EdgePolicy, EventEnvelope, ModularAgent, ModularAgentEvent, ModuleContext,
-    QueueDepth, Value,
+    ModuleOutput, QueueDepth, Value,
 };
 use tokio::sync::broadcast;
 
@@ -280,6 +280,60 @@ async fn queued_inputs_of_an_aborted_flow_are_dropped_unless_marked() {
             .is_err()
     );
 
+    ma.quit();
+}
+
+#[tokio::test]
+async fn explicit_streams_only_pass_values_to_configs_and_ordinary_modules() {
+    let ma = setup().await;
+    let net = Net::new(&ma);
+    let source = net.source().await;
+    let add = net.module(AddModule::DEF_NAME, &[]).await;
+    let probe = net.probe().await;
+    net.connect(
+        (&source, CONFIG_ADD),
+        (&add, &format!("config:{CONFIG_ADD}")),
+    )
+    .await;
+    net.chain(&source, &add, &probe).await;
+    net.start().await;
+    let probe = net.probe_receiver(&probe).await;
+    let source = ma.get_module(&source).unwrap();
+    let ctx = ModuleContext::new();
+    let mut events = ma.subscribe();
+    let mut config = source
+        .lock()
+        .await
+        .as_ref()
+        .open_sequence(ctx.clone(), CONFIG_ADD)
+        .await
+        .unwrap();
+    config.write(Value::integer(10)).await.unwrap();
+    config.finish().await.unwrap();
+    let mut data = source
+        .lock()
+        .await
+        .as_ref()
+        .open_sequence(ctx.clone(), PORT_OUT)
+        .await
+        .unwrap();
+    for n in [1, 2] {
+        data.write(Value::integer(n)).await.unwrap();
+    }
+    data.finish().await.unwrap();
+    for n in [11, 12] {
+        let (received, value) = probe.recv().await.unwrap();
+        assert_eq!(received.id(), ctx.id());
+        assert_eq!(value, Value::integer(n));
+    }
+    let mut configs = Vec::new();
+    while let Ok(envelope) = events.try_recv() {
+        if let ModularAgentEvent::ModuleConfigUpdated(id, key, value) = envelope.event {
+            configs.push((id, key, value));
+        }
+    }
+    assert_eq!(configs, [(add, CONFIG_ADD.to_string(), Value::integer(10))]);
+    net.stop().await;
     ma.quit();
 }
 

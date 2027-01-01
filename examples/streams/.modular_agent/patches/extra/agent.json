@@ -1,0 +1,279 @@
+{
+  "modules": [
+    {
+      "id": "guide",
+      "def_name": "modular_agent_std::ui::NoteModule",
+      "configs": {
+        "note": "**08 Two conversations with the same call ID**\n\nPress the top button to ask about Kyoto and Sapporo. Watch the tool requests as you press 1, 0 and 0. B finishes first. A asks a follow-up question."
+      },
+      "x": 0,
+      "y": -180,
+      "width": 1440,
+      "height": 132
+    },
+    {
+      "id": "run-ask",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 0
+    },
+    {
+      "id": "json-ask",
+      "def_name": "modular_agent_std::input::TextInputModule",
+      "configs": {
+        "text": "[{\"to\":\"A\",\"messages\":[{\"question\":\"Kyoto\"}]},{\"to\":\"B\",\"messages\":[{\"question\":\"Sapporo\"}]}]"
+      },
+      "x": 300,
+      "y": 0
+    },
+    {
+      "id": "parse-ask",
+      "def_name": "modular_agent_std::data::FromJsonModule",
+      "x": 600,
+      "y": 0
+    },
+    {
+      "id": "source",
+      "def_name": "modular_agent_std::stream::FromArrayModule",
+      "x": 900,
+      "y": 0
+    },
+    {
+      "id": "inference",
+      "def_name": "examples::streams::Inference",
+      "x": 1200,
+      "y": 0
+    },
+    {
+      "id": "tools",
+      "def_name": "examples::streams::Tools",
+      "x": 1500,
+      "y": 576
+    },
+    {
+      "id": "in-input",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "input"
+      },
+      "x": 900,
+      "y": 288
+    },
+    {
+      "id": "index-1",
+      "def_name": "modular_agent_std::input::IntegerInputModule",
+      "configs": {
+        "integer": 1
+      },
+      "x": 300,
+      "y": 576
+    },
+    {
+      "id": "run-finish-1",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 576
+    },
+    {
+      "id": "index-0",
+      "def_name": "modular_agent_std::input::IntegerInputModule",
+      "configs": {
+        "integer": 0
+      },
+      "x": 300,
+      "y": 864
+    },
+    {
+      "id": "run-finish-0",
+      "def_name": "modular_agent_std::input::UnitInputModule",
+      "x": 0,
+      "y": 864
+    },
+    {
+      "id": "in-finish",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelInModule",
+      "configs": {
+        "name": "finish"
+      },
+      "x": 900,
+      "y": 1152
+    },
+    {
+      "id": "out-output",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "output"
+      },
+      "x": 1800,
+      "y": 0
+    },
+    {
+      "id": "show-inferencereply",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Latest reply",
+      "x": 1800,
+      "y": 288,
+      "width": 480
+    },
+    {
+      "id": "log-inference",
+      "def_name": "modular_agent_std::log::LogModule",
+      "configs": {
+        "level": "info",
+        "message": "{{to}} → {{text}}"
+      },
+      "x": 2400,
+      "y": 0
+    },
+    {
+      "id": "show-inferencerequest",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Tool request",
+      "x": 1800,
+      "y": 576,
+      "width": 480
+    },
+    {
+      "id": "show-toolsconversation",
+      "def_name": "modular_agent_std::display::DisplayValueModule",
+      "title": "Conversation history",
+      "x": 1800,
+      "y": 864,
+      "width": 480
+    },
+    {
+      "id": "out-requests",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "requests"
+      },
+      "x": 2400,
+      "y": 576
+    },
+    {
+      "id": "out-history",
+      "def_name": "modular_agent_core::channel_module::ExternalChannelOutModule",
+      "configs": {
+        "name": "history"
+      },
+      "x": 2400,
+      "y": 864
+    }
+  ],
+  "connections": [
+    {
+      "source": "run-ask",
+      "source_handle": "unit",
+      "target": "json-ask",
+      "target_handle": "unit"
+    },
+    {
+      "source": "json-ask",
+      "source_handle": "text",
+      "target": "parse-ask",
+      "target_handle": "json"
+    },
+    {
+      "source": "parse-ask",
+      "source_handle": "value",
+      "target": "source",
+      "target_handle": "array"
+    },
+    {
+      "source": "source",
+      "source_handle": "value",
+      "target": "inference",
+      "target_handle": "conversation"
+    },
+    {
+      "source": "in-input",
+      "source_handle": "value",
+      "target": "inference",
+      "target_handle": "conversation"
+    },
+    {
+      "source": "inference",
+      "source_handle": "request",
+      "target": "tools",
+      "target_handle": "request"
+    },
+    {
+      "source": "tools",
+      "source_handle": "conversation",
+      "target": "inference",
+      "target_handle": "conversation"
+    },
+    {
+      "source": "run-finish-1",
+      "source_handle": "unit",
+      "target": "index-1",
+      "target_handle": "unit"
+    },
+    {
+      "source": "index-1",
+      "source_handle": "integer",
+      "target": "tools",
+      "target_handle": "finish"
+    },
+    {
+      "source": "run-finish-0",
+      "source_handle": "unit",
+      "target": "index-0",
+      "target_handle": "unit"
+    },
+    {
+      "source": "index-0",
+      "source_handle": "integer",
+      "target": "tools",
+      "target_handle": "finish"
+    },
+    {
+      "source": "in-finish",
+      "source_handle": "value",
+      "target": "tools",
+      "target_handle": "finish"
+    },
+    {
+      "source": "inference",
+      "source_handle": "reply",
+      "target": "out-output",
+      "target_handle": "value"
+    },
+    {
+      "source": "inference",
+      "source_handle": "reply",
+      "target": "show-inferencereply",
+      "target_handle": "value"
+    },
+    {
+      "source": "inference",
+      "source_handle": "reply",
+      "target": "log-inference",
+      "target_handle": "value"
+    },
+    {
+      "source": "inference",
+      "source_handle": "request",
+      "target": "show-inferencerequest",
+      "target_handle": "value"
+    },
+    {
+      "source": "tools",
+      "source_handle": "conversation",
+      "target": "show-toolsconversation",
+      "target_handle": "value"
+    },
+    {
+      "source": "inference",
+      "source_handle": "request",
+      "target": "out-requests",
+      "target_handle": "value"
+    },
+    {
+      "source": "tools",
+      "source_handle": "conversation",
+      "target": "out-history",
+      "target_handle": "value"
+    }
+  ]
+}

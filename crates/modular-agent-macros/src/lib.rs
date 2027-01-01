@@ -8,8 +8,8 @@ use proc_macro::TokenStream;
 use proc_macro2::Span;
 use quote::{format_ident, quote};
 use syn::{
-    Expr, Item, Meta, MetaList, Type, ext::IdentExt, parse_macro_input, parse_quote,
-    punctuated::Punctuated, spanned::Spanned, token::Comma,
+    Expr, ItemStruct, Meta, MetaList, Type, parse_macro_input, parse_quote, punctuated::Punctuated,
+    spanned::Spanned, token::Comma,
 };
 
 /// Declare module metadata and generate `module_definition` / `register` helpers.
@@ -22,18 +22,13 @@ use syn::{
 /// # Requirements
 ///
 /// The struct must have a `data: ModuleData` field.
-/// Alternatively, annotate a concrete type alias of a local generic module:
-/// `type DebounceModule = EventModule<Debounce>;`. The aliased type supplies its
-/// own `HasModuleData` and `AsModule` implementations; the macro only generates
-/// metadata helpers and registration. Annotate at most one alias per concrete
-/// type, since aliases share their target's inherent methods.
 ///
 /// # Attributes
 ///
 /// ## Required
 ///
 /// - `title = "..."` - Display title shown in the UI
-/// - `category = "..."` - Category for organization (e.g., "Utils", "LLM/Chat")
+/// - `category = "..."` - Category for organization (e.g., "Utils", "Std/Array")
 ///
 /// ## Optional Metadata
 ///
@@ -42,12 +37,6 @@ use syn::{
 /// - `kind = "..."` - Module kind (default: "Module")
 /// - `hide_title` - Hide the title in the UI
 /// - `hint(key = value, ...)` - UI hints (e.g., `hint(color = 3, width = 2)`)
-/// - `shared` - A node cannot be in a frame: it exists once in its patch,
-///   however many instances the frames of the patch have (default: the node
-///   is copied for each instance of the frame it is in). For types that
-///   start flows from outside events, which a copy per instance would handle
-///   once per instance, and for types whose node is itself a process-wide
-///   endpoint
 ///
 /// ## Ports
 ///
@@ -149,9 +138,9 @@ use syn::{
 #[proc_macro_attribute]
 pub fn modular_agent(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr with Punctuated<Meta, Comma>::parse_terminated);
-    let item = parse_macro_input!(item as Item);
+    let item_struct = parse_macro_input!(item as ItemStruct);
 
-    match expand_modular_agent(args, item) {
+    match expand_modular_agent(args, item_struct) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.into_compile_error().into(),
     }
@@ -170,7 +159,6 @@ struct ModuleArgs {
     configs: Vec<ConfigSpec>,
     global_configs: Vec<ConfigSpec>,
     hints: Vec<(Expr, Expr)>,
-    shared: bool,
 }
 
 #[derive(Default)]
@@ -211,36 +199,16 @@ enum ConfigSpec {
 
 fn expand_modular_agent(
     args: Punctuated<Meta, Comma>,
-    item: Item,
+    item: ItemStruct,
 ) -> syn::Result<proc_macro2::TokenStream> {
-    let (ident, generics, attrs, fields) = match &item {
-        Item::Struct(item) => (&item.ident, &item.generics, &item.attrs, Some(&item.fields)),
-        Item::Type(item) => {
-            if !item.generics.params.is_empty() {
-                return Err(syn::Error::new_spanned(
-                    &item.generics,
-                    "#[modular_agent] requires a concrete type alias for registration",
-                ));
-            }
-            (&item.ident, &item.generics, &item.attrs, None)
-        }
-        _ => {
-            return Err(syn::Error::new_spanned(
-                &item,
-                "#[modular_agent] expects a struct or a concrete type alias",
-            ));
-        }
-    };
-    let has_data_field = fields.is_none_or(|fields| {
-        fields.iter().any(|f| match (&f.ident, &f.ty) {
-            (Some(ident), Type::Path(tp)) if ident == "data" => tp
-                .path
-                .segments
-                .last()
-                .map(|seg| seg.ident == "ModuleData")
-                .unwrap_or(false),
-            _ => false,
-        })
+    let has_data_field = item.fields.iter().any(|f| match (&f.ident, &f.ty) {
+        (Some(ident), Type::Path(tp)) if ident == "data" => tp
+            .path
+            .segments
+            .last()
+            .map(|seg| seg.ident == "ModuleData")
+            .unwrap_or(false),
+        _ => false,
     });
 
     if !has_data_field {
@@ -263,7 +231,6 @@ fn expand_modular_agent(
         configs: Vec::new(),
         global_configs: Vec::new(),
         hints: Vec::new(),
-        shared: false,
     };
 
     for meta in args {
@@ -394,9 +361,6 @@ fn expand_modular_agent(
             Meta::List(ml) if ml.path.is_ident("hint") => {
                 parsed.hints.extend(parse_hint_pairs(ml)?);
             }
-            Meta::Path(p) if p.is_ident("shared") => {
-                parsed.shared = true;
-            }
             other => {
                 return Err(syn::Error::new_spanned(
                     other,
@@ -408,59 +372,23 @@ fn expand_modular_agent(
 
     // Fall back to doc comments when no explicit `description` is provided.
     if parsed.description.is_none()
-        && let Some(doc) = extract_doc_comment(attrs)
+        && let Some(doc) = extract_doc_comment(&item.attrs)
     {
         let lit = syn::LitStr::new(&doc, Span::call_site());
         parsed.description = Some(parse_quote! { #lit });
     }
 
+    let ident = &item.ident;
+    let generics = item.generics.clone();
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
-    // Fields of type `Saved<..>` or `SavedJournal<..>`, found the way
-    // `data: ModuleData` is: by the last segment of the type's path.
-    let saved_fields: Vec<_> = fields
-        .into_iter()
-        .flat_map(|fields| fields.iter())
-        .filter_map(|f| match (&f.ident, &f.ty) {
-            (Some(ident), Type::Path(tp))
-                if tp
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|seg| seg.ident == "Saved" || seg.ident == "SavedJournal") =>
-            {
-                let name = ident.unraw().to_string();
-                Some(quote! {
-                    (#name, &mut self.#ident as &mut dyn ::modular_agent_core::SavedSlot)
-                })
+    let data_impl = quote! {
+        impl #impl_generics ::modular_agent_core::HasModuleData for #ident #ty_generics #where_clause {
+            fn data(&self) -> &::modular_agent_core::ModuleData {
+                &self.data
             }
-            _ => None,
-        })
-        .collect();
-    let saved_fields_impl = if saved_fields.is_empty() {
-        quote! {}
-    } else {
-        quote! {
-            fn saved_fields(
-                &mut self,
-            ) -> ::std::vec::Vec<(&'static str, &mut dyn ::modular_agent_core::SavedSlot)> {
-                ::std::vec![#(#saved_fields),*]
-            }
-        }
-    };
-    let data_impl = if fields.is_none() {
-        quote! {}
-    } else {
-        quote! {
-            impl #impl_generics ::modular_agent_core::HasModuleData for #ident #ty_generics #where_clause {
-                fn data(&self) -> &::modular_agent_core::ModuleData {
-                    &self.data
-                }
 
-                fn mut_data(&mut self) -> &mut ::modular_agent_core::ModuleData {
-                    &mut self.data
-                }
-
-                #saved_fields_impl
+            fn mut_data(&mut self) -> &mut ::modular_agent_core::ModuleData {
+                &mut self.data
             }
         }
     };
@@ -484,7 +412,6 @@ fn expand_modular_agent(
     };
     let description = parsed.description.map(|d| quote! { .description(#d) });
     let category = quote! { .category(#category) };
-    let shared = parsed.shared.then(|| quote! { .shared() });
 
     let inputs = if parsed.inputs.is_empty() {
         quote! {}
@@ -1220,7 +1147,6 @@ fn expand_modular_agent(
         #(#config_calls)*
         #(#global_config_calls)*
         #(#hint_calls)*
-        #shared
     };
 
     let expanded = quote! {
@@ -1371,7 +1297,7 @@ fn parse_expr_array(expr: Expr) -> syn::Result<Vec<Expr>> {
     } else {
         Err(syn::Error::new_spanned(
             expr,
-            "port lists expect array expressions",
+            "inputs/outputs expect array expressions",
         ))
     }
 }
@@ -1522,39 +1448,6 @@ fn extract_doc_comment(attrs: &[syn::Attribute]) -> Option<String> {
         .trim()
         .to_string();
     if text.is_empty() { None } else { Some(text) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registration_rejects_generic_aliases_and_invalid_items() {
-        for (item, message) in [
-            (
-                parse_quote!(
-                    type Generic<T> = Adapter<T>;
-                ),
-                "concrete type alias",
-            ),
-            (
-                parse_quote!(
-                    struct MissingData {}
-                ),
-                "data: ModuleData",
-            ),
-            (
-                parse_quote!(
-                    fn not_a_module() {}
-                ),
-                "struct or a concrete type alias",
-            ),
-        ] {
-            let args = parse_quote!(title = "Test", category = "Tests");
-            let error = expand_modular_agent(args, item).unwrap_err();
-            assert!(error.to_string().contains(message), "{error}");
-        }
-    }
 }
 
 fn custom_config_call(method: &str, cfg: CustomConfig) -> syn::Result<proc_macro2::TokenStream> {

@@ -11,7 +11,7 @@ fn test_init() {
     let ma = ModularAgent::init().unwrap();
 
     let defs = ma.get_module_definitions();
-    assert_eq!(defs.len(), 29);
+    assert_eq!(defs.len(), 18);
     let mut keys: Vec<_> = defs.keys().cloned().collect();
     keys.sort();
     let expected = vec![
@@ -22,28 +22,17 @@ fn test_init() {
         "main_test::common::modules::CountdownModule",
         "main_test::common::modules::CounterModule",
         "main_test::common::modules::DynSpecModule",
-        "main_test::common::modules::EmitConfigModule",
         "main_test::common::modules::FailStartModule",
-        "main_test::common::modules::FreshContextModule",
         "main_test::common::modules::LatestSlowForwardModule",
         "main_test::common::modules::NumberedConfigModule",
         "main_test::common::modules::PendingStopModule",
-        "main_test::common::modules::SavedCounterModule",
-        "main_test::common::modules::SavedThenStuckModule",
         "main_test::common::modules::SlowForwardModule",
         "main_test::common::modules::StuckSleepModule",
-        "main_test::common::modules::TrackedForwardModule",
         "modular_agent_core::channel_module::ExternalChannelInModule",
         "modular_agent_core::channel_module::ExternalChannelOutModule",
         "modular_agent_core::channel_module::LocalChannelInModule",
         "modular_agent_core::channel_module::LocalChannelOutModule",
-        "modular_agent_core::instance_module::SavedInstancesModule",
         "modular_agent_core::test_utils::TestProbeModule",
-        "modular_agent_core::tool::CallToolModule",
-        "modular_agent_core::tool::CustomToolModule",
-        "modular_agent_core::tool::ListToolsModule",
-        "modular_agent_core::tool::LoopControlModule",
-        "modular_agent_core::tool::RunToolCallsModule",
     ];
     assert_eq!(keys, expected);
 
@@ -156,13 +145,6 @@ async fn test_remove_after_connect_module() {
         ma.add_connection(&patch_id, connection).await.unwrap();
     }
 
-    let before = ma.get_patch_spec(&patch_id).await.unwrap();
-    let node_id = |id: &str| {
-        let module = before.modules.iter().find(|a| a.id == id).unwrap();
-        module.node_id.clone()
-    };
-    let (node1_id, node3_id) = (node_id(&agent1_id), node_id(&agent3_id));
-
     // Removing the middle module takes its incoming and outgoing connections
     // out of the patch spec too, so a save writes no connection to a module
     // that is gone.
@@ -170,18 +152,22 @@ async fn test_remove_after_connect_module() {
     let patch_spec = ma.get_patch_spec(&patch_id).await.unwrap();
     assert!(!patch_spec.modules.iter().any(|a| a.id == agent2_id));
     assert_eq!(patch_spec.connections, vec![bypass]);
-
-    // A file names modules by node id, and a connection to a module the
-    // patch no longer has would keep the runtime id it was made with.
+    // Saved endpoints are node IDs. A short runtime ID can occur anywhere
+    // inside the random hex digits of a completely unrelated node ID.
     let saved = ma::PatchSpec::from_json(&patch_spec.to_json().unwrap()).unwrap();
-    let saved_ids: Vec<&str> = saved.modules.iter().map(|a| a.id.as_str()).collect();
-    assert_eq!(saved_ids, [node1_id.as_str(), node3_id.as_str()]);
-    let saved_ends: Vec<(&str, &str)> = saved
-        .connections
-        .iter()
-        .map(|c| (c.source.as_str(), c.target.as_str()))
-        .collect();
-    assert_eq!(saved_ends, [(node1_id.as_str(), node3_id.as_str())]);
+    let node_id = |id: &str| {
+        &patch_spec
+            .modules
+            .iter()
+            .find(|module| module.id == id)
+            .unwrap()
+            .node_id
+    };
+    assert_eq!(saved.modules.len(), 2);
+    assert_eq!(
+        saved.connections,
+        vec![connect(node_id(&agent1_id), node_id(&agent3_id))]
+    );
 
     ma.quit();
 }

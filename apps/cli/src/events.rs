@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use log::Level;
 use modular_agent_core::{
     CancellationToken, ChannelScope, EventEnvelope, ModularAgent, ModularAgentEvent,
     ModuleLogLevel, ModuleStatus,
@@ -26,7 +27,7 @@ pub(crate) fn spawn(ma: &ModularAgent, stop: CancellationToken) -> JoinHandle<()
                 recv = rx.recv() => match recv {
                     Ok(envelope) => logger.handle(envelope).await,
                     Err(RecvError::Lagged(n)) => {
-                        tracing::warn!(target: TARGET_EVENTS, "dropped {n} events: the log fell behind");
+                        log::warn!(target: TARGET_EVENTS, "dropped {n} events: the log fell behind");
                     }
                     Err(RecvError::Closed) => return,
                 },
@@ -72,26 +73,24 @@ impl EventLogger {
                 self.modules.retain(|_, p| *p != patch_id);
             }
             ModularAgentEvent::PatchStarted { patch_id } => {
-                tracing::info!(target: TARGET_EVENTS, patch = self.patch_name(&patch_id), "patch started");
+                log::info!(target: TARGET_EVENTS, patch = self.patch_name(&patch_id); "patch started");
             }
             ModularAgentEvent::PatchStopped { patch_id } => {
-                tracing::info!(target: TARGET_EVENTS, patch = self.patch_name(&patch_id), "patch stopped");
+                log::info!(target: TARGET_EVENTS, patch = self.patch_name(&patch_id); "patch stopped");
             }
             ModularAgentEvent::ModuleError(module_id, message) => {
-                tracing::error!(
+                log::error!(
                     target: TARGET_EVENTS,
-                    patch = self.module_patch(&module_id),
-                    module = module_id.as_str(),
+                    patch = self.module_patch(&module_id), module = module_id.as_str();
                     "{message}"
                 );
             }
             ModularAgentEvent::ModuleStatusChanged { module_id, status } => {
                 let prev = self.statuses.insert(module_id.clone(), status);
                 if let Some(message) = status_message(prev, status) {
-                    tracing::info!(
+                    log::info!(
                         target: TARGET_EVENTS,
-                        patch = self.module_patch(&module_id),
-                        module = module_id.as_str(),
+                        patch = self.module_patch(&module_id), module = module_id.as_str();
                         "{message}"
                     );
                 }
@@ -101,64 +100,36 @@ impl EventLogger {
                 level,
                 message,
             } => {
-                let patch = self.module_patch(&module_id);
-                let module = module_id.as_str();
-                // The level of a tracing event is fixed where it is written.
-                match level {
-                    ModuleLogLevel::Error => {
-                        tracing::error!(target: TARGET_PATCH, patch, module, "{message}")
-                    }
-                    ModuleLogLevel::Warn => {
-                        tracing::warn!(target: TARGET_PATCH, patch, module, "{message}")
-                    }
-                    ModuleLogLevel::Info => {
-                        tracing::info!(target: TARGET_PATCH, patch, module, "{message}")
-                    }
-                    ModuleLogLevel::Debug => {
-                        tracing::debug!(target: TARGET_PATCH, patch, module, "{message}")
-                    }
-                }
+                log::log!(
+                    target: TARGET_PATCH,
+                    log_level(level),
+                    patch = self.module_patch(&module_id), module = module_id.as_str();
+                    "{message}"
+                );
             }
             ModularAgentEvent::ChannelUpdated { channel, value } => {
-                if tracing::enabled!(target: TARGET_EVENTS, tracing::Level::DEBUG) {
+                if log::log_enabled!(target: TARGET_EVENTS, Level::Debug) {
                     let value = serde_json::to_string(&value).unwrap_or_default();
                     match &channel.scope {
-                        ChannelScope::Patch(patch_id) => tracing::debug!(
+                        ChannelScope::Patch(patch_id) => log::debug!(
                             target: TARGET_EVENTS,
-                            patch = self.patch_name(patch_id),
-                            channel = channel.name.as_str(),
+                            patch = self.patch_name(patch_id), channel = channel.name.as_str();
                             "{value}"
                         ),
                         _ => {
-                            tracing::debug!(target: TARGET_EVENTS, channel = channel.name.as_str(), "{value}")
+                            log::debug!(target: TARGET_EVENTS, channel = channel.name.as_str(); "{value}")
                         }
                     }
                 }
             }
             ModularAgentEvent::ModuleIn(module_id, port) => {
-                tracing::trace!(
+                log::trace!(
                     target: TARGET_EVENTS,
-                    patch = self.module_patch(&module_id),
-                    module = module_id.as_str(),
+                    patch = self.module_patch(&module_id), module = module_id.as_str();
                     "input on {port}"
                 );
             }
-            ModularAgentEvent::ModuleOut(module_id, port) => {
-                tracing::trace!(
-                    target: TARGET_EVENTS,
-                    patch = self.module_patch(&module_id),
-                    module = module_id.as_str(),
-                    "output on {port}"
-                );
-            }
-            // Not logged: edits to a config or a spec, saves, instances coming
-            // and going, and the delivery reports.
-            ModularAgentEvent::ModuleConfigUpdated(..)
-            | ModularAgentEvent::ModuleSpecUpdated(_)
-            | ModularAgentEvent::PatchInstancesChanged { .. }
-            | ModularAgentEvent::PatchSaved { .. }
-            | ModularAgentEvent::DeliveryStalled { .. }
-            | ModularAgentEvent::QueueDepths(_) => {}
+            _ => {}
         }
     }
 
@@ -202,6 +173,15 @@ fn status_message(prev: Option<ModuleStatus>, status: ModuleStatus) -> Option<&'
         (Some(ModuleStatus::Start), ModuleStatus::Init) => Some("module failed to start"),
         (Some(ModuleStatus::Stop), ModuleStatus::Init) => Some("module stopped"),
         _ => None,
+    }
+}
+
+fn log_level(level: ModuleLogLevel) -> Level {
+    match level {
+        ModuleLogLevel::Error => Level::Error,
+        ModuleLogLevel::Warn => Level::Warn,
+        ModuleLogLevel::Info => Level::Info,
+        ModuleLogLevel::Debug => Level::Debug,
     }
 }
 

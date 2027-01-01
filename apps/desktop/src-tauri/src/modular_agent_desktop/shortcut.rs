@@ -23,16 +23,16 @@ pub fn init(app: &AppHandle) -> Result<()> {
         }
 
         let shortcut = Shortcut::try_from(shortcut_key)?;
-        tracing::info!("register shortcut: {:?}", shortcut);
+        log::info!("register shortcut: {:?}", shortcut);
 
         app.plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_shortcut(shortcut)?
                 .with_handler(move |app, key, event| {
-                    tracing::info!("handle shortcut {:?} {:?}", key, event);
+                    log::info!("handle shortcut {:?} {:?}", key, event);
                     if event.state == ShortcutState::Pressed && key == &shortcut {
                         modular_agent_desktop::window::show_main(app).unwrap_or_else(|e| {
-                            tracing::error!("Failed to show main window: {}", e);
+                            log::error!("Failed to show main window: {}", e);
                         });
                     }
                 })

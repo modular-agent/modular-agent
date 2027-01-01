@@ -68,12 +68,11 @@ use modular_agent_macros::modular_agent;
 
 use crate::channel::ChannelKey;
 use crate::context::ModuleContext;
-#[cfg(feature = "structured-execution")]
-use crate::error::Error;
 use crate::error::Result;
 use crate::modular_agent::ModularAgent;
 use crate::module::{AsModule, Module, ModuleData, ModuleStatus};
 use crate::output::ModuleOutput;
+use crate::sequence::{StreamReceiver, StreamStart};
 use crate::spec::ModuleSpec;
 use crate::value::Value;
 
@@ -83,21 +82,39 @@ const PORT_VALUE: &str = "value";
 
 const CONFIG_NAME: &str = "name";
 
+// Single sends keep using process() and stay compact across the bridge.
+// Explicit streams open a matching writer even if no values ever arrive.
+async fn forward_input(
+    module: &impl Module,
+    start: StreamStart,
+) -> Result<Option<Box<dyn StreamReceiver>>> {
+    if start.is_single {
+        return Ok(None);
+    }
+    Ok(Some(Box::new(
+        module.open_sequence(start.ctx, PORT_VALUE).await?,
+    )))
+}
+
+async fn forward_output(
+    ma: &ModularAgent,
+    channel: Option<&ChannelKey>,
+    start: StreamStart,
+) -> Result<Option<Box<dyn StreamReceiver>>> {
+    if let Some(channel) = channel
+        && !start.is_single
+    {
+        return Ok(Some(Box::new(
+            ma.open_channel_sequence(channel, start.ctx).await?,
+        )));
+    }
+    Ok(None)
+}
+
 fn configured_name(spec: &ModuleSpec) -> Option<String> {
     spec.configs
         .as_ref()
         .and_then(|c| c.get_string(CONFIG_NAME).ok())
-}
-
-/// The channel `name` a Local In / Out uses: its patch's, or its instance's
-/// own when the module is a copy made for an instance.
-fn local_channel(module: &impl Module, name: &str) -> ChannelKey {
-    match (module.instance_frame(), module.instance()) {
-        (Some(frame_id), Some(instance)) => {
-            ChannelKey::instance(module.patch_id(), frame_id, instance.clone(), name)
-        }
-        _ => ChannelKey::patch(module.patch_id(), name),
-    }
 }
 
 /// Writes the values it receives to a process-wide channel.
@@ -105,6 +122,11 @@ fn local_channel(module: &impl Module, name: &str) -> ChannelKey {
 /// The value becomes the channel's current value, goes to every
 /// [`ExternalChannelInModule`] of the same name, and is announced to the host
 /// as [`ModularAgentEvent::ChannelUpdated`](crate::ModularAgentEvent::ChannelUpdated).
+/// Subscribers receive the original stream boundaries. Empty streams leave
+/// the current value unchanged.
+///
+/// # Ports
+/// - Input `value`: Streams to publish.
 ///
 /// # Configuration
 ///
@@ -112,7 +134,6 @@ fn local_channel(module: &impl Module, name: &str) -> ChannelKey {
 #[modular_agent(
     kind = "Channel",
     title = "->ExtOut",
-    shared,
     category = CATEGORY,
     inputs = [PORT_VALUE],
     string_config(
@@ -134,18 +155,8 @@ impl ExternalChannelOutModule {
 
 #[async_trait]
 impl AsModule for ExternalChannelOutModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "ExternalChannelOutModule does not yet support managed streams".into(),
-        ))
+    async fn open_stream(&mut self, start: StreamStart) -> Result<Option<Box<dyn StreamReceiver>>> {
+        forward_output(self.ma(), self.channel.as_ref(), start).await
     }
 
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
@@ -174,6 +185,10 @@ impl AsModule for ExternalChannelOutModule {
 /// This is where a host's input enters a patch: a value passed to
 /// [`ModularAgent::write_channel`](crate::ModularAgent::write_channel) under
 /// this module's channel comes out of its output port.
+/// Streams opened on the channel keep their boundaries, including empty streams.
+///
+/// # Ports
+/// - Output `value`: Streams opened while this module is subscribed.
 ///
 /// # Configuration
 ///
@@ -181,7 +196,6 @@ impl AsModule for ExternalChannelOutModule {
 #[modular_agent(
     kind = "Channel",
     title = "ExtIn->",
-    shared,
     category = CATEGORY,
     outputs = [PORT_VALUE],
     string_config(
@@ -201,6 +215,10 @@ impl ExternalChannelInModule {
 
 #[async_trait]
 impl AsModule for ExternalChannelInModule {
+    async fn open_stream(&mut self, start: StreamStart) -> Result<Option<Box<dyn StreamReceiver>>> {
+        forward_input(self, start).await
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),
@@ -253,8 +271,10 @@ impl AsModule for ExternalChannelInModule {
 ///
 /// Like [`ExternalChannelOutModule`], but only the modules of the same patch
 /// share the channel: the same name in another patch is another channel.
-/// Where the patch runs as several instances, each instance has the channel
-/// to itself, unless the node is set to be shared.
+/// Subscribers receive the original stream boundaries, including empty streams.
+///
+/// # Ports
+/// - Input `value`: Streams to publish within the patch.
 ///
 /// # Configuration
 ///
@@ -275,18 +295,13 @@ struct LocalChannelOutModule {
 
 #[async_trait]
 impl AsModule for LocalChannelOutModule {
-    // This operator has a separate lifetime/buffering contract. Reject before
-    // changing state until its managed-stream semantics are implemented.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _: ModuleContext,
-        _: String,
-        _: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "LocalChannelOutModule does not yet support managed streams".into(),
-        ))
+    async fn open_stream(&mut self, start: StreamStart) -> Result<Option<Box<dyn StreamReceiver>>> {
+        let channel = self
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .map(|name| ChannelKey::patch(self.patch_id(), name));
+        forward_output(self.ma(), channel.as_ref(), start).await
     }
 
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
@@ -306,7 +321,7 @@ impl AsModule for LocalChannelOutModule {
         let Some(name) = self.name.as_deref().filter(|name| !name.is_empty()) else {
             return Ok(());
         };
-        let channel = local_channel(self, name);
+        let channel = ChannelKey::patch(self.patch_id(), name);
         self.ma().write_channel(&channel, ctx, value).await;
         Ok(())
     }
@@ -316,8 +331,10 @@ impl AsModule for LocalChannelOutModule {
 ///
 /// Like [`ExternalChannelInModule`], but only the modules of the same patch
 /// share the channel: the same name in another patch is another channel.
-/// Where the patch runs as several instances, each instance has the channel
-/// to itself, unless the node is set to be shared.
+/// Streams keep their boundaries, including empty streams.
+///
+/// # Ports
+/// - Output `value`: Streams opened while this module is subscribed.
 ///
 /// # Configuration
 ///
@@ -338,12 +355,16 @@ struct LocalChannelInModule {
 
 impl LocalChannelInModule {
     fn channel_of(&self) -> Option<ChannelKey> {
-        configured_name(&self.data.spec).map(|name| local_channel(self, &name))
+        configured_name(&self.data.spec).map(|name| ChannelKey::patch(self.patch_id(), name))
     }
 }
 
 #[async_trait]
 impl AsModule for LocalChannelInModule {
+    async fn open_stream(&mut self, start: StreamStart) -> Result<Option<Box<dyn StreamReceiver>>> {
+        forward_input(self, start).await
+    }
+
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self> {
         Ok(Self {
             data: ModuleData::new(ma, id, spec),

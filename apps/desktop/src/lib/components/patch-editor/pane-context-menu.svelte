@@ -2,8 +2,6 @@
   import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { formatHotkey, getHotkeyKey, type ResolvedHotkeys } from "$lib/hotkeys";
 
-  import AutoLayoutMenu from "./auto-layout-menu.svelte";
-
   let {
     open = $bindable(false),
     x = 0,
@@ -24,13 +22,7 @@
     onredo,
     onpaste,
     onaddmodule,
-    onaddframe,
-    oncopyframeid,
-    ondeleteframe,
     ontogglesnap,
-    canAutoLayout = false,
-    hasLayoutSelection = false,
-    onautolayout,
   }: {
     open: boolean;
     x: number;
@@ -51,14 +43,7 @@
     onredo?: () => void;
     onpaste?: () => void;
     onaddmodule?: () => void;
-    onaddframe?: () => void;
-    // Both set when the menu was opened on a frame.
-    oncopyframeid?: () => void;
-    ondeleteframe?: () => void;
     ontogglesnap?: () => void;
-    canAutoLayout?: boolean;
-    hasLayoutSelection?: boolean;
-    onautolayout?: (scope: "all" | "selection") => void;
   } = $props();
 
   const anchor = $derived({
@@ -99,13 +84,6 @@
       Add module
       <ContextMenu.Shortcut>{hk("editor.add_module")}</ContextMenu.Shortcut>
     </ContextMenu.Item>
-    <ContextMenu.Item inset onclick={() => handle(onaddframe)}>Add frame</ContextMenu.Item>
-    {#if oncopyframeid}
-      <ContextMenu.Item inset onclick={() => handle(oncopyframeid)}>Copy frame id</ContextMenu.Item>
-    {/if}
-    {#if ondeleteframe}
-      <ContextMenu.Item inset onclick={() => handle(ondeleteframe)}>Delete frame</ContextMenu.Item>
-    {/if}
     <ContextMenu.Separator />
     <ContextMenu.Item inset disabled={!canUndo} onclick={() => handle(onundo)}>
       Undo
@@ -121,14 +99,6 @@
       <ContextMenu.Shortcut>{hk("editor.paste")}</ContextMenu.Shortcut>
     </ContextMenu.Item>
     <ContextMenu.Separator />
-    <AutoLayoutMenu
-      enabled={canAutoLayout}
-      hasSelection={hasLayoutSelection}
-      onlayout={(scope) => {
-        onautolayout?.(scope);
-        open = false;
-      }}
-    />
     <ContextMenu.Sub>
       <ContextMenu.SubTrigger inset>File</ContextMenu.SubTrigger>
       <ContextMenu.SubContent>

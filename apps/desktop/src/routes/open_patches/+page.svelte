@@ -2,14 +2,16 @@
   import { onMount } from "svelte";
 
   import { PatchList, PatchListEmpty } from "$lib/components/patch-list";
-  import { loadedPatchesStore } from "$lib/loaded-patches-store.svelte";
   import { patchTreeStore } from "$lib/patch-tree-store.svelte";
   import { titlebarState } from "$lib/titlebar-state.svelte";
+
+  import type { PageProps } from "./$types";
+
+  let { data }: PageProps = $props();
 
   onMount(() => {
     titlebarState.reset();
     titlebarState.title = "Open Patches";
-    loadedPatchesStore.refresh();
   });
 </script>
 
@@ -17,10 +19,9 @@
   <header class="flex-none">
     <div class="text-lg font-semibold">Open Patches</div>
   </header>
-  <!-- A patch made over MCP is loaded before it has a file. -->
-  {#if patchTreeStore.isEmpty && loadedPatchesStore.patches.length === 0}
+  {#if patchTreeStore.isEmpty}
     <PatchListEmpty />
   {:else}
-    <PatchList patches={loadedPatchesStore.patches} />
+    <PatchList patches={data.patchInfos} />
   {/if}
 </div>

@@ -1,8 +1,9 @@
 extern crate modular_agent_core as ma;
 
 use ma::test_utils::{self, probe_receiver, recv_probe};
-use ma::{ConnectionSpec, ModuleContext, Value};
+use ma::{ChannelKey, ConnectionSpec, ModuleContext, Value};
 
+const SOURCE_DEF: &str = "modular_agent_core::channel_module::ExternalChannelInModule";
 const COUNTER_DEF: &str = "modular_agent_std::utils::CounterModule";
 const PROBE_DEF: &str = "modular_agent_core::test_utils::TestProbeModule";
 
@@ -12,23 +13,38 @@ async fn test_counter_counts_and_resets() {
 
     let patch_id = ma.new_patch().unwrap();
     let counter_id = ma
-        .add_module(
-            patch_id.clone(),
-            ma.get_module_definition(COUNTER_DEF).unwrap().to_spec(),
+        .add_module(patch_id.clone(), ma.new_module_spec(COUNTER_DEF).unwrap())
+        .await
+        .unwrap();
+    for port in ["value", "reset"] {
+        let mut source = ma.new_module_spec(SOURCE_DEF).unwrap();
+        source
+            .configs
+            .as_mut()
+            .unwrap()
+            .set("name".into(), Value::string(port));
+        let source_id = ma.add_module(patch_id.clone(), source).await.unwrap();
+        ma.add_connection(
+            &patch_id,
+            ConnectionSpec {
+                source: source_id,
+                source_handle: "value".into(),
+                target: counter_id.clone(),
+                target_handle: port.into(),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
+    }
     let probe_id = ma
-        .add_module(
-            patch_id.clone(),
-            ma.get_module_definition(PROBE_DEF).unwrap().to_spec(),
-        )
+        .add_module(patch_id.clone(), ma.new_module_spec(PROBE_DEF).unwrap())
         .await
         .unwrap();
     ma.add_connection(
         &patch_id,
         ConnectionSpec {
-            source: counter_id.clone(),
+            source: counter_id,
             source_handle: "count".into(),
             target: probe_id.clone(),
             target_handle: "value".into(),
@@ -40,23 +56,20 @@ async fn test_counter_counts_and_resets() {
     ma.start_patch(&patch_id).await.unwrap();
     let probe = probe_receiver(&ma, &probe_id).await.unwrap();
 
-    let ctx = ModuleContext::new();
-    let module = ma.get_module(&counter_id).unwrap();
-    {
-        let mut guard = module.lock().await;
-        for port in ["value", "value", "reset", "value"] {
-            guard
-                .process(ctx.clone(), port.into(), Value::unit())
-                .await
-                .unwrap();
-        }
-    }
-
-    // Every input emits the running count; reset drops it back to 0
-    for expected in [1, 2, 0, 1] {
-        let (_ctx, value) = recv_probe(&probe).await.unwrap();
+    // Independent flows share the running count until a reset reaches the other port.
+    for (port, expected) in [
+        ("value", 1),
+        ("value", 2),
+        ("value", 3),
+        ("reset", 0),
+        ("value", 1),
+    ] {
+        let ctx = ModuleContext::new();
+        ma.write_channel(&ChannelKey::global(port), ctx.clone(), Value::unit())
+            .await;
+        let (received, value) = recv_probe(&probe).await.unwrap();
+        assert_eq!(received.id(), ctx.id());
         assert_eq!(value, Value::integer(expected));
     }
-
     ma.quit();
 }

@@ -1,6 +1,8 @@
 use crate::context::ModuleContext;
 use crate::error::Result;
+use crate::message::Route;
 use crate::module::{Module, ModuleLogLevel};
+use crate::sequence::SequenceWriter;
 use crate::value::Value;
 use std::future::Future;
 use std::pin::Pin;
@@ -11,6 +13,30 @@ use std::pin::Pin;
 /// It provides methods for sending values to output ports and notifying the
 /// orchestrator about configuration changes and errors.
 pub trait ModuleOutput {
+    /// Opens an independent stream on this output, before its first value
+    /// exists. The writer can outlive this call and other streams can open
+    /// on the same port. Call [`SequenceWriter::finish`] even for an empty stream.
+    fn open_sequence(
+        &self,
+        ctx: ModuleContext,
+        port: impl Into<String>,
+    ) -> impl Future<Output = Result<SequenceWriter>> + Send
+    where
+        Self: Module,
+    {
+        let port = port.into();
+        async move {
+            let routes = Route::outputs(self.ma(), self.id(), &port);
+            let owner = self
+                .ma()
+                .module_tokens
+                .lock()
+                .get(self.id())
+                .map(|(_, token)| token.clone());
+            SequenceWriter::open(self.ma(), ctx, routes, None, owner).await
+        }
+    }
+
     /// Sends a value to an output port asynchronously (raw version with String port).
     ///
     /// This is the low-level method; prefer using `output()` which accepts
@@ -32,12 +58,6 @@ pub trait ModuleOutput {
     ///
     /// Call it from a module's own tasks (timers, listeners) too, so they are
     /// paced by their consumers instead of dropping values.
-    ///
-    /// Fails when a connection leads into a frame that reads a key and the
-    /// value names no instance of it
-    /// ([`Error::FrameKeyMissing`](crate::Error::FrameKeyMissing)); the
-    /// other connections have delivered the value by then. Returned from
-    /// `process()`, the error goes out on the module's `err` port.
     fn output<S: Into<String>>(
         &self,
         ctx: ModuleContext,
@@ -104,7 +124,7 @@ pub trait ModuleOutput {
     }
 }
 
-impl<T: Module> ModuleOutput for T {
+impl<T: Module + ?Sized> ModuleOutput for T {
     fn output_raw(
         &self,
         ctx: ModuleContext,

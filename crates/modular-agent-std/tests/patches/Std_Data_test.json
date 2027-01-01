@@ -6,7 +6,7 @@
       "inputs": ["value"],
       "outputs": ["value"],
       "configs": {
-        "key": "message.content"
+        "key": "item.name"
       },
       "config_specs": {
         "key": {

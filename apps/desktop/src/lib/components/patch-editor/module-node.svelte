@@ -37,7 +37,10 @@
   const moduleDef = $derived(moduleDefs[data?.def_name] ?? null);
   // const description = $derived(moduleDef.description);
 
+  const configError = $derived(editor.configErrors[nodeId]);
   let errorMessages = $state<string[]>([]);
+  let inputMessage = $state<string>("");
+  let inputCount = $state(0);
 
   const moduleEvent = sharedModuleEvents.getModule(nodeId);
 
@@ -63,6 +66,17 @@
     const { message, seq } = moduleEvent.error;
     if (!seq) return;
     untrack(() => errorMessages.push(message));
+  });
+
+  // Input messages
+  // untrack to avoid cycle: inputCount += 1 reads then writes → re-trigger
+  $effect(() => {
+    const { port, seq } = moduleEvent.input;
+    if (!seq) return;
+    untrack(() => {
+      inputMessage = port;
+      inputCount += 1;
+    });
   });
 
   // Spec updated — refetch module spec from backend
@@ -135,10 +149,9 @@
                     const newTitle = evt.currentTarget.value;
                     const oldTitle = data.title ?? null;
                     if (newTitle === "" || newTitle === (moduleDef.title ?? data.def_name)) {
-                      if (oldTitle !== null)
-                        editor.updateNodeExtension(id, "title", oldTitle, null);
+                      if (oldTitle !== null) editor.updateNodeTitle(id, oldTitle, null);
                     } else if (newTitle !== oldTitle) {
-                      editor.updateNodeExtension(id, "title", oldTitle, newTitle);
+                      editor.updateNodeTitle(id, oldTitle, newTitle);
                     }
                     editTitle = false;
                   }
@@ -147,7 +160,7 @@
             {:else}
               <button
                 type="button"
-                ondblclick={() => (editTitle = !editor.readonly)}
+                ondblclick={() => (editTitle = true)}
                 class="flex-none"
                 tabindex={-1}
               >
@@ -155,13 +168,19 @@
                   {data.title ?? moduleDef.title ?? data.def_name}
                 </div>
               </button>
-              {#if errorMessages.length > 0}
+              {#if configError || errorMessages.length > 0}
                 <HoverCard.Root>
-                  <HoverCard.Trigger class="ml-4">
+                  <HoverCard.Trigger class="ml-4" aria-label={configError ?? "Runtime errors"}>
                     <AlertCircleIcon color="red" />
                   </HoverCard.Trigger>
                   <HoverCard.Content class="w-full max-w-xl">
                     <div class="flex flex-col gap-2 mb-2">
+                      {#if configError}
+                        <Alert.Root variant="destructive">
+                          <Alert.Title>Configuration error</Alert.Title>
+                          <Alert.Description>{configError}</Alert.Description>
+                        </Alert.Root>
+                      {/if}
                       {#each errorMessages as msg}
                         <Alert.Root variant="destructive">
                           <Alert.Description>
@@ -170,7 +189,9 @@
                         </Alert.Root>
                       {/each}
                     </div>
-                    <Button onclick={clearError} variant="outline">Clear</Button>
+                    {#if errorMessages.length > 0}
+                      <Button onclick={clearError} variant="outline">Clear runtime errors</Button>
+                    {/if}
                   </HoverCard.Content>
                 </HoverCard.Root>
               {/if}
@@ -200,14 +221,7 @@
   {:else if data.configs}
     <form class="grow flex flex-col gap-1 pl-7 pr-7 pb-4">
       {#each Object.entries(data.configs) as [key, value] (key)}
-        <ModuleConfig
-          name={key}
-          {value}
-          configSpec={data.config_specs?.[key]}
-          readonly={editor.readonly}
-          lightSeq={moduleEvent.portIn[`config:${key}`]}
-          {updateConfig}
-        />
+        <ModuleConfig name={key} {value} configSpec={data.config_specs?.[key]} {updateConfig} />
       {/each}
     </form>
   {/if}
@@ -217,6 +231,7 @@
   {id}
   {data}
   {moduleDef}
+  {inputCount}
   {halted}
   portColors={data.port_colors}
   {title}

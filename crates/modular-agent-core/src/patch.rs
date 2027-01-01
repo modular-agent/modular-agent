@@ -74,10 +74,6 @@ impl Patch {
         &self.spec
     }
 
-    pub(crate) fn spec_mut(&mut self) -> &mut PatchSpec {
-        &mut self.spec
-    }
-
     /// Returns the node ids of the modules in this patch.
     pub(crate) fn node_ids(&self) -> HashSet<String> {
         self.spec
@@ -89,7 +85,7 @@ impl Patch {
 
     /// Updates the patch specification from a JSON value.
     ///
-    /// Note: The "modules", "connections" and "frames" fields are ignored;
+    /// Note: The "modules" and "connections" fields are ignored;
     /// only extension fields are updated.
     pub fn update_spec(&mut self, value: &JsonValue) -> Result<()> {
         let update_map = value
@@ -102,9 +98,6 @@ impl Patch {
                     // just ignore
                 }
                 "connections" => {
-                    // just ignore
-                }
-                "frames" => {
                     // just ignore
                 }
                 _ => {
@@ -184,7 +177,6 @@ impl Patch {
         // A previous stop left the patch's parent cancellation token fired;
         // install a fresh one before modules derive their child tokens.
         ma.reset_patch_token(&self.id);
-        ma.set_instances_running(&self.id);
 
         let mut started = Vec::new();
         for module in self.spec.modules.iter() {
@@ -202,15 +194,11 @@ impl Patch {
         Ok(())
     }
 
-    /// Stops all modules in this patch and releases its instances.
+    /// Stops all modules in this patch.
     pub async fn stop(&mut self, ma: &ModularAgent) -> Result<()> {
         // Cancel every module's in-flight process() up front so the
         // per-module stops below are not serialized behind long-running work.
         ma.cancel_patch_token(&self.id);
-        #[cfg(feature = "structured-execution")]
-        ma.finish_executions(&self.id, None).await;
-        // An instance does not outlive the run it was made in.
-        ma.release_instances(&self.id).await;
 
         for module in self.spec.modules.iter() {
             ma.stop_module(&module.id).await.unwrap_or_else(|e| {

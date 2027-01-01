@@ -9,30 +9,26 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use axum::http::StatusCode;
 use axum::routing::get;
-use modular_agent_core::http::{HttpAccess, http_router};
-use modular_agent_core::mcp::register_tools_from_mcp_json;
 use modular_agent_core::mcp_server::{McpServerConfig, McpServerHandle, mcp_router};
 use modular_agent_core::workspace::{
     OpenOptions, Settings, SettingsSource, WarningKind, Workspace,
 };
-use modular_agent_core::{
-    CONFIG_DIR_NAME, CancellationToken, DirSavedStore, ModularAgent, user_config_dir,
-};
+use modular_agent_core::{CONFIG_DIR_NAME, CancellationToken, ModularAgent, user_config_dir};
 use tokio::task::JoinHandle;
 
 use crate::events;
 
-/// Bearer token for `/mcp` and the routes of the linked modules, read from
-/// the environment so it never shows up in a process listing.
+/// Bearer token for `/mcp`, read from the environment so it never shows up
+/// in a process listing.
 const TOKEN_ENV: &str = "MA_TOKEN";
 
 #[derive(clap::Args)]
 pub(crate) struct ServerArgs {
-    /// Serve /healthz, /mcp and the routes of the linked modules (/v1) on this address
+    /// Serve /healthz and /mcp on this address
     #[arg(long, value_name = "ADDR:PORT")]
     listen: Option<SocketAddr>,
 
-    /// Extra Host header accepted besides the loopback ones, for clients reaching a non-loopback address (repeatable)
+    /// Extra Host header accepted by /mcp, for clients reaching a non-loopback address (repeatable)
     #[arg(long = "allowed-host", value_name = "HOST")]
     allowed_hosts: Vec<String>,
 
@@ -66,18 +62,16 @@ struct Http {
 
 impl Host {
     /// Initializes the runtime, applies the global configs in effect for the
-    /// workspace, registers the workspace's MCP tools and starts listening.
+    /// workspace and starts listening.
     /// Without `--workspace` the current directory is the workspace, so the
-    /// user's settings apply to every run. No patch runs yet, so a failure
-    /// here leaves nothing to clean up but the MCP server processes, which
-    /// are stopped before returning the error.
+    /// user's settings apply to every run.
     pub(crate) async fn start(
         workspace: Option<PathBuf>,
         overrides: Option<Settings>,
         server: &ServerArgs,
         fallback_patches_dir: Option<PathBuf>,
     ) -> Result<Self> {
-        let ma = ModularAgent::init()?;
+        let ma = crate::init_agent()?;
         ma.ready().await?;
         let events_stop = CancellationToken::new();
         let events = events::spawn(&ma, events_stop.clone());
@@ -86,33 +80,16 @@ impl Host {
         let workspace = open_workspace(&ma, workspace, overrides)?;
 
         let ready = Arc::new(AtomicBool::new(false));
-        let http = async {
-            register_mcp_tools(&ma, &workspace).await?;
-            match server.listen {
-                Some(addr) => {
-                    let patches_dir = if explicit {
-                        Some(workspace.patches_dir())
-                    } else {
-                        fallback_patches_dir
-                    };
-                    Ok(Some(
-                        listen(&ma, addr, server, patches_dir, ready.clone()).await?,
-                    ))
-                }
-                None => Ok(None),
+        let http = match server.listen {
+            Some(addr) => {
+                let patches_dir = if explicit {
+                    Some(workspace.patches_dir())
+                } else {
+                    fallback_patches_dir
+                };
+                Some(listen(&ma, addr, server, patches_dir, ready.clone()).await?)
             }
-        }
-        .await;
-        let http = match http {
-            Ok(http) => http,
-            Err(e) => {
-                // rmcp kills a dropped child process from a spawned task, which
-                // the exiting runtime may never run.
-                if let Err(e) = ma.shutdown(server.shutdown_timeout).await {
-                    tracing::error!("Failed to stop MCP servers: {e}");
-                }
-                return Err(e);
-            }
+            None => None,
         };
 
         Ok(Self {
@@ -137,8 +114,8 @@ impl Host {
             http.mcp.stop().await;
             http.shutdown.cancel();
             match http.server.await {
-                Ok(Err(e)) => tracing::error!("HTTP server error: {e}"),
-                Err(e) => tracing::error!("HTTP server task failed: {e}"),
+                Ok(Err(e)) => log::error!("HTTP server error: {e}"),
+                Err(e) => log::error!("HTTP server task failed: {e}"),
                 Ok(Ok(())) => {}
             }
         }
@@ -178,7 +155,6 @@ fn open_workspace(
         );
     }
     apply_global_configs(ma, &workspace)?;
-    ma.set_saved_store(Arc::new(DirSavedStore::new(workspace.saved_dir())));
     if explicit {
         // Relative paths in patches (e.g. data/...) resolve against the
         // workspace, as they do in the desktop app.
@@ -202,35 +178,19 @@ fn apply_global_configs(ma: &ModularAgent, workspace: &Workspace) -> Result<()> 
             // The user's settings serve every build on the machine, so there
             // it is the normal case rather than something to look into.
             WarningKind::UnknownModule { .. } if warning.source == SettingsSource::User => {
-                tracing::debug!("{origin}: {} (not in this build; skipped)", warning.kind);
+                log::debug!("{origin}: {} (not in this build; skipped)", warning.kind);
             }
             WarningKind::UnknownModule { .. } => {
-                tracing::warn!("{origin}: {} (not in this build; skipped)", warning.kind);
+                log::warn!("{origin}: {} (not in this build; skipped)", warning.kind);
             }
             _ => {
-                tracing::error!("{origin}: {}", warning.kind);
+                log::error!("{origin}: {}", warning.kind);
                 errors += 1;
             }
         }
     }
     if errors > 0 {
         bail!("{errors} setting(s) cannot be applied");
-    }
-    Ok(())
-}
-
-/// Registers the tools of the MCP servers in the workspace's `mcp.json`, if
-/// it has one.
-async fn register_mcp_tools(ma: &ModularAgent, workspace: &Workspace) -> Result<()> {
-    let path = workspace.mcp_json_path();
-    if !path.exists() {
-        return Ok(());
-    }
-    let tools = register_tools_from_mcp_json(ma, &path)
-        .await
-        .with_context(|| format!("Failed to register MCP tools from {}", path.display()))?;
-    for tool in &tools {
-        tracing::info!(target: "modular_agent::events", "registered MCP tool {tool}");
     }
     Ok(())
 }
@@ -254,18 +214,9 @@ async fn listen(
         ma.clone(),
         McpServerConfig {
             patches_dir,
-            token: token.clone(),
-            allowed_hosts: server.allowed_hosts.clone(),
-        },
-    );
-    let shutdown = CancellationToken::new();
-    let module_routes = http_router(
-        ma.clone(),
-        HttpAccess {
             token,
             allowed_hosts: server.allowed_hosts.clone(),
         },
-        shutdown.clone(),
     );
     let router = axum::Router::new()
         .route(
@@ -278,14 +229,14 @@ async fn listen(
                 }
             }),
         )
-        .merge(mcp_router)
-        .merge(module_routes);
+        .merge(mcp_router);
+    let shutdown = CancellationToken::new();
     let server = tokio::spawn(
         axum::serve(listener, router)
             .with_graceful_shutdown(shutdown.clone().cancelled_owned())
             .into_future(),
     );
-    tracing::info!(target: "modular_agent::events", "listening on http://{local_addr} (/healthz, /mcp)");
+    log::info!(target: "modular_agent::events", "listening on http://{local_addr} (/healthz, /mcp)");
     Ok(Http {
         mcp,
         shutdown,
@@ -293,7 +244,7 @@ async fn listen(
     })
 }
 
-/// Beyond loopback, the server must not be open to anyone who can reach the port.
+/// Beyond loopback, /mcp must not be open to anyone who can reach the port.
 fn check_token(addr: SocketAddr, has_token: bool) -> Result<()> {
     if !addr.ip().is_loopback() && !has_token {
         bail!("Listening on {addr} beyond loopback requires the {TOKEN_ENV} environment variable");
@@ -314,7 +265,7 @@ pub(crate) async fn shutdown_signal() {
                 }
             }
             Err(e) => {
-                tracing::error!("Failed to listen for SIGTERM: {e}");
+                log::error!("Failed to listen for SIGTERM: {e}");
                 let _ = tokio::signal::ctrl_c().await;
             }
         }

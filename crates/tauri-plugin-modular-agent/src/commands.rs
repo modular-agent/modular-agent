@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 
 use modular_agent_core::{
-    ChannelKey, ConnectionSpec, FrameSpec, InstanceId, InstanceInfo, ModuleConfigs,
-    ModuleConfigsMap, ModuleContext, ModuleDefinition, ModuleDefinitions, ModuleSpec, ModuleStatus,
-    PatchSpec, Value,
+    ChannelKey, ConnectionSpec, ModuleConfigs, ModuleConfigsMap, ModuleContext, ModuleDefinition,
+    ModuleDefinitions, ModuleSpec, ModuleStatus, PatchSpec, Value,
 };
 use serde_json::Value as JsonValue;
 use tauri::{AppHandle, Runtime};
@@ -96,81 +95,6 @@ pub async fn get_patch_info<R: Runtime>(
 #[tauri::command]
 pub async fn get_patch_infos<R: Runtime>(app: AppHandle<R>) -> Vec<modular_agent_core::PatchInfo> {
     app.ma().get_patch_infos().await
-}
-
-// instances
-
-#[tauri::command]
-pub fn get_patch_instances<R: Runtime>(
-    app: AppHandle<R>,
-    patch_id: String,
-) -> Result<Vec<InstanceInfo>> {
-    app.ma().get_patch_instances(&patch_id).map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn get_instance_spec<R: Runtime>(
-    app: AppHandle<R>,
-    patch_id: String,
-    frame_id: String,
-    instance: InstanceId,
-) -> Result<PatchSpec> {
-    app.ma()
-        .get_instance_spec(&patch_id, &frame_id, &instance)
-        .await
-        .map_err(Into::into)
-}
-
-// frames
-
-#[tauri::command]
-pub async fn add_frame<R: Runtime>(
-    app: AppHandle<R>,
-    patch_id: String,
-    frame: FrameSpec,
-) -> Result<String> {
-    app.ma()
-        .add_frame(&patch_id, frame)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn update_frame_spec<R: Runtime>(
-    app: AppHandle<R>,
-    patch_id: String,
-    frame_id: String,
-    value: JsonValue,
-) -> Result<()> {
-    app.ma()
-        .update_frame_spec(&patch_id, &frame_id, &value)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn remove_frame<R: Runtime>(
-    app: AppHandle<R>,
-    patch_id: String,
-    frame_id: String,
-) -> Result<()> {
-    app.ma()
-        .remove_frame(&patch_id, &frame_id)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-pub async fn set_module_frame<R: Runtime>(
-    app: AppHandle<R>,
-    patch_id: String,
-    module_id: String,
-    frame: Option<String>,
-) -> Result<()> {
-    app.ma()
-        .set_module_frame(&patch_id, &module_id, frame)
-        .await
-        .map_err(Into::into)
 }
 
 // module management
@@ -301,6 +225,14 @@ pub async fn get_module_statuses<R: Runtime>(
         .get_module_statuses(&patch_id)
         .await
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn get_module_config_errors<R: Runtime>(
+    app: AppHandle<R>,
+    patch_id: String,
+) -> HashMap<String, String> {
+    app.ma().get_module_config_errors(Some(&patch_id))
 }
 
 // config

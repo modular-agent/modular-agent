@@ -4,14 +4,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
+use tokio::sync::watch;
 
 use crate::config::ModuleConfigs;
 use crate::context::ModuleContext;
 use crate::error::{Error, Result};
-use crate::instance::{InstanceId, InstanceKey};
 use crate::modular_agent::ModularAgent;
 use crate::runtime::runtime;
-use crate::saved::SavedSlot;
+use crate::sequence::{StreamReceiver, StreamStart};
 use crate::spec::ModuleSpec;
 use crate::value::Value;
 
@@ -56,14 +56,39 @@ impl std::str::FromStr for ModuleLogLevel {
     }
 }
 
+/// A failed edit can still leave an editable change in the patch.
+#[derive(Debug, thiserror::Error)]
+pub enum ModuleEditError {
+    /// The edit was rejected before storage.
+    #[error(transparent)]
+    Rejected(#[from] Error),
+    /// Storage succeeded but application failed, even if the same values
+    /// were submitted again.
+    #[error(transparent)]
+    Changed(Error),
+}
+
+impl ModuleEditError {
+    pub fn into_error(self) -> Error {
+        match self {
+            Self::Rejected(error) | Self::Changed(error) => error,
+        }
+    }
+}
+
+pub type ModuleEditResult = Result<(), ModuleEditError>;
+
 /// Control messages sent to a running module's loop. Input values do not
 /// travel here: they are queued on the module's incoming connections.
 pub(crate) enum ModuleMessage {
     /// Configuration value update.
     Config { key: String, value: Value },
 
-    /// Full configuration update.
-    Configs { configs: ModuleConfigs },
+    /// Configuration patch with an optional application receipt.
+    Configs {
+        configs: ModuleConfigs,
+        reply: Option<tokio::sync::oneshot::Sender<ModuleEditResult>>,
+    },
 
     /// The modules started along with this one are all up.
     PatchStarted,
@@ -98,6 +123,17 @@ pub trait Module: Send + Sync + 'static {
     /// Updates the module specification.
     fn update_spec(&mut self, spec_update: &JsonValue) -> Result<()>;
 
+    /// Report whether a failed edit reached the stored spec. Implementations
+    /// which commit before validation must distinguish application failures.
+    fn edit_spec(&mut self, value: &JsonValue) -> ModuleEditResult {
+        self.update_spec(value).map_err(ModuleEditError::Rejected)
+    }
+
+    /// Like set_configs, with the storage outcome preserved.
+    fn edit_configs(&mut self, configs: ModuleConfigs) -> ModuleEditResult {
+        self.set_configs(configs).map_err(ModuleEditError::Rejected)
+    }
+
     /// Returns the module definition name.
     fn def_name(&self) -> &str;
 
@@ -108,10 +144,22 @@ pub trait Module: Send + Sync + 'static {
     /// Returns `NoConfig` if no configuration is available.
     fn configs(&self) -> Result<&ModuleConfigs>;
 
+    /// A retained configuration failure. The spec remains editable.
+    fn config_error(&self) -> Option<&Error> {
+        None
+    }
+
+    /// Observe diagnostics while process() holds the module lock. AsModule
+    /// supplies a live receiver. Direct implementations of Module with
+    /// changing diagnostics must override this initial snapshot.
+    fn subscribe_config_errors(&mut self) -> watch::Receiver<Option<String>> {
+        watch::channel(self.config_error().map(ToString::to_string)).1
+    }
+
     /// Sets a configuration value.
     fn set_config(&mut self, key: String, value: Value) -> Result<()>;
 
-    /// Sets the entire configuration.
+    /// Merges configuration values, preserving untouched keys.
     fn set_configs(&mut self, configs: ModuleConfigs) -> Result<()>;
 
     /// Gets global configuration for this module.
@@ -125,33 +173,6 @@ pub trait Module: Send + Sync + 'static {
     /// Sets the patch ID.
     fn set_patch_id(&mut self, patch_id: String);
 
-    /// Returns the instance this module is a copy for. `None` for a module
-    /// of the patch's spec, whether it is in a frame or not.
-    fn instance(&self) -> Option<&InstanceId>;
-
-    /// Returns the frame whose instance this module is a copy for. `None`
-    /// where [`instance`](Self::instance) is.
-    fn instance_frame(&self) -> Option<&str>;
-
-    /// Sets the instance of the frame `frame_id` this module is a copy for.
-    fn set_instance(&mut self, frame_id: String, instance: InstanceId);
-
-    /// Returns `ctx` carrying the key `value` of the frame `frame_id` of
-    /// this module's patch.
-    ///
-    /// Where a connection leads into that frame, a value sent with the
-    /// returned context goes to the instance `value` names, which is made
-    /// if the frame does not have it yet: every flow keyed with the same
-    /// value runs in the same copy of the frame's modules. The key replaces
-    /// the one `ctx` had, and gives way to one the value itself has at the
-    /// frame's `key` path.
-    ///
-    /// [`ModularAgent::target_frame`] tells which frame the connections
-    /// from one of the module's ports lead into.
-    fn keyed(&self, ctx: &ModuleContext, frame_id: &str, value: String) -> ModuleContext {
-        ctx.with_key(InstanceKey::persistent(self.patch_id(), frame_id, value))
-    }
-
     /// Starts the module.
     ///
     /// Called when the workflow starts. Use for initialization and initial output.
@@ -163,23 +184,18 @@ pub trait Module: Send + Sync + 'static {
     /// Called once the modules started along with this one are all up.
     async fn patch_started(&mut self) -> Result<()>;
 
+    /// Opens a receiver for one input stream. See [`AsModule::open_stream`].
+    async fn open_stream(
+        &mut self,
+        _start: StreamStart,
+    ) -> Result<Option<Box<dyn StreamReceiver>>> {
+        Ok(None)
+    }
+
     /// Processes an input message.
     ///
     /// Called when the module receives a value on an input port.
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()>;
-
-    /// Typed execution input. Legacy modules must explicitly opt in.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        _ctx: ModuleContext,
-        _port: String,
-        _input: crate::StreamInput,
-    ) -> Result<()> {
-        Err(Error::ExecutionContract(
-            "module does not support typed streams".into(),
-        ))
-    }
 
     /// Returns the shared tokio runtime, or an error if it could not be created.
     fn runtime(&self) -> Result<&tokio::runtime::Runtime> {
@@ -206,9 +222,6 @@ impl dyn Module {
 /// Used by modules implementing `AsModule` to store common state.
 /// The `#[modular_agent]` macro generates a struct with this as a field.
 pub struct ModuleData {
-    /// Resources belonging to this module's current run. Renewed on restart.
-    #[cfg(feature = "structured-execution")]
-    pub scope: crate::ModuleScope,
     /// The ModularAgent instance.
     pub ma: ModularAgent,
 
@@ -222,14 +235,11 @@ pub struct ModuleData {
     /// Empty string when the module does not belong to any patch.
     pub patch_id: String,
 
-    /// The instance the module is a copy for, if it is one.
-    pub instance: Option<InstanceId>,
-
-    /// The frame that instance is one of.
-    pub instance_frame: Option<String>,
-
     /// The current lifecycle status of the module.
     pub status: ModuleStatus,
+
+    // Created only for registered instances, never for temporary ma check builds.
+    config_errors: Option<watch::Sender<Option<String>>>,
 }
 
 impl ModuleData {
@@ -244,23 +254,13 @@ impl ModuleData {
             configs.retain(|key, _| !key.starts_with('_'));
         }
         Self {
-            #[cfg(feature = "structured-execution")]
-            scope: crate::ModuleScope::default(),
             ma,
             id,
             spec,
             patch_id: String::new(),
-            instance: None,
-            instance_frame: None,
             status: ModuleStatus::Init,
+            config_errors: None,
         }
-    }
-}
-
-#[cfg(feature = "structured-execution")]
-impl Drop for ModuleData {
-    fn drop(&mut self) {
-        self.scope.cancel();
     }
 }
 
@@ -271,15 +271,6 @@ pub trait HasModuleData {
     fn data(&self) -> &ModuleData;
 
     fn mut_data(&mut self) -> &mut ModuleData;
-
-    /// The [`Saved`](crate::Saved) and [`SavedJournal`](crate::SavedJournal)
-    /// fields of the module, by field name.
-    /// `#[modular_agent]` lists them; a hand-written implementation has
-    /// none unless it does the same.
-    #[doc(hidden)]
-    fn saved_fields(&mut self) -> Vec<(&'static str, &mut dyn SavedSlot)> {
-        Vec::new()
-    }
 }
 
 /// Simplified trait for implementing custom modules.
@@ -305,9 +296,7 @@ pub trait HasModuleData {
 /// [`ctx.cancel_token()`](crate::ModuleContext::cancel_token) at long awaits
 /// to wind down promptly.
 ///
-/// What a module emits to close an aborted flow — the final message that
-/// replaces a dangling partial in history, the results that answer pending
-/// tool calls — has to reach the end of the graph all the same. Emit it with
+/// To deliver a final value after aborting a flow, emit it with
 /// [`ctx.with_wind_down()`](crate::ModuleContext::with_wind_down): values
 /// carrying the mark are processed, and the mark stays on whatever
 /// downstream modules emit from them. A module that receives one and starts
@@ -319,6 +308,11 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
     fn new(ma: ModularAgent, id: String, spec: ModuleSpec) -> Result<Self>
     where
         Self: Sized;
+
+    /// A retained configuration failure. The spec remains editable.
+    fn config_error(&self) -> Option<&Error> {
+        None
+    }
 
     /// Called when configuration values change.
     ///
@@ -358,6 +352,20 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Called once at the start of each input stream, even for an empty
+    /// stream or a single value. Return a receiver to handle its values and
+    /// successful end. Each receiver owns its state, so other streams may
+    /// open and finish on this port while this one is still in progress.
+    ///
+    /// The default (`None`) sends each value to [`process`](Self::process).
+    /// The module decides which output streams to open, if any.
+    async fn open_stream(
+        &mut self,
+        _start: StreamStart,
+    ) -> Result<Option<Box<dyn StreamReceiver>>> {
+        Ok(None)
+    }
+
     /// Processes an input message.
     ///
     /// Override to implement the module's main logic.
@@ -371,51 +379,22 @@ pub trait AsModule: HasModuleData + Send + Sync + 'static {
     async fn process(&mut self, _ctx: ModuleContext, _port: String, _value: Value) -> Result<()> {
         Ok(())
     }
+}
 
-    /// Whether the default stream adapter may call this module's Value handler.
-    /// Stateful or deferred handlers must opt out even when their stream feature is off.
-    fn allows_stream_adapter(&self) -> bool {
-        true
-    }
-
-    /// Processes stream items using `process` and forwards endings to every
-    /// output, including branches that emitted no items. Outputs must complete
-    /// before `process` returns. Override for aggregation or deferred work.
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        mut ctx: ModuleContext,
-        port: String,
-        input: crate::StreamInput,
-    ) -> Result<()> {
-        if !self.allows_stream_adapter() {
-            return Err(Error::ExecutionContract(
-                "module requires dedicated stream support".into(),
-            ));
-        }
-        let data = self.data();
-        let outputs = data.spec.outputs.clone().unwrap_or_default();
-        let adapter = data
-            .ma
-            .stream_adapter(&ctx, &data.id, &port, input.stream_id, &outputs)
-            .await?;
-        match input.notification {
-            crate::StreamNotification::Item(value) => {
-                let callback = crate::managed_stream::StreamCallbackGuard::new(adapter);
-                ctx.stream_output = Some(callback.0.clone());
-                <Self as AsModule>::process(self, ctx, port, value).await
-            }
-            crate::StreamNotification::End(end) => {
-                for (_, stream) in &adapter.outputs {
-                    stream.finish(end.clone()).await?;
-                }
-                // stream_adapter above fails for a context without an execution.
-                crate::managed_stream::adapter_key(&data.id, &port, input.stream_id)
-                    .take(ctx.execution().unwrap())?;
-                Ok(())
-            }
+/// All config writes, including direct calls on a locked module, arrive here
+/// after storage. Publish the resulting diagnostic even on application failure.
+fn reconfigure<T: AsModule>(module: &mut T) -> ModuleEditResult {
+    let result = module.configs_changed();
+    if let Some(tx) = &module.data().config_errors {
+        let error = AsModule::config_error(module).map(ToString::to_string);
+        let changed = *tx.borrow() != error;
+        if changed && tx.send(error).is_ok() {
+            module
+                .ma()
+                .emit_module_config_errors_changed(module.patch_id().to_owned());
         }
     }
+    result.map_err(ModuleEditError::Changed)
 }
 
 /// Records a lifecycle transition and announces it, so hosts can mirror the
@@ -425,64 +404,6 @@ fn set_status<T: AsModule>(module: &mut T, status: ModuleStatus) {
     module
         .ma()
         .emit_module_status_changed(module.id().to_string(), status);
-}
-
-/// Tells core what the module's spec is now. Every function that edits the
-/// spec ends here, whether the edit succeeded or not (a failed one may have
-/// been merged in part): instances are copied from what core has on record,
-/// since the module itself is locked for as long as it processes a value.
-fn record_spec<T: AsModule>(module: &T) {
-    module
-        .ma()
-        .record_module_spec(module.id(), &module.data().spec);
-}
-
-/// Where the module's saved values go, for [`ModularAgent::load_saved`] and
-/// [`ModularAgent::flush_saved`]. Owned, because the fields borrow the module.
-fn saved_place<T: AsModule>(module: &T) -> (ModularAgent, String, String, Option<InstanceId>) {
-    let data = module.data();
-    (
-        data.ma.clone(),
-        data.patch_id.clone(),
-        data.spec.node_id.clone(),
-        data.instance.clone(),
-    )
-}
-
-fn load_saved<T: AsModule>(module: &mut T) -> Result<()> {
-    if module.saved_fields().is_empty() {
-        return Ok(());
-    }
-    let (ma, patch_id, node_id, instance) = saved_place(module);
-    ma.load_saved(
-        &patch_id,
-        &node_id,
-        instance.as_ref(),
-        module.saved_fields(),
-    )
-}
-
-/// Writes the saved fields that changed during the call into the module that
-/// just returned. A failure is reported and does not fail that call: the
-/// field stays set and is written after the next one.
-fn flush_saved<T: AsModule>(module: &mut T) {
-    if !module
-        .saved_fields()
-        .iter()
-        .any(|(_, slot)| slot.is_dirty())
-    {
-        return;
-    }
-    let (ma, patch_id, node_id, instance) = saved_place(module);
-    if let Err(e) = ma.flush_saved(
-        &patch_id,
-        &node_id,
-        instance.as_ref(),
-        module.saved_fields(),
-    ) {
-        log::error!("Failed to save values of module {}: {}", module.id(), e);
-        ma.emit_module_error(module.id().to_string(), e.to_string());
-    }
 }
 
 #[async_trait]
@@ -506,22 +427,15 @@ impl<T: AsModule> Module for T {
     }
 
     fn update_spec(&mut self, value: &JsonValue) -> Result<()> {
-        let updated = self.mut_data().spec.update(value).and_then(|()| {
-            // A config patch must reach the module the same way
-            // `set_configs` delivers one: modules that derive ports or
-            // further configs from their config values only rebuild them in
-            // `configs_changed`.
-            if value
-                .as_object()
-                .is_some_and(|map| map.contains_key("configs"))
-            {
-                self.configs_changed()?;
-            }
-            Ok(())
-        });
-        flush_saved(self);
-        record_spec(self);
-        updated
+        self.edit_spec(value).map_err(ModuleEditError::into_error)
+    }
+
+    fn edit_spec(&mut self, value: &JsonValue) -> ModuleEditResult {
+        self.mut_data().spec.update(value)?;
+        if value.get("configs").is_some() {
+            reconfigure(self)?;
+        }
+        Ok(())
     }
 
     fn status(&self) -> &ModuleStatus {
@@ -536,35 +450,34 @@ impl<T: AsModule> Module for T {
         self.data().spec.configs.as_ref().ok_or(Error::NoConfig)
     }
 
+    fn config_error(&self) -> Option<&Error> {
+        AsModule::config_error(self)
+    }
+
+    fn subscribe_config_errors(&mut self) -> watch::Receiver<Option<String>> {
+        let initial = AsModule::config_error(self).map(ToString::to_string);
+        self.mut_data()
+            .config_errors
+            .get_or_insert_with(|| watch::Sender::new(initial))
+            .subscribe()
+    }
+
     fn set_config(&mut self, key: String, value: Value) -> Result<()> {
         if let Some(configs) = &mut self.mut_data().spec.configs {
             configs.set(key, value);
-            let changed = self.configs_changed();
-            flush_saved(self);
-            record_spec(self);
-            changed?;
+            reconfigure(self).map_err(ModuleEditError::into_error)?;
         }
         Ok(())
     }
 
     fn set_configs(&mut self, configs: ModuleConfigs) -> Result<()> {
-        // Merge instead of replacing, for the same reason `ModuleSpec::update`
-        // merges config patches: a partial update must not drop untouched
-        // keys, or values a module only emitted (never persisted) would be
-        // clobbered and dynamic configs rebuilt from defaults.
-        let data = self.mut_data();
-        match data.spec.configs.as_mut() {
-            Some(existing) => {
-                for (key, value) in configs {
-                    existing.set(key, value);
-                }
-            }
-            None => data.spec.configs = Some(configs),
-        }
-        let changed = self.configs_changed();
-        flush_saved(self);
-        record_spec(self);
-        changed
+        self.edit_configs(configs)
+            .map_err(ModuleEditError::into_error)
+    }
+
+    fn edit_configs(&mut self, configs: ModuleConfigs) -> ModuleEditResult {
+        self.mut_data().spec.merge_configs(configs);
+        reconfigure(self)
     }
 
     fn patch_id(&self) -> &str {
@@ -575,35 +488,10 @@ impl<T: AsModule> Module for T {
         self.mut_data().patch_id = patch_id;
     }
 
-    fn instance(&self) -> Option<&InstanceId> {
-        self.data().instance.as_ref()
-    }
-
-    fn instance_frame(&self) -> Option<&str> {
-        self.data().instance_frame.as_deref()
-    }
-
-    fn set_instance(&mut self, frame_id: String, instance: InstanceId) {
-        self.mut_data().instance_frame = Some(frame_id);
-        self.mut_data().instance = Some(instance);
-    }
-
     async fn start(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Start);
-        #[cfg(feature = "structured-execution")]
-        if self.data().scope.is_closed() {
-            self.mut_data().scope = crate::ModuleScope::default();
-        }
 
-        // A saved value that cannot be read fails the start like an error
-        // from start() itself, which is then not called.
-        let started = match load_saved(self) {
-            Ok(()) => <T as AsModule>::start(self).await,
-            Err(e) => Err(e),
-        };
-        if let Err(e) = started {
-            #[cfg(feature = "structured-execution")]
-            self.data().scope.close().await;
+        if let Err(e) = <T as AsModule>::start(self).await {
             // A failed start leaves no running module behind; report it as
             // never started so stop_module skips stop() and configs are
             // written directly.
@@ -612,67 +500,36 @@ impl<T: AsModule> Module for T {
                 .emit_module_error(self.id().to_string(), e.to_string());
             return Err(e);
         }
-        flush_saved(self);
 
         Ok(())
     }
 
     async fn stop(&mut self) -> Result<()> {
         set_status(self, ModuleStatus::Stop);
-        #[cfg(feature = "structured-execution")]
-        self.data().scope.close().await;
-        let stopped = <T as AsModule>::stop(self).await;
-        flush_saved(self);
-        stopped?;
+        // The module loop is already gone. A failed cleanup must not
+        // leave the module in Stop and prevent a subsequent start.
+        let result = <T as AsModule>::stop(self).await;
         set_status(self, ModuleStatus::Init);
-        Ok(())
+        result
     }
 
     async fn patch_started(&mut self) -> Result<()> {
-        let started = <T as AsModule>::patch_started(self).await;
-        flush_saved(self);
-        if let Err(e) = started {
+        if let Err(e) = <T as AsModule>::patch_started(self).await {
             self.ma()
                 .emit_module_error(self.id().to_string(), e.to_string());
             return Err(e);
         }
         Ok(())
+    }
+
+    async fn open_stream(&mut self, start: StreamStart) -> Result<Option<Box<dyn StreamReceiver>>> {
+        <T as AsModule>::open_stream(self, start).await
     }
 
     async fn process(&mut self, ctx: ModuleContext, port: String, value: Value) -> Result<()> {
-        let processed = <T as AsModule>::process(self, ctx.clone(), port, value).await;
-        flush_saved(self);
-        if let Err(e) = processed {
-            self.ma()
-                .emit_module_error(self.id().to_string(), e.to_string());
-            self.ma()
-                .send_module_out(
-                    self.id().to_string(),
-                    ctx,
-                    "err".to_string(),
-                    Value::Error(Arc::new(e.clone())),
-                )
-                .await
-                .unwrap_or_else(|e| {
-                    log::error!("Failed to send error message for {}: {}", self.id(), e);
-                });
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "structured-execution")]
-    async fn process_stream(
-        &mut self,
-        ctx: ModuleContext,
-        port: String,
-        input: crate::StreamInput,
-    ) -> Result<()> {
-        let result = <T as AsModule>::process_stream(self, ctx, port, input).await;
-        flush_saved(self);
-        if let Err(error) = &result {
-            self.ma()
-                .emit_module_error(self.id().to_string(), error.to_string());
+        let result = <T as AsModule>::process(self, ctx.clone(), port, value).await;
+        if let Err(e) = &result {
+            report_input_error(self, ctx, e).await;
         }
         result
     }
@@ -687,6 +544,25 @@ impl<T: AsModule> Module for T {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+}
+
+pub(crate) async fn report_input_error(module: &dyn Module, ctx: ModuleContext, error: &Error) {
+    let id = module.id();
+    module
+        .ma()
+        .emit_module_error(id.to_string(), error.to_string());
+    if let Err(e) = module
+        .ma()
+        .send_module_out(
+            id.to_string(),
+            ctx,
+            "err".into(),
+            Value::Error(Arc::new(error.clone())),
+        )
+        .await
+    {
+        log::error!("Failed to send error message for {id}: {e}");
     }
 }
 
