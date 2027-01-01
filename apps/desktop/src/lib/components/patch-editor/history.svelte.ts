@@ -822,34 +822,6 @@ export class UpdateConfigCommand implements Command {
   }
 }
 
-// ── UpdateTitleCommand ──
-
-export class UpdateTitleCommand implements Command {
-  readonly label = "Update Title";
-
-  constructor(
-    private nodeId: string,
-    private oldTitle: string | null,
-    private newTitle: string | null,
-  ) {}
-
-  async execute(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { title: this.newTitle });
-  }
-
-  async undo(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { title: this.oldTitle });
-  }
-
-  remapId(oldId: string, newId: string) {
-    if (this.nodeId === oldId) this.nodeId = newId;
-  }
-
-  pruneExternalRemovals(removedModuleIds: Set<string>): boolean {
-    return !removedModuleIds.has(this.nodeId);
-  }
-}
-
 // ── UpdateExtensionCommand ──
 
 export class UpdateExtensionCommand implements Command {
@@ -862,16 +834,18 @@ export class UpdateExtensionCommand implements Command {
     public newValue: any,
   ) {}
 
-  async execute(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { [this.key]: this.newValue ?? undefined });
-    await updateModuleSpec(this.nodeId, { [this.key]: this.newValue ?? null });
-    if (this.key === "port_colors") editor.refreshEdgeColorsForNode(this.nodeId, this.newValue);
+  private async apply(editor: EditorState, value: any) {
+    await updateModuleSpec(this.nodeId, { [this.key]: value ?? null });
+    editor.props.svelteFlow.updateNodeData(this.nodeId, { [this.key]: value ?? undefined });
+    if (this.key === "port_colors") editor.refreshEdgeColorsForNode(this.nodeId, value);
   }
 
-  async undo(editor: EditorState) {
-    editor.props.svelteFlow.updateNodeData(this.nodeId, { [this.key]: this.oldValue ?? undefined });
-    await updateModuleSpec(this.nodeId, { [this.key]: this.oldValue ?? null });
-    if (this.key === "port_colors") editor.refreshEdgeColorsForNode(this.nodeId, this.oldValue);
+  execute(editor: EditorState) {
+    return this.apply(editor, this.newValue);
+  }
+
+  undo(editor: EditorState) {
+    return this.apply(editor, this.oldValue);
   }
 
   remapId(oldId: string, newId: string) {
